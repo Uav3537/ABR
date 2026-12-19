@@ -1,0 +1,118 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { Damage } from "../../Combat/Damage"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { SendHitbox } from "./FlyingSlash"
+import type { FlyingSlashSettings } from "./FlyingSlash"
+import { GTFriskAnimation, GTFriskSound } from "./Animations"
+import { FireAll } from "../../Core/ClientSend"
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- GTFrisk's GroundFunny (Determination, the fourth skill of both phases): held still where it
+-- stands while the sword charges, crackling, the caster sends a wave running along the ground
+-- the way it faces as the wave leaves (its client turns it meanwhile: toward a locked target, or
+-- as it was left), whatever it aims at, through everyone in its way. Each one it runs into is hit
+-- once and thrown up and along the way it runs, dodged or not; a block takes it and throws no
+-- one. Its hitbox is swept along its path (server/Skills/GTFrisk/FlyingSlash); every client
+-- draws its balls (shared/SkillEffects/GTFrisk/GroundWaveEffect).
+-- Measured on the original (2026-12-08, ABL: observed/GTFrisk/GroundFunny, a hit on a 150
+-- Defense dummy 103 studs ahead)
+
+const Debris = game:GetService("Debris")
+
+-- From the press: the wave leaves at LAUNCH_AT, and the caster is let go at CAST_TIME, its
+-- animation stopped (the original's 2.015 and 2.653 s)
+const LAUNCH_AT = 2.015
+const CAST_TIME = 2.65
+-- Its animation's speed, the original's
+const ANIM_SPEED = 0.475
+-- The wave: a ball STEP studs further every EVERY seconds, STEPS of them (the original's 8 studs
+-- a 1/60 s, 38 balls, about 300 studs), on the ground: GROUND_DROP under the caster's root
+const STEP = 8
+const EVERY = 1 / 60
+const STEPS = 38
+const GROUND_DROP = 3.15
+-- Its hitbox, swept along with it. Placeholder size: the original hit the dummy as its front
+-- reached it
+const WAVE: FlyingSlashSettings = { Speed: STEP / EVERY, Lifetime: STEPS * EVERY, Size: Vector3.new(10, 8, 8) }
+-- 13 against Defense 150, from an Attack of 150 (server/Combat/Damage: Damage * 1.5 / 1.5)
+const HIT: DamageInfo = { Damage: 13, KR: false, BreakBlock: false }
+-- Thrown up and along the way it runs: the original's Vel (0.5 along, 0.5 up) a frame, "Linear"
+-- for 0.43 s, then State 1.03 sliding, its burst white
+const THROW: KnockbackInfo = { Strength: math.sqrt(0.5) * 60, AirTime: 0.43, SlideDivide: 1.03 }
+
+-- What the wave does to Victim: a hit (its red flash and burst for everyone), then thrown up and
+-- along Way, dodged or not (a dodge still shows a miss and comes off their Dodge)
+function Strike(Attacker: Model, Victim: Model, Way: Vector3) {
+    const Result = Damage(Attacker, Victim, HIT)
+    if(Result.Blocked) return
+    if(not Result.Dodged) {
+        PlayHurtSound(Victim)
+        FireAll("GroundFunnyHit", Victim)
+    }
+    const Along = Vector3.new(Way.X, 0, Way.Z).Unit
+    Knockback(Victim, Along.X, 1, Along.Z, THROW)
+}
+
+-- The original's Electric (Assets.Models.Effects.Electric) on the held sword while it charges:
+-- what stops it, letting what it already sent fade
+function Crackle(Character: Model): () => void {
+    const Sword = Character:FindFirstChild("GTSword")?:FindFirstChild("Sword")
+    const Template = AssetModels:FindFirstChild("Effects")?:FindFirstChild("Electric")
+    if(not Sword or not Template or not Template:IsA("ParticleEmitter")) return () => {}
+    const Emitter = Template:Clone()
+    Emitter.Enabled = true
+    Emitter.Parent = Sword
+    return () => {
+        Emitter.Enabled = false
+        Debris:AddItem(Emitter, 2)
+    }
+}
+
+export function GroundFunny(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while it charges, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseHold)
+    const Anim = GTFriskAnimation(Context.Phase, "Determination", "GroundFunny")
+    let StopCrackle = () => {}
+    const Finish = () => {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        StopCrackle()
+        ReleaseHold()
+        Watch.Stop()
+    }
+    const Alive = () => Character.Parent ~= nil and not IsDead(Character)
+
+    -- The original's SlashBarrageStart, SlashSpam's too
+    const StartSound = GTFriskSound(Context.Phase, "Determination", "SlashSpam")
+    if(StartSound) PlaySound(StartSound, Root)
+    StopCrackle = Crackle(Character)
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", ANIM_SPEED)
+
+    if(not WaitUnlessInterrupted(LAUNCH_AT, Watch) or not Alive()) return Finish()
+
+    -- The way it runs is only settled now, as it leaves: the way the caster faces then, across
+    -- the ground, as its client has turned it since the press (a player's root is the client's)
+    const Facing = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    const Way = Facing.Magnitude > 1e-3 ? Facing.Unit : Vector3.new(0, 0, -1)
+    StopCrackle()
+    const WaveSound = GTFriskSound(Context.Phase, "Determination", "GroundFunny")
+    if(WaveSound) PlaySound(WaveSound, Root)
+    const From = Root.Position - Vector3.new(0, GROUND_DROP, 0)
+    const Start = CFrame.lookAt(From, From + Way)
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("GroundFunnyWave", Start, STEP, EVERY, STEPS, StartedAt)
+    SendHitbox(Character, Start, StartedAt, WAVE, (Victim, Running) => Strike(Character, Victim, Running))
+
+    WaitUnlessInterrupted(CAST_TIME - LAUNCH_AT, Watch)
+    Finish()
+}

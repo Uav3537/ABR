@@ -1,0 +1,36 @@
+import { MAX_CHAT_LENGTH } from "../../shared/State/ChatState"
+import type { ClassType } from "../../shared/Classes/ClassConfig"
+import { FireClient } from "./ClientSend"
+
+-- The game's own chat (client/Chat), in place of TextChatService's: a player's message comes by
+-- the bridge (server/Handler's Chat), is cleaned up here (one line, MAX_CHAT_LENGTH at most),
+-- and goes to every player in the server, the sender as well, with the class they are playing
+-- (its chat colour and sound). Not run through Roblox's text filter
+
+const Players = game:GetService("Players")
+
+-- One line, its ends trimmed, at most MAX_CHAT_LENGTH long: "" for nothing to send
+function Clean(Raw: string): string {
+    -- Control characters (new lines among them) as spaces
+    const Flat = Raw:gsub("%c", " ")
+    const Trimmed = Flat:gsub("^%s+", ""):gsub("%s+$", "")
+    -- utf8.offset keeps a character from being cut in half; nil when it is short enough
+    if(utf8.len(Trimmed) == nil) return ""
+    const Cut = utf8.offset(Trimmed, MAX_CHAT_LENGTH + 1)
+    return Cut ? string.sub(Trimmed, 1, Cut - 1) : Trimmed
+}
+
+-- Player said Raw, as Class in its Phase (nil from the menu): sent to everyone
+export function SendChat(Player: Player, Raw: string, Class: ClassType | nil, Phase: number | nil) {
+    const Text = Clean(Raw)
+    if(Text == "") return
+    const UserId = Player.UserId
+    const Name = Player.Name
+    const DisplayName = Player.DisplayName
+    -- Each in its own thread: every one of these yields
+    for(const Recipient of Players:GetPlayers()) {
+        task.spawn(() => {
+            FireClient(Recipient, "ChatMessage", UserId, Name, DisplayName, Text, Class, Phase)
+        })
+    }
+}

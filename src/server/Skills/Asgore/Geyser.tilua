@@ -1,0 +1,71 @@
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { GroundHeight } from "../../Core/Cutscene"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { Damage } from "../../Combat/Damage"
+import { BreakThrough } from "../../Combat/Block"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FireAll } from "../../Core/ClientSend"
+
+-- Asgore's fire geysers (Fire's Geyser): each first shows as a warning on the ground, then a
+-- pillar of fire bursts up out of it, hitting whoever is in it there and then, once. Every client
+-- draws the warning and the pillar from what is sent here (shared/SkillEffects/Asgore/GeyserEffect); the
+-- hits are the server's
+
+-- Everything a geyser is: none has a default, so each skill says all of it
+export type GeyserSettings = {
+    -- Its hitbox, standing on the ground where it bursts: X and Z across, Y up
+    Size: Vector3,
+    -- What it deals, and how it throws whoever it hits, dodged or not (a dodge still shows a
+    -- miss and comes off their Dodge, but they are thrown all the same)
+    Damage: DamageInfo,
+    Knockback: KnockbackInfo,
+}
+
+-- The ground under At, as the original stands its geysers on it: At itself, with none near
+export function GroundUnder(At: Vector3): Vector3 {
+    const Y = GroundHeight(At, 3, false)
+    return Y ~= nil ? Vector3.new(At.X, Y, At.Z) : At
+}
+
+-- Shows a geyser's warning on the ground at Floor (facing the way Facing looks), to burst
+-- BurstIn seconds from now. Returns its id, for BurstGeyser and CancelGeyser
+export function WarnGeyser(Floor: Vector3, Facing: Vector3, BurstIn: number): number {
+    const Id = NewEffectId()
+    let Way = Vector3.new(Facing.X, 0, Facing.Z)
+    if(Way.Magnitude < 1e-3) Way = Vector3.new(0, 0, -1)
+    FireAll("Geyser", Id, CFrame.lookAt(Floor, Floor + Way.Unit), workspace:GetServerTimeNow(), BurstIn)
+    return Id
+}
+
+-- Takes the geyser's warning away before it bursts, on every client
+export function CancelGeyser(Id: number) {
+    CancelEffect(Id)
+}
+
+-- The geyser at Floor bursts now, for Attacker, whose hits it deals and who it never hits: whoever
+-- is in it, and isn't in Hit, is hit and thrown up, and put in Hit, so one skill's geysers hit
+-- each one once. Every client was told when it bursts as its warning went up
+export function BurstGeyser(Attacker: Model, Floor: Vector3, Settings: GeyserSettings, Hit: { [Model]: boolean }) {
+    const Targets = GetTargets(Attacker, (Owner) => not Hit[Owner] and not IsDead(Owner) and CanHit(Attacker, Owner))
+    if(Targets.length == 0) return
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+    const Box = CFrame.new(Floor + Vector3.new(0, Settings.Size.Y / 2, 0))
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Box, Settings.Size, Params))) {
+        const Victim = GetEntityOf(Part)
+        if(not Victim or Hit[Victim]) continue
+        Hit[Victim] = true
+        -- A block is broken, with its sound, and the hit lands all the same, thrown as any other
+        -- (a skill's unbreakable block still takes it, as it would any hit)
+        const Broke = BreakThrough(Victim) == "Broken"
+        const Info: DamageInfo = Broke ? { ...Settings.Damage, IgnoreBlock: true } : Settings.Damage
+        const Result = Damage(Attacker, Victim, Info)
+        if(Result.Blocked) continue
+        if(not Result.Dodged) PlayHurtSound(Victim)
+        -- Straight up, dodged or not
+        Knockback(Victim, 0, 1, 0, Settings.Knockback)
+    }
+}

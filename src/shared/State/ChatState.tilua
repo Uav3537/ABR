@@ -1,0 +1,35 @@
+-- The chat messages this client has been sent (server/Core/Chat), already filtered for it, for
+-- client/Chat to show. Kept here as they come, so what comes before the window is built still
+-- shows once it is
+
+export type ChatMessage = {
+    -- Who said it: their UserId, and their name and display name as they were then (they may
+    -- have left by the time it shows)
+    UserId: number,
+    Name: string,
+    DisplayName: string,
+    Text: string,
+    -- The class they were playing as they said it, and its phase (its chat colour and sound),
+    -- nil from the menu
+    Class: string | nil,
+    Phase: number | nil,
+}
+
+-- Longest message, in characters: client/Chat keeps what is typed to it, server/Core/Chat cuts
+-- what comes to it
+export const MAX_CHAT_LENGTH = 200
+
+-- The oldest go past this many
+export const MAX_CHAT_MESSAGES = 100
+
+-- Oldest first
+export const ChatMessages: ChatMessage[] = []
+
+-- Fires with each new ChatMessage, after it is in ChatMessages
+export const ChatReceived = Signal.new<ChatMessage>()
+
+export function PushChat(Message: ChatMessage) {
+    ChatMessages:push(Message)
+    while(ChatMessages.length > MAX_CHAT_MESSAGES) table.remove(ChatMessages, 1)
+    ChatReceived:Fire(Message)
+}

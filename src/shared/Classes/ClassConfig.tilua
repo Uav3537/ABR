@@ -1,0 +1,402 @@
+import { z } from "zod"
+import type { LmbHitEffectType } from "../Effects/HitEffects"
+import { SansConfig, SansInfo } from "./Configs/Sans"
+import { AsgoreConfig, AsgoreInfo } from "./Configs/Asgore"
+import { GTFriskConfig, GTFriskInfo } from "./Configs/GTFrisk"
+import { GTGasterConfig, GTGasterInfo } from "./Configs/GTGaster"
+import { XTFriskConfig, XTFriskInfo } from "./Configs/XTFrisk"
+import { XTCrossInfo } from "./Configs/XTCross"
+import { SSCharaInfo } from "./Configs/SSChara"
+import { FunGangInfo } from "./Configs/FunGang"
+import { HitboxShape } from "../Common/Hitbox"
+import type { DamageInfo, DefaultCooldowns, KnockbackInfo } from "./Stats"
+import type { MeleeSlash } from "../SkillEffects/Common/SlashEffect"
+
+-- Every class's Config and Info (shared/Classes/Configs), their types, and the rules both sides
+-- go by. What the client does with it is client/Controller's
+-- Every class that can be spawned. The menu shows more (shared/UIs/MenuModule's Categories)
+export const Classes = ["Sans", "Asgore", "GTFrisk", "GTGaster", "XTFrisk"] as const
+export const ClassesSchema = z.enum(Classes)
+export type ClassType = z.infer<typeof ClassesSchema>
+
+export const DashDirectionsSchema = z.enum(["W", "A", "S", "D"])
+export type DashDirectionType = z.infer<typeof DashDirectionsSchema>
+
+-- Keys a running skill can wait on (server/Skills/Skills WaitForKey): the client sends the first of
+-- them pressed while the server has it open. Soul1 to Soul7 are the number keys 1 to 7 (or
+-- shared/UIs/SoulChoice's buttons), for Asgore's Soul Ult's pick
+export const SkillKeysSchema = z.enum(["W", "A", "S", "D", "Space", "Soul1", "Soul2", "Soul3", "Soul4", "Soul5", "Soul6", "Soul7"])
+export type SkillKeyType = z.infer<typeof SkillKeysSchema>
+
+-- What a key can ask of the server, sent on press and on release (Controller)
+export const ActionsSchema = z.enum([
+    "Melee", "Block", "Teleport", "PageLeft", "PageRight", "Special",
+    "Skill1", "Skill2", "Skill3", "Skill4", "Skill5", "Skill6", "Skill7", "Skill8", "Skill9",
+])
+export type ActionType = z.infer<typeof ActionsSchema>
+
+export type Stat = {
+    Attack: number,
+    Defense: number,
+    Health: number,
+    Mana: number,
+    Stamina: number,
+    Dodge: number,
+}
+
+-- The real Attack and Defense, as multiples of the shown ones
+export type StatScale = {
+    Attack: number,
+    Defense: number,
+}
+
+-- What the menu and the HUD say of a class: each class's own is in its Configs file
+export type ClassInfo = {
+    -- What the menu calls it
+    Name: string,
+    -- rbxassetid numbers
+    Image: number,
+    -- The old menu's portrait, used instead of Image while shared/UIs/MenuModule's OldMenu is on
+    OldImage?: number,
+    Theme: number,
+    Desc: string,
+    -- What the menu and the HUD show: one per phase, or one per member on a team (FunGang);
+    -- the first is what a class starts as. A class with a Config has as many phases there
+    -- (Configs checks it): its Info is written as const, so this keeps its length
+    Shown: readonly Stat[],
+    -- What a hit goes by (server/Combat/Damage) is the shown Attack and Defense times these, in
+    -- every phase: so a shown stat changed later (a free mode's) changes the real one with it.
+    -- Unset, 1 each: the real is as shown
+    Scale?: StatScale,
+    -- Each phase's own multiple on top of Scale, by phase (from 1): a phase left out (or all, when
+    -- unset) goes by Scale alone. For one phase hitting harder than the rest without its shown
+    -- stat changing (GTFrisk's first)
+    PhaseScale?: readonly StatScale[],
+}
+
+const NO_SCALE: StatScale = { Attack: 1, Defense: 1 }
+
+-- Info's StatScale, 1 each when it has none, in its Phase-th phase (from 1) when given: Scale
+-- times that phase's PhaseScale
+export function StatScaleOf(Info: ClassInfo, Phase?: number): StatScale {
+    const Scale = Info.Scale ?? NO_SCALE
+    const Own = Phase ~= nil and Info.PhaseScale ~= nil ? Info.PhaseScale[Phase] : nil
+    if(Own == nil) return Scale
+    return { Attack: Scale.Attack * Own.Attack, Defense: Scale.Defense * Own.Defense }
+}
+
+-- What Info's phase Index (from 1) really is: Shown, its Attack and Defense times its Scale
+export function RealStat(Info: ClassInfo, Index: number): Stat {
+    const Stat: Stat = table.clone(Info.Shown[Index])
+    const Scale = StatScaleOf(Info, Index)
+    Stat.Attack *= Scale.Attack
+    Stat.Defense *= Scale.Defense
+    return Stat
+}
+
+-- A block can't start this soon after one ended, or after a swing: the client holds to it and
+-- the server too
+export const BLOCK_GAP = 0.6
+export const BLOCK_ATTACK_GAP = 0.4
+-- How far a swing lunges (client/Controller). The server allows for the distance
+export const LUNGE_DISTANCE = 5
+
+-- One skill on a page. Mana a use takes, and seconds until it can be used again: only the
+-- server checks and takes them, as the client sends the key whatever it has, so the two never
+-- disagree. What the skill does is the server's too (server/Skills/Skills)
+type SkillBase = {
+    Mana: number,
+    Cooldown: number,
+    -- Ult it needs, and takes as it is used (MAX_ULT for a full bar): 0 for none. Ult is filled
+    -- by dealing damage (server/Combat/Damage)
+    Ult: number,
+    -- For this many seconds after it is used, the client keeps sending where it aims
+    -- (SkillAim), as a Holdable one does while it is held: for a skill that follows the
+    -- mouse as it goes (server/Skills/Skills). Left out, its aim is only the one it was used with
+    AimTime?: number,
+    -- How many times it can be used before Cooldown is taken: each use but the last goes
+    -- straight on. They recover rather than cool down: all come back once Cooldown goes by
+    -- from the last use, each use starting that wait over (server/Handler). Left out, every
+    -- use takes it
+    Uses?: number,
+    -- Can't be used without a locked target: nothing is taken, and nothing happens
+    NeedsTarget?: boolean,
+    -- Can't be used on a locked target further than this many studs away (root to root):
+    -- nothing is taken, and nothing happens. For a NeedsTarget skill
+    TargetRange?: number,
+    -- Goes the way the character faces, the aim playing no part: its card uses it at once,
+    -- rather than picking it for the next click or touch in the world to aim
+    NoAim?: boolean,
+    -- Its card is outlined in this colour (shared/UIs/ProModule), to tell it apart at a glance
+    -- (GTGaster's souls). An Ult skill takes it as its colour in place of the purple: its fill,
+    -- its writing, and its outline once there is Ult enough for it
+    Outline?: Color3,
+    -- Written on its card in place of "(Holdable)", or of an Ult skill's "(Ult)": Asgore's souls'
+    -- names
+    Label?: string,
+    -- Its cooldown carries over a change of phase into this one, from the skill at the same
+    -- place on the page of the same name in the phase before, and a Refill cutscene doesn't
+    -- fill it (server/Core/Ingame's ChangePhase): GTFrisk's Explosion, not ready again in phase 2
+    KeepCooldown?: boolean,
+    -- Used, it puts every other skill on its page on cooldown for this many seconds too, unless
+    -- one is already cooling down for longer (server/Handler): Asgore's Souls
+    PageCooldown?: number,
+    OnShoot?: () => void
+}
+
+-- A Holdable skill also sends the key being let go, and the server's handler is given a
+-- callback for it (server/Skills/Skills). HoldMax is the server's alone: seconds after which it lets
+-- go by itself when no release has come
+export type SkillConfig = (SkillBase & {
+    Holdable: true,
+    HoldMax: number
+}) | (SkillBase & {
+    Holdable: false
+})
+
+export type ClassConfig = {
+    Anims: {
+        Walk: Animation,
+        Idle: Animation,
+        Run: Animation,
+        -- Left out for a class whose block plays nothing on the body (GTGaster: his hands block)
+        Block?: Animation,
+        BlockStart?: Animation,
+        Dash: { [DashDirectionType]: Animation },
+        Melee: Animation[]
+    },
+    Combo: {
+        Amount: number,
+        AttackDebounce: number,
+        Debounce: number,
+        Reset: number,
+        SwingTime: number,
+        BoneTime: number,
+        -- What a swing hits with, and how far in front of the root. The server checks by Offset
+        Hitbox: {
+            Shape: HitboxShape,
+            Offset: number,
+            -- Seconds after the swing starts that it hits, from where the lunge has got to by then
+            Delay: number,
+            -- Studs a hit pushes back, and over how long
+            Knockback: number,
+            KnockbackTime: number,
+            -- What each swing's hit deals (server/Combat/Damage), and how long it stuns
+            Damage: DamageInfo,
+            -- A hit's own by the swing's number in its combo (from 1), in place of Damage (XTFrisk's
+            -- third, at half). Not the last swing's, which is Finisher's (SwingDamage)
+            Damages?: { [Swing: number]: DamageInfo },
+            Stun: number
+        },
+        -- The combo's last swing sends who it hits flying instead of pushing them (server/
+        -- Knockback): the way the swinger faces, Up as much upward, as Knockback says
+        Finisher: {
+            -- Seconds it hits after the others' Delay, as the original's Combodel
+            ExtraDelay: number,
+            Up: number,
+            -- What the last swing's hit deals, in place of Hitbox's Damage
+            Damage: DamageInfo,
+            Knockback: KnockbackInfo
+        }
+    },
+    Stamina: {
+        DashCost: number,
+        -- Per second, while running
+        RunDrain: number,
+        -- Per second, once RegenDelay has passed since the last use
+        Regen: number,
+        RegenDelay: number
+    },
+    -- Looped from the spawn until the Pro goes
+    Music: Sound,
+    -- How its chat looks and sounds (client/Chat): the colour of what it says, and the blip
+    -- played from its root for each character of it, as the original's: one of a list at
+    -- random each (GTGaster's seven). Sound is left out (nil) when Studio has none yet: then it
+    -- is quiet
+    Chat: {
+        Color: Color3,
+        Sound: Sound | readonly Sound[] | nil
+    },
+    Sounds: {
+        -- Each swing, and each hit it lands (played on who is hit)
+        Lmb: Sound,
+        LmbHit: Sound,
+        -- A hit's own sound by the swing's number in its combo (from 1), in place of LmbHit
+        LmbHits?: { [Swing: number]: Sound },
+        -- Left out for a class with no dash sound, or no teleport
+        Dash?: Sound,
+        Teleport?: Sound
+    },
+    Speed: {
+        Walk: number,
+        Run: number,
+        Dash: number
+    },
+    -- How a dash moves it. Unset, WalkSpeed is Speed.Dash for Cooldown.DashTime (the original's
+    -- classes with a dashspeed, Sans), so off the ground it only gets there as fast as a
+    -- Humanoid turns in the air. Set, it is pushed at Speed.Dash by a force across the ground or
+    -- in the air alike, at once, for Cooldown.DashTime, WalkSpeed going to Speed.Run (the
+    -- original's classes with none, Asgore: its Vel BodyVelocity)
+    DashPush?: boolean,
+    -- Furthest a teleport goes from where the character stands, and the Mana it takes
+    -- Left out for a class that can't teleport: no key, no server handling. DefaultCooldown's
+    -- Teleport is then 0
+    TeleportRange?: number,
+    TeleportMana?: number,
+    -- The whole character's scale, 1 as it comes; the server scales it as it spawns
+    Size: number,
+    DefaultCooldown: DefaultCooldowns,
+    -- Seconds from one jump until the next can start, on this client alone, as the original's
+    -- (its Controller): 0 for none
+    JumpCooldown: number,
+    Cooldown: {
+        DashTime: number,
+        Callback: () => void
+    },
+    Pages: {
+        Name: string,
+        -- Known by their place on the page, from 1: the number its card shows and its key
+        Skills: SkillConfig[],
+        OnChange?: () => void,
+        -- Locked while the character's Health is above this: its skills can't be used (the
+        -- server's check) and the page is passed over when turning (shared/UIs/ProModule).
+        -- Left out, always open (PageLocked)
+        UnlockHealth?: number
+    }[],
+    -- The name of a page that is shown only while E is held, as the original's XTFrisk's
+    -- Overwrite (its ManualPage): E held turns to it, let go, back to the first page; Q and E then
+    -- turn no pages on a keyboard. The touch screen's Next and Last buttons still turn them, so
+    -- there it is a toggle (client/Controller). Left out, Q and E turn pages
+    HeldPage?: string,
+    -- Changing into this phase keeps what it is at: Health, KR, Dodge, Mana, Stamina and every
+    -- skill's cooldown (by its page's name and place), only the most each can be and Attack and
+    -- Defense the phase's (server/Core/Ingame's ApplyPhase). Left out, all full and ready
+    KeepStats?: boolean,
+    -- A phase that lasts only as long as the Ult bar: entered with Mana, Stamina and Ult full,
+    -- the bar runs out over Time seconds (from full), no hit filling it, and at none the class
+    -- goes back to its Back-th phase (server/Combat/UltDrain)
+    Drain?: { Time: number, Back: number },
+    OnMelee: (Character: Model, Active: boolean) => void,
+    -- What a swing's hit looks like on who it is landed on, for everyone (client/Handler's
+    -- LmbHit): the original's HitEffectLibrary effect its server sends for it (PremadeEffect,
+    -- observed on its 150DefenseDummy). LmbHitEffects gives one by the swing's number in its
+    -- combo (from 1), in place of LmbHitEffect, as Sounds' LmbHits
+    LmbHitEffect: LmbHitEffectType,
+    LmbHitEffects?: { [Swing: number]: LmbHitEffectType },
+    -- The slash drawn round the character on a swing, by the swing's number in its combo (from
+    -- 1): the original's MeleeSlashDirs. A swing with none, or a class without it, draws none
+    MeleeSlashes?: { [Swing: number]: MeleeSlash },
+    -- Dying (server/Core/Death): Play is what every client shows of it, from StartedAt (the
+    -- server's time it died); Time, how long the server keeps the character after that
+    Death: {
+        Time: number,
+        Play: (Character: Model, StartedAt: number) => void
+    },
+    -- A dash's look, on Character for Duration, on every client (the dasher's own as it starts,
+    -- the others' as the server says): the class's own, if any (Sans fades and leaves a ghost;
+    -- Asgore shows none, though his dash is as untouchable)
+    OnDash: (Character: Model, Duration: number) => void,
+    OnTeleport: () => void,
+    -- A key of the class's own (the original's SpecialFuncs: GTGaster's Z, his hands): pressed,
+    -- it sends the Special action, which the server hands to the class (server/Handler's Input).
+    -- Left out, the class has none
+    SpecialKey?: Enum.KeyCode,
+    -- The title of the touch button standing for SpecialKey on mobile (shared/Classes/
+    -- MobileControls), as the original's SpecialFuncs name it: GTGaster's "Hands". Without it
+    -- the button says "Special"
+    SpecialLabel?: string,
+    -- Played as the class changes into this phase (server/Core/Ingame's ChangePhase), never as it
+    -- spawns in its first. Play is what every client shows, from StartedAt (the server's time it
+    -- started); Time, how long the server holds the character in a cutscene, invulnerable, before
+    -- the phase takes over. Left out, the change is at once. Stop ends what Play shows at once,
+    -- should its players skip it (server/Core/Cutscene). Detail is whatever the change was given
+    -- to show (GTFrisk's Awakening: the name of the one tagged with him the most). OnLethal: the
+    -- class goes into this phase, with this cutscene, as its health runs out in the phase before,
+    -- instead of dying (server/Handler's lethal guard). HealthFill: At seconds in, its health
+    -- (out, as it died) is filled back by Step every Every seconds up to this phase's. Then: how
+    -- long it stays invulnerable once the phase has taken over. SetDown: how far down (in studs,
+    -- by its Size) the server holds the character's root through it, anchored, put back up as it
+    -- ends: for an animation that holds the feet over the ground. Refill: Mana, Stamina and every
+    -- skill's cooldown are filled as it starts, and go on coming back through it, where any other
+    -- cutscene holds them where they are (server/Handler)
+    Cutscene?: {
+        Time: number,
+        Play: (Character: Model, StartedAt: number, Detail: string | nil) => void,
+        Stop?: (Character: Model) => void,
+        OnLethal?: boolean,
+        HealthFill?: { At: number, Step: number, Every: number },
+        Then?: { Invulnerable: number },
+        SetDown?: number,
+        Refill?: boolean
+    }
+}
+
+-- A class's Config: one ClassConfig for a class with a single phase, or one per phase in order,
+-- the first being what it spawns as
+export type ClassConfigs = ClassConfig | readonly ClassConfig[]
+
+-- The phases of a class's Config as a tuple, a single one taken as the only phase
+export type PhasesOf<Config extends ClassConfigs> = Config extends readonly ClassConfig[] ? Config : readonly [Config]
+-- Any one phase of a class's Config
+export type PhaseOf<Config extends ClassConfigs> = PhasesOf<Config>[number]
+
+-- Every class's Info, by name: those that can be spawned (Classes) and those the menu only shows.
+-- Each already satisfies ClassInfo in its own file; a satisfies here would widen their Shown
+-- tuples, which Configs checks against
+export const ClassInfos = {
+    Sans: SansInfo,
+    Asgore: AsgoreInfo,
+    GTFrisk: GTFriskInfo,
+    GTGaster: GTGasterInfo,
+    XTFrisk: XTFriskInfo,
+    XTCross: XTCrossInfo,
+    SSChara: SSCharaInfo,
+    FunGang: FunGangInfo
+} as const
+
+-- One ClassConfig for each of Shown's stats, in order
+type PhaseTuple<Shown extends readonly Stat[]> = { readonly [I in keyof Shown]: ClassConfig }
+-- The Config a class's Info asks for: a phase for each Shown stat, a single ClassConfig standing
+-- for the only one
+export type ConfigsFor<Info extends ClassInfo> = Info["Shown"] extends readonly [Stat]
+    ? ClassConfig | PhaseTuple<Info["Shown"]>
+    : PhaseTuple<Info["Shown"]>
+
+-- Every class's phases are as many as its Info's Shown stats: a phase more or less is a type error
+export const Configs = {
+    Sans: SansConfig,
+    Asgore: AsgoreConfig,
+    GTFrisk: GTFriskConfig,
+    GTGaster: GTGasterConfig,
+    XTFrisk: XTFriskConfig
+} as const satisfies { [C in ClassType]: ConfigsFor<typeof ClassInfos[C]> }
+
+-- Whether a class's Config lists its phases, rather than being its only one
+function IsPhaseList(Config: ClassConfigs): Config is readonly ClassConfig[] {
+    return (Config as any)[1] ~= nil
+}
+
+-- Every phase of Class, in order: one for a single Config. Empty for a class with no Config
+export function GetPhases(Class: string): readonly ClassConfig[] {
+    const Config = (Configs as { [string]: ClassConfigs | nil })[Class]
+    if(Config == nil) return []
+    if(IsPhaseList(Config)) return Config
+    return [Config]
+}
+
+-- What the hit of the Swing-th swing (from 1) of Combo deals: the last one's is the Finisher's
+export function SwingDamage(Combo: ClassConfig["Combo"], Swing: number): DamageInfo {
+    if(Swing >= Combo.Amount) return Combo.Finisher.Damage
+    const Own = Combo.Hitbox.Damages
+    return (Own ? Own[Swing] : nil) ?? Combo.Hitbox.Damage
+}
+
+-- Whether Page is still locked at Health (its UnlockHealth): both sides go by it
+export function PageLocked(Page: ClassConfig["Pages"][number], Health: number): boolean {
+    return Page.UnlockHealth ~= nil and Health > Page.UnlockHealth
+}
+
+-- Class's Config in its Phase-th phase (from 1), nil when it has none such
+export function GetConfig(Class: string, Phase: number): ClassConfig | nil {
+    return GetPhases(Class)[Phase]
+}

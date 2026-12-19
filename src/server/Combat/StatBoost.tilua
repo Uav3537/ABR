@@ -1,0 +1,27 @@
+import { GetEntity, MarkChanged } from "../Core/Entity"
+
+-- A stat boost for a while (Asgore's Bravery), on the server alone. Shown is what the HUD says
+-- (Stats.ShownAttack, ShownDefense); the real stats go up by it times the class's Scale, as the
+-- class's own are made from its Shown ones (shared/Classes/ClassConfig's RealStat). Boosts stack,
+-- each taken back on its own once Duration is over, unless the entity's stats were made anew
+-- meanwhile (it died, or a new match): those start from the class's own again
+export function BoostStats(Model: Model, Shown: { Attack: number, Defense: number }, Scale: { Attack: number, Defense: number }, Duration: number) {
+    const Data = GetEntity(Model)
+    if(not Data) return
+    const Stats = Data.Stats
+    const Attack = Shown.Attack * Scale.Attack
+    const Defense = Shown.Defense * Scale.Defense
+    Stats.Attack += Attack
+    Stats.Defense += Defense
+    Stats.ShownAttack += Shown.Attack
+    Stats.ShownDefense += Shown.Defense
+    MarkChanged(Model)
+    task.delay(Duration, () => {
+        if(GetEntity(Model)?.Stats ~= Stats) return
+        Stats.Attack -= Attack
+        Stats.Defense -= Defense
+        Stats.ShownAttack -= Shown.Attack
+        Stats.ShownDefense -= Shown.Defense
+        MarkChanged(Model)
+    })
+}

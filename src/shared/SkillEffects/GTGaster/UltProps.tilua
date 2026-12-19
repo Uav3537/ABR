@@ -1,0 +1,514 @@
+import { GetTemplate, InRange, Spawn, Tween } from "../../Effects/EffectParts"
+import { MapParams, Puff } from "../Asgore/Ult/Common"
+import { AssetModels } from "../../Common/AssetFolders"
+import { EffectsFolder, MovesFolder } from "../../Common/Folders"
+import { Clamp01, Flat, Lerp } from "../../Common/Math"
+
+-- What GTGaster's Ult (UltCutscene) is shown with, each client's own: the giant hand (his own hand
+-- and Fist, made big) and the giant blaster, the pillar of light each comes out of, the black wave,
+-- the shockwave and its smoke, the stones floating up, and for the viewers
+-- the rain and the dark
+
+const Lighting = game:GetService("Lighting")
+const RunService = game:GetService("RunService")
+
+-- A part for show alone
+export function ShowPart(Name: string, Color: Color3, Size: Vector3, Material: Enum.Material = Enum.Material.Neon): Part {
+    const Part = Instance.new("Part")
+    Part.Name = Name
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Material
+    Part.Color = Color
+    Part.Size = Size
+    return Part
+}
+
+-- The model at Path in Assets.Models.GTGaster, cloned, its root anchored
+function CloneModel(Path: string[]): Model | nil {
+    let Template: Instance | nil = AssetModels:FindFirstChild("GTGaster")
+    for(const Name of Path) Template = Template?:FindFirstChild(Name)
+    if(not Template or not Template:IsA("Model") or not Template.PrimaryPart) return nil
+    const Model = Template:Clone()
+    const Root = Model.PrimaryPart
+    if(Root) Root.Anchored = true
+    return Model
+}
+
+-- The giant hand -------------------------------------------------------------------------------
+
+-- One of his own hands, open, and his Fist, closed, HAND_SIZE and FIST_SIZE times as big
+const HAND_SIZE = 14
+const FIST_SIZE = 1.3
+-- The fist from the open hand it takes the place of: its knuckles where the fingers point, and its
+-- back where the hand's is, so what was before the palm is in its grip
+const FIST_TURN = CFrame.fromMatrix(Vector3.zero, Vector3.new(1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, -1, 0))
+const FIST_OFF = Vector3.new(0, 0, -1.5)
+
+type HandShape = { Model: Model, Root: BasePart, Spot: BasePart | nil, Light: PointLight, Glow: Highlight, Size: number }
+export type GiantHand = { Open: HandShape, Fist: HandShape, Closed: boolean, Model: Model, Root: BasePart }
+
+function MakeShape(Path: string[], Size: number): HandShape | nil {
+    const Model = CloneModel(Path)
+    const Root = Model?.PrimaryPart
+    if(not Model or not Root) return nil
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("AlignPosition") or Item:IsA("AlignOrientation") or Item:IsA("ParticleEmitter") or Item:IsA("Beam")) {
+            Item:Destroy()
+        } else if(Item:IsA("BasePart")) {
+            Item.CanCollide = false
+            Item.CanQuery = false
+            Item.CanTouch = false
+        }
+    }
+    const Spot = Model:FindFirstChild("ChargeSpot")
+    if(Spot and Spot:IsA("BasePart")) Spot.Transparency = 0
+    const Light = Instance.new("PointLight")
+    Light.Range = 34
+    Light.Brightness = 1.6
+    Light.Parent = Root
+    const Glow = Instance.new("Highlight")
+    Glow.DepthMode = Enum.HighlightDepthMode.Occluded
+    Glow.FillTransparency = 0.78
+    Glow.OutlineTransparency = 0.1
+    Glow.Parent = Model
+    Model:ScaleTo(Size)
+    return { Model: Model, Root: Root, Spot: Spot and Spot:IsA("BasePart") ? Spot : nil, Light: Light, Glow: Glow, Size: Size }
+}
+
+export function MakeGiantHand(At: CFrame, Color: Color3): GiantHand | nil {
+    const Open = MakeShape(["GasterHands", "Hand1"], HAND_SIZE)
+    const Fist = MakeShape(["Fist"], FIST_SIZE)
+    if(not Open or not Fist) return nil
+    const Hand: GiantHand = { Open: Open, Fist: Fist, Closed: false, Model: Open.Model, Root: Open.Root }
+    ColorGiantHand(Hand, Color)
+    PoseGiantHand(Hand, At, false, 1)
+    Open.Model.Parent = MovesFolder
+    return Hand
+}
+
+export function ColorGiantHand(Hand: GiantHand, Color: Color3) {
+    for(const Shape of [Hand.Open, Hand.Fist]) {
+        if(Shape.Spot) Shape.Spot.Color = Color
+        Shape.Light.Color = Color
+        Shape.Glow.FillColor = Color
+        Shape.Glow.OutlineColor = Color:Lerp(Color3.new(1, 1, 1), 0.35)
+    }
+}
+
+-- Put at At (an open hand's palm, facing as At does), open or Closed, Size as big as it was made
+export function PoseGiantHand(Hand: GiantHand, At: CFrame, Closed: boolean, Size: number) {
+    const Shape = Closed ? Hand.Fist : Hand.Open
+    if(Hand.Closed ~= Closed) {
+        Hand.Closed = Closed
+        Hand.Model.Parent = nil
+        Hand.Model = Shape.Model
+        Hand.Root = Shape.Root
+        Shape.Model.Parent = MovesFolder
+    }
+    const Scale = (Closed ? FIST_SIZE : HAND_SIZE) * Size
+    if(math.abs(Shape.Size - Scale) > 0.004 * Scale) {
+        Shape.Size = Scale
+        Shape.Model:ScaleTo(Scale)
+    }
+    Shape.Root.CFrame = Closed ? At * CFrame.new(FIST_OFF) * FIST_TURN : At
+}
+
+export function DropGiantHand(Hand: GiantHand) {
+    Hand.Open.Model:Destroy()
+    Hand.Fist.Model:Destroy()
+}
+
+-- The giant blaster ----------------------------------------------------------------------------
+
+-- Assets.Models.GTGaster.GTBlaster (the original's, models/GTGaster/Blaster.rbxm), BLASTER_SIZE
+-- times as big. Its root is at its mouth, its face along the root's look
+const BLASTER_SIZE = 1.9
+-- Its parts' colours: as it comes out, its eyes dark; lit violet; and red
+type BlasterLook = { Eye: Color3, Inside: Color3, Bone: Color3, Light: Color3 }
+const DARK_LOOK: BlasterLook = { Eye: Color3.fromRGB(38, 22, 70), Inside: Color3.fromRGB(17, 17, 17), Bone: Color3.fromRGB(248, 248, 248), Light: Color3.new(1, 1, 1) }
+const VIOLET_LOOK: BlasterLook = { Eye: Color3.fromRGB(215, 70, 255), Inside: Color3.fromRGB(60, 20, 110), Bone: Color3.fromRGB(248, 248, 248), Light: Color3.fromRGB(170, 100, 255) }
+const RED_LOOK: BlasterLook = { Eye: Color3.fromRGB(255, 25, 10), Inside: Color3.fromRGB(24, 4, 12), Bone: Color3.fromRGB(150, 130, 178), Light: Color3.fromRGB(255, 30, 20) }
+-- How far each half of its jaw drops as it opens, and swings out to its side
+const JAW_DROP = math.rad(24)
+const JAW_OUT = math.rad(14)
+-- It is made looking up a little: tipped down this far, its face is seen from below
+const BLASTER_TIP = CFrame.Angles(math.rad(-24), 0, 0)
+
+type Jaw = { Motor: Motor6D, Base: CFrame, Side: number }
+export type GiantBlaster = { Model: Model, Root: BasePart, Jaws: Jaw[], Light: PointLight }
+
+-- What Look has for the blaster's part Name
+function BlasterColor(Look: BlasterLook, Name: string): Color3 | nil {
+    if(Name == "eyeL" or Name == "eyeR") return Look.Eye
+    if(Name == "inside") return Look.Inside
+    if(Name == "Head" or Name == "LJaw" or Name == "RJaw") return Look.Bone
+    return nil
+}
+
+export function MakeGiantBlaster(At: CFrame): GiantBlaster | nil {
+    const Model = CloneModel(["GTBlaster"])
+    const Root = Model?.PrimaryPart
+    if(not Model or not Root) return nil
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("ParticleEmitter") or Item:IsA("Beam") or Item:IsA("Sound")) {
+            Item:Destroy()
+        } else if(Item:IsA("BasePart")) {
+            Item.CanCollide = false
+            Item.CanQuery = false
+            Item.CanTouch = false
+            const Color = BlasterColor(DARK_LOOK, Item.Name)
+            if(Color) Item.Color = Color
+        }
+    }
+    Model:ScaleTo(BLASTER_SIZE)
+    const Jaws: Jaw[] = []
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("Motor6D") and (Item.Name == "L" or Item.Name == "R")) Jaws:push({ Motor: Item, Base: Item.C0, Side: Item.Name == "L" ? -1 : 1 })
+    }
+    const Light = Instance.new("PointLight")
+    Light.Range = 40
+    Light.Brightness = 0
+    Light.Parent = Root
+    Root.CFrame = At * BLASTER_TIP
+    Model.Parent = MovesFolder
+    return { Model: Model, Root: Root, Jaws: Jaws, Light: Light }
+}
+
+-- Its eyes lit violet, or all of it turned red, over Time
+export function LightBlaster(Blaster: GiantBlaster, Red: boolean, Time: number) {
+    const Look = Red ? RED_LOOK : VIOLET_LOOK
+    for(const [_, Part] of ipairs(Blaster.Model:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        const Color = BlasterColor(Look, Part.Name)
+        if(Color) Tween(Part, Time, { Color: Color })
+    }
+    Blaster.Light.Color = Look.Light
+    Tween(Blaster.Light, Time, { Brightness: 1 })
+}
+
+-- Put at At, its jaw Open of the way
+export function PoseGiantBlaster(Blaster: GiantBlaster, At: CFrame, Open: number) {
+    Blaster.Root.CFrame = At * BLASTER_TIP
+    for(const Jaw of Blaster.Jaws) {
+        Jaw.Motor.C0 = Jaw.Base * CFrame.Angles(JAW_DROP * Open, JAW_OUT * Jaw.Side * Open, 0)
+    }
+}
+
+-- Bursts ---------------------------------------------------------------------------------------
+
+const PILLAR_TALL = 170
+const PILLAR_TIME = 0.5
+const BOLT_EVERY = 0.05
+const BOLT_STEPS = 9
+
+-- A pillar of pale light standing on Ground, Width wide, opening at once and closing, with bolts of
+-- lightning in Color jumping about in it. What comes out of it is put there as it opens
+export function LightPillar(Ground: Vector3, Width: number, Color: Color3) {
+    if(not InRange(Ground, 500)) return
+    const Pillar = ShowPart("Pillar", Color3.fromRGB(240, 232, 180), Vector3.new(PILLAR_TALL, 1, 1))
+    Pillar.Shape = Enum.PartType.Cylinder
+    Pillar.Transparency = 0.1
+    Pillar.CFrame = CFrame.new(Ground + Vector3.new(0, PILLAR_TALL / 2, 0)) * CFrame.Angles(0, 0, math.pi / 2)
+    Pillar.Parent = EffectsFolder
+    Tween(Pillar, 0.12, { Size: Vector3.new(PILLAR_TALL, Width, Width) }, Enum.EasingStyle.Back)
+    task.delay(0.14, () => Tween(Pillar, PILLAR_TIME - 0.14, { Size: Vector3.new(PILLAR_TALL, Width * 0.1, Width * 0.1), Transparency: 1 }))
+    const Glow = Instance.new("PointLight")
+    Glow.Color = Color
+    Glow.Range = 60
+    Glow.Brightness = 6
+    Glow.Parent = Pillar
+    Tween(Glow, PILLAR_TIME, { Brightness: 0 })
+
+    const Rng = Random.new()
+    const Bolts: Part[] = []
+    for(i = 1, BOLT_STEPS * 4) {
+        const Part = ShowPart("Lightning", i % 2 == 0 ? Color3.new(1, 1, 1) : Color, Vector3.one * 0.1)
+        Part.Parent = EffectsFolder
+        Bolts:push(Part)
+    }
+    const Began = os.clock()
+    let Next = 0
+    const Connection = RunService.RenderStepped:Connect(() => {
+        const Time = os.clock() - Began
+        if(Time >= PILLAR_TIME) {
+            Connection:Disconnect()
+            for(const Part of Bolts) Part:Destroy()
+            Pillar:Destroy()
+            return
+        }
+        if(Time < Next) return
+        Next = Time + BOLT_EVERY
+        const Left = 1 - Time / PILLAR_TIME
+        for(i = 0, 3) {
+            let From = Ground + Vector3.new(Rng:NextNumber(-0.4, 0.4) * Width, 75, Rng:NextNumber(-0.4, 0.4) * Width)
+            for(Step = 1, BOLT_STEPS) {
+                const To = Ground + Vector3.new(Rng:NextNumber(-0.45, 0.45) * Width, 75 * (1 - Step / BOLT_STEPS), Rng:NextNumber(-0.45, 0.45) * Width)
+                const Part = Bolts[i * BOLT_STEPS + Step]
+                const Thick = Rng:NextNumber(0.25, 0.8) * Left
+                Part.Size = Vector3.new(Thick, Thick, (To - From).Magnitude)
+                Part.CFrame = CFrame.lookAt((From + To) / 2, To)
+                From = To
+            }
+        }
+    })
+}
+
+-- A ring of the Effects' Wave on the ground, opening out to Across over Time
+export function WaveRing(Ground: Vector3, Across: number, Tall: number, Time: number, Color: Color3, Clear: number) {
+    const Template = GetTemplate(["Wave"])
+    if(not Template or not InRange(Ground, 500)) return
+    const Ring = Spawn(Template, Time + 0.5)
+    Ring.Color = Color
+    Ring.Transparency = Clear
+    Ring.Size = Vector3.new(4, Tall, 4)
+    Ring.CFrame = CFrame.new(Ground + Vector3.new(0, Tall / 2, 0))
+    Tween(Ring, Time, { Size: Vector3.new(Across, Tall * 0.6, Across), CFrame: Ring.CFrame * CFrame.Angles(0, 2, 0), Transparency: 1 }, Enum.EasingStyle.Quad)
+}
+
+-- A ball swelling out of At to Across, going as it does
+export function Swell(At: Vector3, Across: number, Time: number, Color: Color3, Clear: number, Material: Enum.Material) {
+    const Ball = ShowPart("Swell", Color, Vector3.one, Material)
+    Ball.Shape = Enum.PartType.Ball
+    Ball.Transparency = Clear
+    Ball.CFrame = CFrame.new(At)
+    Ball.Parent = EffectsFolder
+    Tween(Ball, Time, { Size: Vector3.one * Across, Transparency: 1 })
+    task.delay(Time, () => Ball:Destroy())
+}
+
+-- The black wave out of him: black balls and black rings across the ground, one after another
+export function DarkWave(Ground: Vector3) {
+    const Black = Color3.new(0, 0, 0)
+    for(i = 0, 2) {
+        task.delay(i * 0.16, () => {
+            Swell(Ground + Vector3.new(0, 3, 0), 90 + i * 35, 1.1, Black, 0.15 + i * 0.2, Enum.Material.SmoothPlastic)
+            WaveRing(Ground, 130 + i * 40, 12 - i * 3, 1.2, Black, 0.1)
+        })
+    }
+}
+
+-- The shockwave off the giant blaster: rings, a thin shell, and smoke rolling outward
+export function Shockwave(Ground: Vector3, Color: Color3) {
+    for(i = 0, 2) {
+        task.delay(i * 0.14, () => {
+            WaveRing(Ground, 190 + i * 30, 16 - i * 3, 1.5, i == 1 ? Color : Color3.new(1, 1, 1), 0.35)
+            Swell(Ground + Vector3.new(0, 6, 0), 150 + i * 30, 1.3, Color, 0.4, Enum.Material.ForceField)
+        })
+    }
+    if(not InRange(Ground, 500)) return
+    const Rng = Random.new()
+    const COUNT = 30
+    for(Wave = 0, 2) {
+        task.delay(Wave * 0.22, () => {
+            for(i = 1, COUNT) {
+                const Angle = (i + Wave / 3) / COUNT * math.pi * 2
+                const Out = Vector3.new(math.cos(Angle), 0, math.sin(Angle))
+                const Grey = Rng:NextNumber(0.42, 0.62)
+                Puff(Ground + Out * (10 + Wave * 9), Color3.new(Grey, Grey * 0.95, Grey * 1.08), Rng:NextNumber(7, 13), Out * Rng:NextNumber(20, 38) + Vector3.new(0, Rng:NextNumber(1, 5), 0))
+            }
+        })
+    }
+}
+
+-- The ground cracked under him, until Remove
+export function MakeCracks(Ground: Vector3, Across: number): () => void {
+    const Template = GetTemplate(["Flat", "Cracks"])
+    if(not Template or not InRange(Ground, 500)) return () => {}
+    const Part = Spawn(Template, 40)
+    Part.Size = Vector3.new(Across, Across, Template.Size.Z)
+    Part.CFrame = CFrame.lookAt(Ground, Ground + Vector3.yAxis)
+    return () => Part:Destroy()
+}
+
+-- Stones --------------------------------------------------------------------------------------
+
+const STONES = 84
+
+-- Stones coming up off the ground all round Center and floating there, from the time they are
+-- made: Step moves them, Remove lets them go (Blown: thrown outward instead). In front of Center, where the camera is, only small
+-- ones, and near
+export type Stones = { Step: (Time: number) => void, Remove: (Blown: boolean) => void }
+export function MakeStones(Center: CFrame): Stones {
+    if(not InRange(Center.Position, 500)) return { Step: () => {}, Remove: () => {} }
+    const Rng = Random.new()
+    const Params = MapParams()
+    const Items: { Part: Part, From: Vector3, High: number, Wait: number, Spin: Vector3, Turn: CFrame }[] = []
+    for(i = 1, STONES) {
+        const Angle = Rng:NextNumber(0, math.pi * 2)
+        const Front = math.sin(Angle) < 0.2
+        const Out = Front ? Rng:NextNumber(9, 26) : Rng:NextNumber(9, 48)
+        const At = Center * Vector3.new(math.cos(Angle) * Out, 0, math.sin(Angle) * Out)
+        const Hit = workspace:Raycast(At + Vector3.new(0, 12, 0), Vector3.new(0, -40, 0), Params)
+        if(not Hit) continue
+        const Across = Front ? Rng:NextNumber(0.3, 0.8) : i % 4 == 0 ? Rng:NextNumber(2.5, 4.5) : Rng:NextNumber(0.4, 1.5)
+        const Part = ShowPart("Stone", Hit.Instance.Color, Vector3.new(Across, Across * Rng:NextNumber(0.3, 0.7), Across * Rng:NextNumber(0.6, 1.2)), Hit.Material)
+        Part.Transparency = 1
+        Part.Parent = EffectsFolder
+        Items:push({
+            Part: Part,
+            From: Hit.Position,
+            High: Rng:NextNumber(2, 26),
+            -- Half of them up at once, as the giants come out
+            Wait: i % 2 == 0 ? Rng:NextNumber(0, 0.9) : Rng:NextNumber(0.9, 5),
+            Spin: Vector3.new(Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1)) * 0.6,
+            Turn: CFrame.Angles(Rng:NextNumber(0, 6), Rng:NextNumber(0, 6), 0),
+        })
+    }
+    return {
+        Step: (Time: number) => {
+            for(const Item of Items) {
+                const Own = Time - Item.Wait
+                if(Own <= 0) continue
+                const Up = 1 - math.exp(-Own / 3)
+                Item.Part.Transparency = 0
+                const Spin = Item.Spin * Own
+                Item.Part.CFrame = CFrame.new(Item.From + Vector3.new(0, Item.High * Up + math.sin(Own + Item.High) * 0.4, 0)) * Item.Turn * CFrame.Angles(Spin.X, Spin.Y, Spin.Z)
+            }
+        },
+        Remove: (Blown: boolean) => {
+            for(const Item of Items) {
+                const Part = Item.Part
+                if(Blown) {
+                    const Out = Flat(Item.From - Center.Position) * Rng:NextNumber(1, 2.2) + Vector3.new(0, Rng:NextNumber(4, 22), 0)
+                    Tween(Part, 0.8, { CFrame: Part.CFrame * CFrame.Angles(Rng:NextNumber(-3, 3), Rng:NextNumber(-3, 3), 0) + Out, Transparency: 1 }, Enum.EasingStyle.Quart)
+                    task.delay(0.8, () => Part:Destroy())
+                    continue
+                }
+                Tween(Part, 0.45, { CFrame: Part.CFrame.Rotation + Item.From, Transparency: 1 }, Enum.EasingStyle.Quad)
+                task.delay(0.45, () => Part:Destroy())
+            }
+        },
+    }
+}
+
+-- The viewers' alone --------------------------------------------------------------------------
+
+const DROPS = 46
+
+-- Rain over the screen, in Gui under its bars: Step draws it, Amount 0 to 1
+export function MakeRain(Gui: ScreenGui): (Delta: number, Amount: number) => void {
+    const Holder = Instance.new("Frame")
+    Holder.Name = "Rain"
+    Holder.Size = UDim2.fromScale(1, 1)
+    Holder.BackgroundTransparency = 1
+    Holder.ClipsDescendants = true
+    Holder.ZIndex = 1
+    const Rng = Random.new()
+    const Drops: { Frame: Frame, X: number, Y: number, Long: number, Speed: number, Clear: number }[] = []
+    for(_ = 1, DROPS) {
+        const Drop = Instance.new("Frame")
+        Drop.BorderSizePixel = 0
+        Drop.BackgroundColor3 = Color3.fromRGB(235, 235, 245)
+        Drop.AnchorPoint = Vector2.new(0.5, 1)
+        Drop.BackgroundTransparency = 1
+        const Fade = Instance.new("UIGradient")
+        Fade.Rotation = 90
+        Fade.Transparency = NumberSequence.new([NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.6, 0.2), NumberSequenceKeypoint.new(1, 0)])
+        Fade.Parent = Drop
+        Drop.Parent = Holder
+        Drops:push({ Frame: Drop, X: Rng:NextNumber(), Y: Rng:NextNumber(0, 1.4), Long: Rng:NextNumber(0.12, 0.42), Speed: Rng:NextNumber(1.7, 2.8), Clear: Rng:NextNumber(0.15, 0.6) })
+    }
+    Holder.Parent = Gui
+    return (Delta: number, Amount: number) => {
+        Holder.Visible = Amount > 0.01
+        if(Amount <= 0.01) return
+        for(const Item of Drops) {
+            Item.Y += Item.Speed * Delta
+            if(Item.Y - Item.Long > 1) {
+                Item.Y = Rng:NextNumber(-0.2, 0)
+                Item.X = Rng:NextNumber()
+            }
+            Item.Frame.Size = UDim2.new(0, 3, Item.Long, 0)
+            Item.Frame.Position = UDim2.fromScale(Item.X, Item.Y)
+            Item.Frame.BackgroundTransparency = 1 - (1 - Item.Clear) * Amount
+        }
+    }
+}
+
+-- The dark over the map, for the viewers: the light of the world turned down (what glows still
+-- does), and a lamp kept on him. Step: Amount of it, 0 to 1, how red, and how far into a flash of
+-- turned colours (Invert), each 0 to 1
+-- Back: how much of a plain Colour stands where the sky and the far of the map were, round Center
+export type Dark = { Step: (Amount: number, Red: number, Invert: number, Lamp: CFrame, LampBright: number, Back: number, BackColor: Color3) => void, Remove: () => void }
+const BACK_FAR = 260
+const DARK_EXPOSURE = 2
+export function MakeDark(Center: Vector3): Dark {
+    const Was = {
+        ExposureCompensation: Lighting.ExposureCompensation,
+        Brightness: Lighting.Brightness,
+        Ambient: Lighting.Ambient,
+        OutdoorAmbient: Lighting.OutdoorAmbient,
+    }
+    const Grade = Instance.new("ColorCorrectionEffect")
+    Grade.Name = "GTGasterUlt"
+    Grade.Parent = Lighting
+    const Holder = ShowPart("UltLamp", Color3.new(1, 1, 1), Vector3.one * 0.1)
+    Holder.Transparency = 1
+    const Lamp = Instance.new("SpotLight")
+    Lamp.Face = Enum.NormalId.Front
+    Lamp.Angle = 60
+    Lamp.Range = 22
+    Lamp.Brightness = 0
+    Lamp.Color = Color3.fromRGB(225, 225, 255)
+    Lamp.Parent = Holder
+    Holder.Parent = EffectsFolder
+    const Violet = Color3.fromRGB(205, 195, 255)
+    const RedTint = Color3.fromRGB(240, 185, 225)
+    const Walls: Part[] = []
+    for(const Way of [Vector3.xAxis, -Vector3.xAxis, Vector3.zAxis, -Vector3.zAxis, Vector3.yAxis]) {
+        const Wall = ShowPart("UltBack", Color3.new(), Vector3.new(BACK_FAR * 2 + 8, BACK_FAR * 2 + 8, 4))
+        Wall.CFrame = CFrame.lookAt(Center + Way * BACK_FAR, Center, math.abs(Way.Y) > 0.5 ? Vector3.xAxis : Vector3.yAxis)
+        Wall.Transparency = 1
+        Wall.Parent = EffectsFolder
+        Walls:push(Wall)
+    }
+    return {
+        Step: (Amount: number, Red: number, Invert: number, At: CFrame, LampBright: number, Back: number, BackColor: Color3) => {
+            const A = Clamp01(Amount)
+            Lighting.ExposureCompensation = Was.ExposureCompensation - DARK_EXPOSURE * A
+            Lighting.Brightness = Lerp(Was.Brightness, Was.Brightness * 0.25, A)
+            Lighting.Ambient = Was.Ambient:Lerp(Color3.fromRGB(30, 24, 48), A)
+            Lighting.OutdoorAmbient = Was.OutdoorAmbient:Lerp(Color3.fromRGB(46, 38, 70), A)
+            const Tint = Color3.new(1, 1, 1):Lerp(Violet:Lerp(RedTint, Clamp01(Red)), A)
+            Grade.TintColor = Tint:Lerp(Color3.fromRGB(255, 240, 130), Invert)
+            Grade.Saturation = -2 * Invert
+            Grade.Contrast = 0.12 * A + 0.5 * Invert
+            Grade.Brightness = 0.15 * Invert
+            Holder.CFrame = At
+            Lamp.Brightness = LampBright
+            for(const Wall of Walls) {
+                Wall.Transparency = 1 - Clamp01(Back)
+                Wall.Color = BackColor
+            }
+        },
+        Remove: () => {
+            Lighting.ExposureCompensation = Was.ExposureCompensation
+            Lighting.Brightness = Was.Brightness
+            Lighting.Ambient = Was.Ambient
+            Lighting.OutdoorAmbient = Was.OutdoorAmbient
+            Grade:Destroy()
+            Holder:Destroy()
+            for(const Wall of Walls) Wall:Destroy()
+        },
+    }
+}
+
+-- Sparks thrown off where a bolt is held off, back the way it came (Way, a unit)
+export function Sparks(At: Vector3, Way: Vector3, Color: Color3) {
+    if(not InRange(At)) return
+    const Rng = Random.new()
+    for(_ = 1, 5) {
+        const To = (Way + Vector3.new(Rng:NextNumber(-1, 1), Rng:NextNumber(-0.3, 1.2), Rng:NextNumber(-1, 1)) * 0.9).Unit
+        const Long = Rng:NextNumber(0.5, 1.3)
+        const Spark = ShowPart("UltSpark", Color, Vector3.new(0.09, 0.09, Long))
+        const Face = CFrame.lookAt(At, At + To)
+        Spark.CFrame = Face
+        Spark.Parent = EffectsFolder
+        Tween(Spark, 0.3, { CFrame: Face * CFrame.new(0, 0, -Rng:NextNumber(2, 4.5)), Size: Vector3.new(0.02, 0.02, Long * 0.4) }, Enum.EasingStyle.Quad)
+        task.delay(0.3, () => Spark:Destroy())
+    }
+}

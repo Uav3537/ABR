@@ -1,0 +1,28 @@
+-- XTFrisk's Reset (Normal7) on one clock, for the server (server/Skills/XTFrisk/Reset) and each
+-- client (ResetEffect), in seconds. All seen live (ABL, 2026-12-18, observed/XTFrisk/Reset):
+--   saving: from the press;
+--   loading: the windup from the press, the cutscene from the moment he is put before the target
+--   (HIT_AT in), on the server's clock (its StartedAt)
+
+-- Saving: he is held this long, his hand over the button for BUTTON_TIME
+export const SAVE_STUN = 1.03
+export const BUTTON_TIME = 0.51
+
+-- Loading: the windup's track speed, its warning, and when he is put before the target
+export const WINDUP_SPEED = 0.5
+export const WARN_TIME = 0.82
+export const HIT_AT = 0.84
+-- Missed (the target lost by then), he is held this long after HIT_AT all the same
+export const MISS_HOLD = 0.51
+
+-- The cutscene, from HIT_AT: "[LOAD - File N]" and the button at LOAD_AT, everything put back at
+-- END; both held until RELEASE (the target, the original's "forced get-up" stun)
+export const LOAD_AT = 4.5
+export const END = 5.02
+export const RELEASE = 5.53
+
+-- The camera: the head of a rig (Assets.Models.XTFrisk.CamDude) playing Normal/ResetCamera, its root
+-- this far from his (right, up, back; studs at his own scale) and turned a quarter left, as the
+-- original's CamDude stood
+export const CAMERA_RIG_AT = Vector3.new(7.23, 0, -1.07)
+export const CAMERA_RIG_TURN = math.rad(90)

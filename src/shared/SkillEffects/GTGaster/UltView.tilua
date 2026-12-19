@@ -1,0 +1,276 @@
+import { BLASTER_AT, ULT_LINES, ULT_TYPE_TIME, UltTimes as Times } from "./UltTimeline"
+import { MakeDark, MakeRain } from "./UltProps"
+import { Rush, WideFov } from "./CounterEffect"
+import { CloseScreen, FlashScreen, OpenScreen, PlayEncounter, SetBlack, SetCutsceneMusic, TakeCamera } from "../../Effects/Cutscene"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { GetTarget } from "../../Camera/Camera"
+import { BASE_FOV } from "../../Camera/Fov"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+
+-- What the caster and the target alone get of GTGaster's Ult (UltCutscene is the rest): the black,
+-- the letterbox bars and his lines, the camera's shots, the dark, the rain and the music
+
+const Players = game:GetService("Players")
+const SoundService = game:GetService("SoundService")
+const TweenService = game:GetService("TweenService")
+
+const CAMERA_BIND = "GTGasterUltCamera"
+
+-- The music fading in, slowly. What is left of it at Times.End (UltTimeline's GIANT_BEAM_TIME)
+-- fades out, faster if it is called off
+const MUSIC_IN = 3
+const MUSIC_OUT = 6
+const MUSIC_CUT = 1.2
+
+-- Flash: the screen Color, from From transparent to clear over Time. Jolt: a shake. Invert: the
+-- colours turned over, on and off. Release: all of it gone (by itself at Times.End)
+export type UltView = { Flash: (Color: Color3, From: number, Time: number) => void, Jolt: (Strength: number, Time: number) => void, Invert: () => void, Release: () => void }
+
+-- A shot: its eye, what it looks at, and its field of view
+type Shot = { Eye: Vector3, Look: Vector3, Fov: number }
+
+-- How far Cut is from From to To
+function Part(Cut: number, From: number, To: number): number {
+    return Clamp01((Cut - From) / (To - From))
+}
+function Along(Cut: number, From: number, To: number): number {
+    return Smooth(Part(Cut, From, To))
+}
+
+-- Now: the cutscene's clock. Origin, Spot, CasterHeight and Scale as PlayGTGasterUlt's. ChestOf:
+-- where the target is. HandOf: where the hand he raises is. Theme: the music, if there is any
+export function PlayUltView(Now: () => number, Origin: CFrame, Spot: Vector3, CasterHeight: number, Scale: number, ChestOf: () => Vector3, HandOf: () => Vector3, Theme: Sound | nil): UltView {
+    const At = (X: number, Y: number, Z: number): Vector3 => Origin * Vector3.new(X, Y, Z)
+    const There = Origin.Rotation + Spot
+    const By = (X: number, Y: number, Z: number): Vector3 => There * Vector3.new(X, Y, Z)
+    -- How far off the target is, and how high his face is
+    const Far = -Origin:PointToObjectSpace(Spot).Z
+    const Face = CasterHeight + 1.55 * Scale
+    const Camera = workspace.CurrentCamera
+    const Start = Camera.CFrame
+    const OwnRoot = Players.LocalPlayer.Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const HeadOf = (): Vector3 => OwnRoot and OwnRoot.Parent ~= nil ? OwnRoot.Position + Vector3.new(0, 1.5, 0) : Start.Position
+    -- As far from its own character as it was, for the way back
+    const Offset = OwnRoot ? Start.Position - (GetTarget() ~= nil ? HeadOf() : Camera.Focus.Position) : Vector3.zero
+
+    const Screen = OpenScreen(true)
+    const Subtitle = Screen?.Subtitle
+    const Rain = Screen ? MakeRain(Screen.Gui) : nil
+    const Dark = MakeDark(Origin.Position:Lerp(Spot, 0.5))
+    PlayEncounter()
+
+    let Music: Sound | nil = nil
+    if(Theme) {
+        const Made = Theme:Clone()
+        const Volume = Made.Volume
+        Made.Volume = 0
+        Made.Parent = SoundService
+        Made.TimePosition = math.max(Now(), 0)
+        Made:Play()
+        TweenService:Create(Made, TweenInfo.new(MUSIC_IN, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Volume: Volume }):Play()
+        Music = Made
+        SetCutsceneMusic(Made)
+    }
+    const FadeMusic = (Time: number) => {
+        const Made = Music
+        Music = nil
+        if(not Made) return
+        TweenService:Create(Made, TweenInfo.new(Time), { Volume: 0 }):Play()
+        task.delay(Time, () => Made:Destroy())
+    }
+
+    -- The wide shot of him and the giants, from in front, Back further off
+    const Wide = (Back: number): Shot => ({ Eye: At(0, 5.5, -math.min(36, math.max(Far - 6, 20)) - Back), Look: At(0, 17, 6), Fov: WideFov(60) })
+    -- The shot at a time, each cutting to the next, as the animation's are. On a camera at +X, he is
+    -- off to the left and the target to the right
+    const ShotAt = (Cut: number): Shot => {
+        if(Cut < Times.RunView) {
+            -- Justice's two hands in the sky, he under the picture
+            const Alpha = Part(Cut, Times.Reveal, Times.RunView)
+            return { Eye: At(17 - Alpha, 11, -13), Look: At(0, 16, -13.5), Fov: 50 }
+        }
+        if(Cut < Times.Cast) {
+            -- The target from the side, off out of the picture to the right, the bolts after it
+            return { Eye: By(11.5, 2, -3), Look: By(0, 3.4, -3.6), Fov: 52 }
+        }
+        if(Cut < Times.Guard) {
+            const Alpha = Part(Cut, Times.Cast, Times.Guard)
+            return { Eye: At(0, Face - 0.3 * Scale, (-5.2 + 0.4 * Alpha) * Scale), Look: At(-0.4 * Scale, Face - 0.35 * Scale, 0), Fov: 42 }
+        }
+        if(Cut < Times.Talk) {
+            -- The target, the bolts held off
+            const Alpha = Part(Cut, Times.Guard, Times.Talk)
+            return { Eye: By(8.5 - 0.8 * Alpha, 3.4, 4.5), Look: By(0, 3.9, 0.4), Fov: 42 }
+        }
+        if(Cut < Times.TalkHand) {
+            -- His face from the side, very near
+            const Alpha = Part(Cut, Times.Talk, Times.TalkHand)
+            return { Eye: At((5.2 - 0.4 * Alpha) * Scale, Face, -1.1 * Scale), Look: At(0, Face, -0.7 * Scale), Fov: 26 }
+        }
+        if(Cut < Times.TalkFront) {
+            -- His hand
+            const Alpha = Part(Cut, Times.TalkHand, Times.TalkFront)
+            return { Eye: At(-3.2 * Scale, CasterHeight - 0.3 * Scale, (-3.4 + 0.4 * Alpha) * Scale), Look: HandOf(), Fov: 34 }
+        }
+        if(Cut < Times.Wide) {
+            -- His face from the front, going in slowly; back as he throws his head up, and in hard
+            -- as his eyes light up
+            const Alpha = Along(Cut, Times.TalkFront, Times.Dark)
+            const Out = EaseOut(Part(Cut, Times.Rage, Times.Rage + 0.15))
+            const In = EaseOut(Part(Cut, Times.Eyes, Times.Eyes + 0.4))
+            return { Eye: At(0, Face - (0.1 + 0.5 * Out) * Scale, (-4.4 + 0.6 * Alpha - 1.1 * Out + 1.5 * In) * Scale), Look: At(0, Face - 0.1 * Scale, 0), Fov: 42 }
+        }
+        if(Cut < Times.GiantView) {
+            const Alpha = Part(Cut, Times.Wide, Times.GiantView)
+            return { Eye: At(0, 1.8, -15 - Alpha), Look: At(0, 6, 0), Fov: WideFov(60) }
+        }
+        if(Cut < Times.Grab) {
+            -- Wider for a moment as the shockwave goes out
+            const Alpha = Along(Cut, Times.Blaster, Times.Shock + 1)
+            const Out = EaseOut(Part(Cut, Times.Shock, Times.Shock + 0.4)) * (1 - Part(Cut, Times.Shock + 0.4, Times.Shock + 1.6))
+            const Found = Wide(3 * Alpha)
+            -- From where the last shot was, all the way back at once
+            const Away = Along(Cut, Times.GiantView, Times.GiantViewTo)
+            if(Away < 1) return { Eye: At(0, 1.8, -16):Lerp(Found.Eye, Away), Look: At(0, 6, 0):Lerp(Found.Look, Away), Fov: Found.Fov }
+            return { Eye: Found.Eye, Look: Found.Look + Vector3.new(0, 2 * Alpha, 0), Fov: Found.Fov + 9 * Out }
+        }
+        if(Cut < Times.GrabView) {
+            -- His face from the side, the red hand flying past it
+            return { Eye: At(10 * Scale, Face, -2 * Scale), Look: At(0, Face, -1.2 * Scale), Fov: 24 }
+        }
+        if(Cut < Times.Lifted) {
+            -- The target from the side: caught from the left, and up with it
+            const Chest = ChestOf()
+            return { Eye: By(14, 3 + (Chest.Y - Spot.Y) * 0.4, -1.5), Look: Chest, Fov: WideFov(48) }
+        }
+        if(Cut < Times.SlamView) return { Eye: At(-4.5 * Scale, Face - 1.2 * Scale, -8 * Scale), Look: At(-0.4 * Scale, Face - 0.7 * Scale, 0), Fov: 44 }
+        if(Cut < Times.PersHand) {
+            return { Eye: By(19, 4, -5), Look: By(0, 8 - 5 * Part(Cut, Times.Slam, Times.Slammed), 0), Fov: WideFov(60) }
+        }
+        if(Cut < Times.PersView) return { Eye: HandOf() + Origin.Rotation * (Vector3.new(-0.8, 0.2, -3.4) * Scale), Look: HandOf(), Fov: 40 }
+        if(Cut < Times.Fist) {
+            const Alpha = Part(Cut, Times.PersView, Times.Fist)
+            return { Eye: By(7 - Alpha, 5.5, 10 - 1.5 * Alpha), Look: By(0, 2.6, 0), Fov: WideFov(56) }
+        }
+        if(Cut < Times.FistView) {
+            -- From over it, the fist on its way down
+            const Alpha = Part(Cut, Times.Fist, Times.FistView)
+            return { Eye: By(12, 33 - 3 * Alpha, 10), Look: By(0, 4, 0), Fov: 50 }
+        }
+        if(Cut < Times.EyesView) return { Eye: By(17, 3.2, 4), Look: By(0, 5, 0), Fov: WideFov(62) }
+        if(Cut < Times.LookFrom) return { Eye: At(0, Face, (-3 + 0.2 * Part(Cut, Times.EyesView, Times.LookFrom)) * Scale), Look: At(0, Face, 0), Fov: 28 }
+        if(Cut < Times.TurnRed) {
+            -- On its back, from low by its side, its head coming up
+            const Alpha = Part(Cut, Times.LookFrom, Times.TurnRed)
+            return { Eye: By(4.6, 3.5, 2.6 - 0.5 * Alpha), Look: By(0, 0.9, -1.5), Fov: 40 }
+        }
+        if(Cut < Times.ThrowView) return Wide(2 - 4 * Along(Cut, Times.TurnRed, Times.ThrowView))
+        if(Cut < Times.SmallView) {
+            -- His hand thrown at the viewers
+            return { Eye: At(-1.8 * Scale, Face - 0.7 * Scale, -6.6 * Scale), Look: At(-0.6 * Scale, Face - 0.5 * Scale, 0), Fov: 50 }
+        }
+        if(Cut < Times.GiantCharge) {
+            -- From behind the target, his small hands' beams coming at it
+            return { Eye: By(6.5, 5.5, -12), Look: At(0, 6, -Far * 0.35), Fov: WideFov(58) }
+        }
+        if(Cut < Times.GiantFireView) {
+            -- Up at the giant blaster, its jaw opening
+            const Alpha = Along(Cut, Times.GiantCharge, Times.GiantFireView)
+            return { Eye: At(13, 15, -2 + 4 * Alpha), Look: At(0, BLASTER_AT.Y - 2, BLASTER_AT.Z), Fov: WideFov(52) }
+        }
+        -- From low behind his feet, the target small in the distance
+        return { Eye: At(3 * Scale, 0.9, 8 * Scale), Look: By(0, 5, 0), Fov: 46 }
+    }
+
+    const StepSubtitle = (Cut: number) => {
+        if(not Subtitle) return
+        for(const Line of ULT_LINES) {
+            if(Cut < Line.At or Cut >= Line.At + Line.Time) continue
+            if(Subtitle.Text ~= Line.Text) Subtitle.Text = Line.Text
+            Subtitle.MaxVisibleGraphemes = math.floor((Cut - Line.At) / ULT_TYPE_TIME)
+            return
+        }
+        if(Subtitle.Text ~= "") Subtitle.Text = ""
+    }
+
+    let InvertedAt = -math.huge
+    -- On, then away
+    const InvertedNow = (Since: number): number => {
+        if(Since < 0.08) return 1
+        return Since < 0.2 ? 0.35 * (1 - (Since - 0.08) / 0.12) : 0
+    }
+
+    let Released = false
+    let ReleaseCamera: (() => void) | nil = nil
+    const Release = () => {
+        if(Released) return
+        Released = true
+        ReleaseCamera?.()
+        Dark.Remove()
+        CloseScreen(Screen)
+        FadeMusic(Now() >= Times.End ? MUSIC_OUT : MUSIC_CUT)
+    }
+
+    let Revealed = false
+    let Leaving = Start
+    let LeavingFov: number = BASE_FOV
+    ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta: number) => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Release()
+            return
+        }
+        if(not Revealed and Cut >= Times.Reveal) {
+            Revealed = true
+            SetBlack(Screen, false)
+            PlayEncounter()
+        }
+        let View = Leaving
+        let Fov = LeavingFov
+        if(Cut < Times.Final) {
+            const Found = ShotAt(Cut)
+            View = CFrame.lookAt(Found.Eye, Found.Look)
+            Fov = Found.Fov
+            Leaving = View
+            LeavingFov = Fov
+        } else {
+            -- Back to its own character, as far from it and facing as it was
+            const Alpha = Rush((Cut - Times.Final) / (Times.End - Times.Final))
+            View = Leaving:Lerp(Start.Rotation + (HeadOf() + Offset), Alpha)
+            Fov = Lerp(LeavingFov, BASE_FOV, Alpha)
+        }
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = View
+        Camera.FieldOfView = Fov
+        StepSubtitle(Cut)
+
+        -- How dark: all of it as it rains, lighter for the giants and the beating, and dark and
+        -- red for the end
+        const In = Along(Cut, Times.Dark, Times.Dark + Times.DarkTime)
+        const Ease = Along(Cut, Times.RainEnd - 0.02, Times.RainEnd + 0.06)
+        const Red = Along(Cut, Times.TurnRed, Times.TurnRed + 0.8)
+        const Out = Along(Cut, Times.Final, Times.End)
+        -- All dark but them as his eyes are seen
+        const OnEyes = Cut >= Times.EyesView and Cut < Times.LookFrom
+        const Amount = In * (OnEyes ? 1.5 : Lerp(Lerp(1, 0.6, Ease), 0.9, Red)) * (1 - Out)
+        -- The lamp: on him, or on the target while it is what is seen
+        const OnHim = (Cut >= Times.Lifted and Cut < Times.SlamView) or (Cut >= Times.PersHand and Cut < Times.PersView) or OnEyes
+        const OnTarget = (Cut >= Times.GrabView and Cut < Times.TurnRed and not OnHim) or (Cut >= Times.SmallView and Cut < Times.GiantCharge)
+        -- What stands for the sky: black as he rages, purple behind the giants, black and red after
+        const Back = Color3.fromRGB(8, 5, 14):Lerp(Color3.fromRGB(46, 16, 74), Along(Cut, Times.Wide, Times.Shock)):Lerp(Color3.fromRGB(20, 3, 10), Red)
+        Dark.Step(Amount, Red, InvertedNow(Cut - InvertedAt), OnTarget ? CFrame.lookAt(By(4, 7, 8), Spot) : CFrame.lookAt(At(0, Face + 1.5, -8 * Scale), At(0, Face - 0.5, 0)), (4 + 5 * (1 - Along(Cut, Times.Eyes, Times.Wide))) * Amount * (OnEyes ? 0.1 : 1), In * (1 - Out), Back)
+        Rain?.(Delta, (Cut >= Times.Rage and Cut < Times.RainEnd ? 1 : 0))
+    })
+
+    return {
+        Flash: (Color: Color3, From: number, Time: number) => FlashScreen(Screen, Color, From, Time),
+        Jolt: (Strength: number, Time: number) => {
+            const Made = StartShake(Strength, 16, 0, Vector3.new(0.2, 0.2, 0.2), Vector3.new(0.6, 0.6, 0.6))
+            task.delay(Time, () => StopShake(Made, 0.3))
+        },
+        Invert: () => {
+            InvertedAt = Now()
+        },
+        Release: Release,
+    }
+}

@@ -1,0 +1,124 @@
+import { MovesFolder } from "../../Common/Folders"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FireballAt } from "./FireballPath"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- Asgore's Fireballs as each client sees them. The server only says where each appears, when it
+-- sets off and which way (server/Skills/Asgore/Fireball): the model is cloned and moved
+-- here, every frame, so it moves smoothly. Its hits are the server's alone
+
+const RunService = game:GetService("RunService")
+
+-- Assets.Models.Asgore.Fireball (the original's Fireball2), or, until Studio has it,
+-- Assets.Models.Effects.Fireball. With neither, none is drawn (its hits are the server's all
+-- the same)
+function GetTemplate(): PVInstance | nil {
+    const Models: Instance = AssetModels
+    const Found = Models:FindFirstChild("Asgore")?:FindFirstChild("Fireball") ?? Models:FindFirstChild("Effects")?:FindFirstChild("Fireball")
+    if(Found and Found:IsA("PVInstance")) return Found
+    return nil
+}
+
+type Flying = {
+    Model: PVInstance,
+    -- Where it appeared, then, once the server aims it, facing the way it flies
+    Start: CFrame,
+    -- In GetServerTimeNow: a late packet only skips the start
+    StartedAt: number,
+    HoldTime: number,
+    -- Set as it is aimed: studs a second, seconds it flies at most, and how far before the map
+    -- stops it, where it is gone
+    Aimed: boolean,
+    Speed: number,
+    Lifetime: number,
+    Reach: number,
+    -- How it turns as it flies (shared/SkillEffects/Asgore/FireballPath), set as it is aimed
+    Spin: number,
+    SpinUntil: number,
+}
+
+const Fireballs: { [number]: Flying } = {}
+let Connection: RBXScriptConnection | nil = nil
+
+function Remove(Id: number) {
+    const Ball = Fireballs[Id]
+    if(not Ball) return
+    Fireballs[Id] = nil
+    ClearCancel(Id)
+    Ball.Model:Destroy()
+    if(next(Fireballs) == nil and Connection) {
+        Connection:Disconnect()
+        Connection = nil
+    }
+}
+
+function Step() {
+    const Now = workspace:GetServerTimeNow()
+    for(const [Id, Ball] of pairs(Fireballs)) {
+        if(Ball.Model.Parent == nil) {
+            Remove(Id)
+            continue
+        }
+        const Time = Now - Ball.StartedAt - Ball.HoldTime
+        -- Still waiting, or not aimed yet (its aim on its way): where it appeared
+        if(Time <= 0 or not Ball.Aimed) {
+            Ball.Model:PivotTo(Ball.Start)
+            continue
+        }
+        const Flown = Ball.Speed * Time
+        if(Time >= Ball.Lifetime or Flown >= Ball.Reach) {
+            Remove(Id)
+            continue
+        }
+        Ball.Model:PivotTo(FireballAt(Ball.Start, Time, Ball.Speed, Ball.Spin, Ball.SpinUntil))
+    }
+}
+
+-- A Fireball the server threw: Id is what its aim and its end are sent with
+export function PlayFireball(Id: number, From: Vector3, StartedAt: number, HoldTime: number) {
+    Remove(Id)
+    const Template = GetTemplate()
+    if(not Template) return
+    const Model = Template:Clone()
+    const Parts: Instance[] = Model:GetDescendants()
+    Parts:push(Model)
+    for(const Child of Parts) {
+        if(not Child:IsA("BasePart")) continue
+        Child.Anchored = true
+        Child.CanCollide = false
+        Child.CanQuery = false
+        Child.CanTouch = false
+    }
+    const Ball: Flying = {
+        Model: Model,
+        Start: CFrame.new(From),
+        StartedAt: StartedAt,
+        HoldTime: math.max(HoldTime, 0),
+        Aimed: false,
+        Speed: 0,
+        Lifetime: 0,
+        Reach: 0,
+        Spin: 0,
+        SpinUntil: 0,
+    }
+    Model:PivotTo(Ball.Start)
+    Model.Parent = MovesFolder
+    Fireballs[Id] = Ball
+    -- Called off (its caster interrupted, or a block took it): gone at once
+    OnCancel(Id, () => Remove(Id))
+    if(not Connection) Connection = RunService.RenderStepped:Connect(Step)
+}
+
+-- The server aimed the Fireball as it set off: from Start, facing the way it sets off, at Speed,
+-- for Lifetime at most, as far as Reach, turning as Spin and SpinUntil say
+export function AimFireball(Id: number, Start: CFrame, Speed: number, Lifetime: number, Reach: number, Spin: number, SpinUntil: number) {
+    const Ball = Fireballs[Id]
+    if(not Ball) return
+    Ball.Start = Start
+    Ball.Speed = Speed
+    Ball.Lifetime = Lifetime
+    Ball.Reach = Reach
+    Ball.Spin = Spin
+    Ball.SpinUntil = SpinUntil
+    Ball.Aimed = true
+}

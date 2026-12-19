@@ -1,0 +1,238 @@
+import { REACH_SNAP, XTFriskSoulRipTimes as Times } from "./SoulRipTimeline"
+import type { StandIn } from "../GTGaster/CounterEffect"
+import { EffectsFolder } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+
+-- The looks of XTFrisk's SoulRip (SoulRipEffect), each a function of how far in it is (Cut): the
+-- colour behind the two and the grade over the screen (the two's alone), how each stand-in is
+-- painted (both black on red as his hand goes in: the critical hit), what sprays out of the
+-- target's back, the strands its soul is torn off, and the motes hanging in the black
+
+export const WHITE = Color3.fromRGB(255, 255, 255)
+const BLACK = Color3.fromRGB(0, 0, 0)
+export const SOUL_RED = Color3.fromRGB(255, 0, 0)
+export const CRIT_RED = Color3.fromRGB(205, 0, 16)
+const CRIT_DEEP = Color3.fromRGB(140, 0, 12)
+-- The black with a little red in it: as he draws his arm back, and once the hand is in
+const DUSK = Color3.fromRGB(20, 0, 7)
+const BEAT_RED = Color3.fromRGB(80, 0, 14)
+-- The target with its soul gone
+const DRAINED = Color3.fromRGB(105, 105, 125)
+
+-- The impact frame: white behind the two this long, as the hand goes in, its soul gives and the kick lands
+const IMPACT = 0.06
+-- Seconds between the soul's beats
+export const BEAT = 0.6
+
+export function InCrit(Cut: number): boolean {
+    return Cut >= Times.Thrust and Cut < Times.CritEnd
+}
+function InSlow(Cut: number): boolean {
+    return Cut >= Times.Reach and Cut < Times.Thrust - REACH_SNAP
+}
+-- Its soul giving under his foot, and the kick landing
+function InFrame(Cut: number): boolean {
+    return (Cut >= Times.Shatter and Cut < Times.Shatter + IMPACT) or (Cut >= Times.Kick and Cut < Times.Kick + IMPACT)
+}
+
+-- How hard the soul beats (1 on the beat, dying down) while it is out and whole
+export function SoulBeat(Cut: number): number {
+    if(Cut < Times.Pull or Cut >= Times.Shatter) return 0
+    return math.exp(-7 * ((Cut - Times.Pull) % BEAT))
+}
+
+-- What is behind the two, PhaseColor his phase's
+export function Backdrop(Cut: number, PhaseColor: Color3): Color3 {
+    if(Cut < Times.Thrust) return BLACK:Lerp(DUSK, Smooth(Cut / Times.Thrust))
+    if(Cut < Times.Thrust + IMPACT or InFrame(Cut)) return WHITE
+    if(Cut < Times.CritEnd) return CRIT_RED:Lerp(CRIT_DEEP, (Cut - Times.Thrust) / (Times.CritEnd - Times.Thrust))
+    if(Cut < Times.Shatter) return CRIT_DEEP:Lerp(DUSK, EaseOut((Cut - Times.CritEnd) / 0.35)):Lerp(BEAT_RED, SoulBeat(Cut))
+    if(Cut < Times.Kick) return CRIT_RED:Lerp(BLACK, EaseOut((Cut - Times.Shatter) / 0.6))
+    return PhaseColor:Lerp(BLACK, Lerp(0.45, 0.9, Clamp01((Cut - Times.Kick) / (Times.Launch - Times.Kick))))
+}
+
+type Look = { Saturation: number, Contrast: number, Tint: Color3 }
+
+function LookAt(Cut: number, PhaseColor: Color3): Look {
+    if(InFrame(Cut)) return { Saturation: -1, Contrast: 1, Tint: WHITE }
+    if(InCrit(Cut)) return { Saturation: 0.2, Contrast: 0.2, Tint: WHITE }
+    -- Draining away as his reach slows down, back at once as it snaps in
+    if(Cut < Times.Thrust) {
+        const Slow = InSlow(Cut) ? Smooth((Cut - Times.Reach) / 0.5) : 0
+        return { Saturation: -0.15 - 0.45 * Slow, Contrast: 0.15 + 0.15 * Slow, Tint: WHITE }
+    }
+    if(Cut < Times.Kick) return { Saturation: 0.1, Contrast: 0.2, Tint: Color3.fromRGB(255, 222, 226) }
+    -- Easing off once it is back in the world
+    const Left = 1 - Smooth((Cut - Times.Launch) / (Times.Return - Times.Launch))
+    return { Saturation: -0.2 * Left, Contrast: 0.3 * Left, Tint: WHITE:Lerp(PhaseColor, 0.2 * Left) }
+}
+
+export function ApplyGrade(Grade: ColorCorrectionEffect, Cut: number, PhaseColor: Color3) {
+    const Look = LookAt(Cut, PhaseColor)
+    Grade.Saturation = Look.Saturation
+    Grade.Contrast = Look.Contrast
+    Grade.TintColor = Look.Tint
+}
+
+-- Paints a stand-in (its Highlight, made as its model comes and gone with it) as it is Cut
+-- seconds in. Viewer: seen in the black, where an edge of the backdrop's colour keeps the two black
+-- shapes apart where one is over the other
+export function MakePaint(Item: StandIn, IsTarget: boolean, Viewer: boolean, PhaseColor: Color3): (Cut: number) => void {
+    let Made: Highlight | nil = nil
+    return (Cut: number) => {
+        const Model = Item.Model
+        if(not Model) return
+        if(not Made) {
+            const Fresh = Instance.new("Highlight")
+            Fresh.Name = "SoulRipPaint"
+            Fresh.DepthMode = Enum.HighlightDepthMode.Occluded
+            Fresh.Parent = Model
+            Made = Fresh
+        }
+        const Paint = Made
+        let Fill = BLACK
+        let FillClear = 1
+        let Edge = SOUL_RED
+        let EdgeClear = 1
+        if(InCrit(Cut) or InFrame(Cut)) {
+            FillClear = 0
+            EdgeClear = 0
+            if(Viewer) Edge = Backdrop(Cut, PhaseColor)
+        } elseif(Cut >= Times.CritEnd and Cut < Times.CritEnd + 0.25) {
+            FillClear = (Cut - Times.CritEnd) / 0.25
+        } elseif(IsTarget and Cut >= Times.Out and Cut < Times.Launch) {
+            Fill = DRAINED
+            FillClear = Lerp(1, 0.4, Smooth((Cut - Times.Out) / (Times.Raise - Times.Out)))
+            if(Cut >= Times.Shatter) {
+                const Hurt = 1 - Clamp01((Cut - Times.Shatter) / 0.35)
+                Fill = DRAINED:Lerp(SOUL_RED, Hurt)
+                FillClear = Lerp(0.4, 0.1, Hurt)
+            }
+        } elseif(not IsTarget and Cut >= Times.Pull and Cut < Times.Shatter) {
+            EdgeClear = 0.75 - 0.5 * SoulBeat(Cut)
+        }
+        Paint.FillColor = Fill
+        Paint.FillTransparency = FillClear
+        Paint.OutlineColor = Edge
+        Paint.OutlineTransparency = EdgeClear
+    }
+}
+
+function Piece(Size: Vector3, Color: Color3): BasePart {
+    const Part = Instance.new("Part")
+    Part.Size = Size
+    Part.Color = Color
+    Part.Material = Enum.Material.Neon
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    return Part
+}
+
+export type Steps = { Step: (Cut: number) => void, Remove: () => void }
+
+const SPRAY_COUNT = 30
+const SPRAY_FALL = 18
+const SPRAY_TIME = 0.7
+
+-- Splinters of its soul bursting out of the target's back (from From, along Way) as the hand goes
+-- in, all but stopped in the air while the critical hit holds, then flying on
+export function MakeSpray(From: Vector3, Way: CFrame, Scale: number, Viewer: boolean): Steps {
+    const Rng = Random.new(11)
+    const Items: { Part: BasePart, Velocity: Vector3 }[] = []
+    for(_ = 1, SPRAY_COUNT) {
+        const Wide = Rng:NextNumber(0.05, 0.13) * Scale
+        const Velocity = Way:VectorToWorldSpace(Vector3.new(Rng:NextNumber(-6, 6), Rng:NextNumber(-4, 8), -Rng:NextNumber(9, 26))) * Scale
+        Items:push({ Part: Piece(Vector3.new(Wide, Wide, Rng:NextNumber(0.3, 0.9) * Scale), SOUL_RED), Velocity: Velocity })
+    }
+    const Burst = (Cut: number): number => 0.16 * EaseOut((Cut - Times.Thrust) / 0.14) + 0.04 * (Cut - Times.Thrust)
+    let Gone = false
+    const Remove = () => {
+        if(Gone) return
+        Gone = true
+        for(const Item of Items) Item.Part:Destroy()
+    }
+    return {
+        Step: (Cut: number) => {
+            if(Gone or Cut < Times.Thrust) return
+            const After = math.max(Cut - Times.CritEnd, 0)
+            if(After >= SPRAY_TIME) {
+                Remove()
+                return
+            }
+            const Flown = Burst(math.min(Cut, Times.CritEnd)) + After
+            for(const Item of Items) {
+                const Speed = Item.Velocity - Vector3.yAxis * SPRAY_FALL * Scale * Flown
+                const At = From + Item.Velocity * Flown - Vector3.yAxis * SPRAY_FALL * Scale * Flown * Flown / 2
+                Item.Part.CFrame = CFrame.lookAt(At, At + Speed)
+                Item.Part.Color = Viewer and InCrit(Cut) ? WHITE : SOUL_RED
+                Item.Part.Transparency = Clamp01(After / SPRAY_TIME)
+                if(Item.Part.Parent ~= EffectsFolder) Item.Part.Parent = EffectsFolder
+            }
+        },
+        Remove: Remove,
+    }
+}
+
+const STRANDS = 6
+
+-- The strands holding the soul (at To) to the chest it is pulled out of (From), thinner as they
+-- stretch, until they snap at Out
+export function MakeStrands(Scale: number): { Step: (Cut: number, From: Vector3, To: Vector3) => void, Remove: () => void } {
+    const Parts: BasePart[] = []
+    for(_ = 1, STRANDS) Parts:push(Piece(Vector3.one * 0.05, SOUL_RED))
+    return {
+        Step: (Cut: number, From: Vector3, To: Vector3) => {
+            const Shown = Cut >= Times.Pull and Cut < Times.Out and (To - From).Magnitude > 0.05
+            for(const [i, Part] of Parts:entries()) {
+                if(not Shown) {
+                    Part.Parent = nil
+                    continue
+                }
+                const Turn = i / STRANDS * math.pi * 2
+                const Spread = Vector3.new(0, math.sin(Turn), math.cos(Turn)) * 0.35 * Scale
+                const Start = From + Spread + Vector3.yAxis * math.sin(Cut * 40 + i * 2) * 0.06 * Scale
+                const End = To + Spread * 0.4
+                const Wide = Lerp(0.1, 0.02, Clamp01((Cut - Times.Pull) / (Times.Out - Times.Pull))) * Scale
+                Part.Size = Vector3.new(Wide, Wide, (End - Start).Magnitude)
+                Part.CFrame = CFrame.lookAt(Start:Lerp(End, 0.5), End)
+                Part.Parent = EffectsFolder
+            }
+        },
+        Remove: () => {
+            for(const Part of Parts) Part:Destroy()
+        },
+    }
+}
+
+-- Motes rising through the black round the two, all but still in his reach's slow motion, cleared while the critical hit holds so nothing
+-- but the two is on the red
+export function MakeMotes(Scene: CFrame, Scale: number, PhaseColor: Color3): Steps {
+    const Holder = Piece(Vector3.new(26, 1, 26) * Scale, BLACK)
+    Holder.Transparency = 1
+    Holder.CFrame = Scene * CFrame.new(0, -2 * Scale, -1.3 * Scale)
+    const Motes = Instance.new("ParticleEmitter")
+    Motes.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+    Motes.Color = ColorSequence.new(SOUL_RED, PhaseColor)
+    Motes.Size = NumberSequence.new(0.16 * Scale, 0)
+    Motes.Transparency = NumberSequence.new(0.2, 1)
+    Motes.LightEmission = 1
+    Motes.Lifetime = NumberRange.new(2, 4)
+    Motes.Speed = NumberRange.new(1.5 * Scale, 3.5 * Scale)
+    Motes.SpreadAngle = Vector2.new(12, 12)
+    Motes.Rate = 45
+    Motes.Parent = Holder
+    Holder.Parent = EffectsFolder
+    return {
+        Step: (Cut: number) => {
+            Motes.TimeScale = InSlow(Cut) ? 0.1 : 1
+            const On = not InCrit(Cut)
+            if(Motes.Enabled == On) return
+            Motes.Enabled = On
+            if(not On) Motes:Clear()
+        },
+        Remove: () => Holder:Destroy(),
+    }
+}

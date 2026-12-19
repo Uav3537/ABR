@@ -1,0 +1,144 @@
+import { MovesFolder } from "../../Common/Folders"
+import { PlayBoneSound } from "./BoneSounds"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- Sans's Bone Box as each client sees it (server/Skills/Sans/BoneBox). It first shows as a warning, heard
+-- as BoxWarn; then, as the original (decompiled/SansBo4): the box's own look fades out over
+-- 0.5 s as the bones come; each bone shows over 0.15 s and
+-- shoots up Back Out, over its own time, to a spot of its own in the box, standing up turned
+-- any way round, from about 12 studs under it; once the box has held, each sinks back Back In over its
+-- own time, and they all fade out over 0.5 s soon after
+
+const TweenService = game:GetService("TweenService")
+const Debris = game:GetService("Debris")
+
+const BOX_FADE_TIME = 0.5
+-- How see-through the box's own look (Box.Model, a neon Union) is while it warns. The model
+-- keeps it hidden (Transparency 1), so it is shown here. Placeholder: the original's wasn't
+-- measured
+const WARN_TRANSPARENCY = 0.5
+const SHOW_TIME = 0.15
+const FADE_TIME = 0.5
+-- After the sink starts, how long until the bones fade
+const FADE_AFTER = 0.17
+-- Each bone's own time to rise, and to sink
+const RISE_TIME = [0.24, 0.46]
+-- Where each bone stands once up, from the box's center at the ground: across and along, and up
+const SPREAD = 5.5
+const LIFT = [-0.5, 3]
+-- Where it rises from and sinks to: this far under where it stands, and off to the side
+const DEPTH = [11, 13]
+-- How far a bone tips forward or back, in radians
+const TILT = math.rad(20)
+const DRIFT = 3
+
+function GetTemplate(): Model | nil {
+    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("Bonebox")
+    if(Found and Found:IsA("Model") and Found:FindFirstChild("Box")?:IsA("BasePart")) return Found
+    return nil
+}
+
+function Tween(Part: Instance, Time: number, Style: Enum.EasingStyle, Direction: Enum.EasingDirection, Goal: { [string]: any }) {
+    TweenService:Create(Part, TweenInfo.new(Time, Style, Direction), Goal):Play()
+}
+
+-- Center is the Box part's place, standing on the ground. The box shows as a warning, heard
+-- as BoxWarn, for WarnTime; then its look fades as the bones shoot up, and HoldTime after that
+-- they sink. Seed lays the bones out the same on every client. Id is what the server calls it
+-- off by (its caster interrupted)
+export function PlayBoneBox(Id: number, Center: CFrame, StartedAt: number, WarnTime: number, HoldTime: number, Seed: number) {
+    const Late = workspace:GetServerTimeNow() - StartedAt
+    if(Late > WarnTime + HoldTime) return
+    const Template = GetTemplate()
+    if(not Template) return
+    const Box = Template:Clone()
+    const BoxPart = Box:FindFirstChild("Box") as BasePart
+    Box.PrimaryPart = BoxPart
+    for(const [_, Child] of ipairs(Box:GetDescendants())) {
+        if(not Child:IsA("BasePart")) continue
+        Child.Anchored = true
+        Child.CanCollide = false
+        Child.CanQuery = false
+        Child.CanTouch = false
+    }
+    Box:PivotTo(Center)
+    const Bones = Box:FindFirstChild("Bones")
+    -- The warning: the box's own look, anything that isn't the Box part or a bone, shows
+    for(const [_, Child] of ipairs(Box:GetDescendants())) {
+        if(not Child:IsA("BasePart") or Child == BoxPart or (Bones and Child:IsDescendantOf(Bones))) continue
+        Child.Transparency = WARN_TRANSPARENCY
+    }
+    const Floor = Center * CFrame.new(0, -BoxPart.Size.Y / 2, 0)
+    const Rng = Random.new(Seed)
+
+    type Placed = { Part: BasePart, Top: CFrame, Bottom: CFrame, Time: number }
+    const Placed: Placed[] = []
+    if(Bones) {
+        for(const [_, Child] of ipairs(Bones:GetDescendants())) {
+            if(not Child:IsA("BasePart")) continue
+            const Spot = Floor * CFrame.new(Rng:NextNumber(-SPREAD, SPREAD), Rng:NextNumber(LIFT[1], LIFT[2]), Rng:NextNumber(-SPREAD, SPREAD))
+            -- Standing up, as the template has it: turned any way round, and tipped forward or
+            -- back a little (the original's looks rise or drop at most about 20 degrees)
+            const Turn = CFrame.Angles(0, Rng:NextNumber(0, math.pi * 2), 0) * CFrame.Angles(Rng:NextNumber(-TILT, TILT), 0, 0)
+            const Top = CFrame.new(Spot.Position) * Turn
+            const Bottom = Top + Vector3.new(Rng:NextNumber(-DRIFT, DRIFT), -Rng:NextNumber(DEPTH[1], DEPTH[2]), Rng:NextNumber(-DRIFT, DRIFT))
+            Child.CFrame = Bottom
+            Child.Transparency = 1
+            Placed:push({ Part: Child, Top: Top, Bottom: Bottom, Time: Rng:NextNumber(RISE_TIME[1], RISE_TIME[2]) })
+        }
+    }
+    Box.Parent = MovesFolder
+    PlayBoneSound("BoxWarn", Center.Position)
+    Debris:AddItem(Box, WarnTime + HoldTime + RISE_TIME[2] + FADE_TIME + 1)
+
+    -- The box's own look, anything that isn't the Box part or a bone, fades out
+    const FadeLook = () => {
+        for(const [_, Child] of ipairs(Box:GetDescendants())) {
+            if(not Child:IsA("BasePart") or Child == BoxPart or (Bones and Child:IsDescendantOf(Bones))) continue
+            Tween(Child, BOX_FADE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, { Transparency: 1 })
+        }
+    }
+    -- Each stage once, in order, whether its time comes or the server calls it off first
+    let Risen = false
+    let Sunk = false
+    const Sink = () => {
+        if(Sunk or Box.Parent == nil) return
+        Sunk = true
+        ClearCancel(Id)
+        for(const Bone of Placed) {
+            Tween(Bone.Part, Bone.Time, Enum.EasingStyle.Back, Enum.EasingDirection.In, { CFrame: Bone.Bottom })
+        }
+        task.delay(FADE_AFTER, function() {
+            if(Box.Parent == nil) return
+            for(const Bone of Placed) {
+                Tween(Bone.Part, FADE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, { Transparency: 1 })
+            }
+        })
+    }
+    -- Called off (its caster interrupted): still warning, the warning goes and no bones come;
+    -- up, the bones sink and fade there and then
+    OnCancel(Id, () => {
+        if(Box.Parent == nil) return
+        if(not Risen) {
+            Risen = true
+            Sunk = true
+            FadeLook()
+            Debris:AddItem(Box, BOX_FADE_TIME + 0.1)
+            return
+        }
+        Sink()
+    })
+
+    -- Warned: the box's own look fades as the bones shoot up
+    task.delay(math.max(WarnTime - Late, 0), function() {
+        if(Box.Parent == nil or Risen) return
+        Risen = true
+        FadeLook()
+        for(const Bone of Placed) {
+            Tween(Bone.Part, SHOW_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, { Transparency: 0 })
+            Tween(Bone.Part, Bone.Time, Enum.EasingStyle.Back, Enum.EasingDirection.Out, { CFrame: Bone.Top })
+        }
+    })
+    task.delay(math.max(WarnTime + HoldTime - Late, 0), Sink)
+}

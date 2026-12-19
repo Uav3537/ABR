@@ -1,0 +1,252 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { TeleCounterTimes as Times, BEHIND, SIDE, PIN_AHEAD, CEILING, MIN_STRETCH, BlasterFace, CaughtCFrame, CaughtLayout } from "../../../shared/SkillEffects/Sans/TeleCounterTimeline"
+import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { ArmCounter } from "../../Combat/Counter"
+import { Damage } from "../../Combat/Damage"
+import { FootDepth, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { PlaySkillAnimation } from "../../Core/Animation"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { PlaySound } from "../../Core/Sound"
+import { GroundHeight, HoldBody, HoldScene } from "../../Core/Cutscene"
+import { SansBlasterAnimations, SansTelekinesisAnimations } from "./Animations"
+import { BlasterSettings, SummonBlaster } from "./Blaster"
+import { PutCaughtHeart } from "./TeleHeart"
+import { ClassFolder } from "../../../shared/Common/AssetFolders"
+import { FireAll } from "../../Core/ClientSend"
+
+-- Sans's Telekinesis counter (Telekinesis2), on the server, after Sans_Counter.mp4. Used, the
+-- caster stands as it is (no animation of its own), outlined in red (server/Combat/Counter), armed
+-- for COUNTER_WINDOW: the first swing to hit it then, a plain one or the finisher, is caught and
+-- does nothing. Caught nothing, it just ends. Caught something, then, on TeleCounterTimeline's
+-- clock: the caster is put behind the swinger's back, and the swinger is caught as Telekinesis1
+-- catches (the blue heart and highlight, the caster's Grab); "Never let your guard down." is said
+-- in the bottom bar; the caster snaps (its Telekinesis Up) and the swinger is yanked up, a floor
+-- and a ceiling of bones thrust out, and it is bounced from one to the other further and further
+-- away (a hit at each), its viewers' world blacked out round it, then driven on in a straight
+-- line, no stop, its back first, onto a bone out of the far end (a hit; the cage gone at once),
+-- pinned there for the caster's Blaster2, which ends
+-- it, left as far off as it was taken (short of any wall: CageStretch). Both are in a cutscene
+-- all through (server/Core/Cutscene): their clients get the bars, the line, the black and the
+-- camera. Everything shown is each client's (shared/
+-- SkillEffects/Sans/TeleCounterEffect). Both are held and can't be hit by anyone else until it is
+-- over: its own hits go through that (IgnoreInvulnerable). Skipped, it jumps to the Blaster: the
+-- hits left are dealt at once, and the Blaster comes on as ever. Either of them leaving the game
+-- ends it there and then
+
+const RunService = game:GetService("RunService")
+
+-- How long after it is used a swing is caught
+const COUNTER_WINDOW = 1
+-- How long the caster is stunned from when it is used, whether or not anything is caught
+const CASTER_STUN = 1.5
+-- Each bounce's hit, the bone's, and Blaster2's (all of its beam together, as Blaster2's): the
+-- old counter's slam (5.5) split over the bounces, its sharp bone's (4.4) and Blaster (5.5)
+const BOUNCE_DAMAGE: DamageInfo = { Damage: 5.5 / Times.Hits.length, KR: true, TrueDamage: true, BreakBlock: true, IgnoreBlock: true, IgnoreInvulnerable: true }
+const STAB_DAMAGE: DamageInfo = { Damage: 4.4, KR: true, TrueDamage: true, BreakBlock: true, IgnoreBlock: true, IgnoreInvulnerable: true }
+const BLASTER_DAMAGE = 5.5
+const BLASTER_INTERVAL = 1 / 8
+const BLASTER: BlasterSettings = {
+    Size: 1,
+    -- As Blaster2's (measured on the original's Blast2): not measured on this counter itself
+    Pitch: 0.75,
+    ChargeTime: Times.BlasterCharge,
+    FireTime: Times.BlasterFire,
+    FadeTime: 0.3,
+    HitInterval: BLASTER_INTERVAL,
+    Stun: 0.2,
+    Damage: { Damage: BLASTER_DAMAGE / (Times.BlasterFire / BLASTER_INTERVAL), KR: true, TrueDamage: true, BreakBlock: false, IgnoreInvulnerable: true },
+    Length: 320,
+    -- Left out: the one caught is let go first, then sent flying here (THROW)
+}
+-- Once the beam is over, the one caught flies off along it, as Blaster2's own
+const THROW: KnockbackInfo = { Strength: 75, AirTime: 0.5, SlideDivide: 1.03 }
+
+const Sounds = ClassFolder("Sounds", "Sans")
+const SnapSound = Sounds:WaitForChild("Telekinesis"):WaitForChild<Sound>("Snap")
+const BoneHitSound = Sounds:WaitForChild("Bones"):WaitForChild<Sound>("BoneHit")
+const TeleportSound = Sounds:WaitForChild<Sound>("Teleport")
+
+-- How far short of a wall the one caught is left, at scale 1
+const WALL_MARGIN = 4
+
+-- How much of the path ahead (TeleCounterTimeline's Stretch) fits before a wall: the map is looked
+-- at along Forward from Ground, at the heights the one caught goes through, at Scale
+function CageStretch(Ground: Vector3, Forward: Vector3, Scale: number): number {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    const Ignored: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Ignored:push(Entities)
+    Params.FilterDescendantsInstances = Ignored
+    const Want = PIN_AHEAD * Scale
+    let Free = Want + WALL_MARGIN * Scale
+    for(const Height of [3, CEILING / 2, CEILING - 3]) {
+        const Hit = workspace:Raycast(Ground + Vector3.new(0, Height * Scale, 0), Forward * Free, Params)
+        if(Hit) Free = math.min(Free, Hit.Distance)
+    }
+    return math.clamp((Free - WALL_MARGIN * Scale) / Want, MIN_STRETCH, 1)
+}
+
+-- Plays it out on Attacker, whose swing Character (Player's) caught: returns once it is over, or
+-- once either is gone
+function PlayTeleCounter(Player: Player, Character: Model, Attacker: Model, MoveTo: (Goal: CFrame) => void) {
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    const TargetRoot = Attacker:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart") or not TargetRoot or not TargetRoot:IsA("BasePart")) return
+    if(IsDead(Attacker)) return
+
+    -- Both held, in the cutscene, and neither can be hit by anyone else meanwhile
+    const Hold = HoldScene(Character, Attacker)
+    const Cut = Hold.Scene
+    -- The swinger held by the server, its lunge stopped
+    const Held = HoldBody(Attacker, TargetRoot)
+    let ReleaseHeart: (() => void) | nil = nil
+    let Id: number | nil = nil
+    let Finished = false
+    let BeamWay: Vector3 | nil = nil
+
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or IsDead(Character) or Cut.Left()
+    const TargetGone = () => Attacker.Parent == nil or TargetRoot.Parent == nil or IsDead(Attacker)
+    const Result = pcall(() => {
+        -- The way the swinger faces, across the ground (toward the caster, as it swung)
+        let Forward = Vector3.new(TargetRoot.CFrame.LookVector.X, 0, TargetRoot.CFrame.LookVector.Z)
+        if(Forward.Magnitude < 1e-3) Forward = Vector3.new(TargetRoot.Position.X - CasterRoot.Position.X, 0, TargetRoot.Position.Z - CasterRoot.Position.Z)
+        if(Forward.Magnitude < 1e-3) Forward = Vector3.new(0, 0, -1)
+        Forward = Forward.Unit
+        const Right = Forward:Cross(Vector3.yAxis).Unit
+
+        -- The ground under the swinger: everything is laid out from there
+        const Feet = FootDepth(Attacker, TargetRoot)
+        const Here = TargetRoot.Position
+        const Floor = GroundHeight(Here) ?? Here.Y - Feet
+        const Ground = Vector3.new(Here.X, Floor, Here.Z)
+        const Origin = CFrame.lookAt(Ground, Ground + Forward)
+        -- Bounced far off, short of any wall
+        const Stretch = CageStretch(Ground, Forward, Feet / 3)
+        const Path = CaughtLayout(Origin, Feet, Stretch)
+
+        -- The caster, behind its back and to its side (SIDE), facing the way it faces; where it
+        -- was, for the afterimages of it slipping round there
+        const CasterFrom = CasterRoot.CFrame
+        const Scale = Character:GetScale()
+        const Spot = Ground - Forward * BEHIND * Scale + Right * SIDE * Scale
+        const SpotFloor = GroundHeight(Spot) ?? Floor
+        const CasterAt = Vector3.new(Spot.X, SpotFloor + FootDepth(Character, CasterRoot), Spot.Z)
+        const CasterGoal = OpenTeleportGoal(Character, CasterRoot, CFrame.lookAt(CasterAt, CasterAt + Forward))
+        MoveTo(CasterGoal)
+        PlaySound(TeleportSound, CasterRoot)
+
+        -- Caught as Telekinesis1 catches
+        PlaySkillAnimation(Character, SansTelekinesisAnimations.Grab)
+        PlaySound(SnapSound, TargetRoot)
+        ReleaseHeart = PutCaughtHeart(Attacker, TargetRoot)
+
+        const StartedAt = workspace:GetServerTimeNow()
+        -- Skipped, it is at the Blaster from then on, its clients' showing of it stopped
+        let StopSent = false
+        const Elapsed = () => {
+            if(not Cut.Skipped()) return workspace:GetServerTimeNow() - StartedAt
+            if(not StopSent and Id ~= nil) {
+                StopSent = true
+                CancelEffect(Id)
+            }
+            return math.max(workspace:GetServerTimeNow() - StartedAt, Times.BlasterAt)
+        }
+        Id = NewEffectId()
+        FireAll("TeleCounter", Id, StartedAt, Player.Name, Attacker.Name, CasterFrom, CasterGoal, Origin, Feet, Stretch)
+        -- Waits until time At: false if either went meanwhile
+        const WaitFor = (At: number): boolean => {
+            while(Elapsed() < At) {
+                if(CasterGone() or TargetGone()) return false
+                RunService.Heartbeat:Wait()
+            }
+            return not CasterGone() and not TargetGone()
+        }
+
+        -- Moved along the path, which every client plays smoothly itself (TeleCounterEffect).
+        -- Skipped, the hits left are dealt at once, unseen and unheard
+        const Hit = (Info: DamageInfo) => {
+            const Shown = not Cut.Skipped()
+            if(Shown) PlaySound(BoneHitSound, TargetRoot)
+            const Struck = Damage(Character, Attacker, Info)
+            if(not Shown) {
+            } else if(Struck.Dodged) {
+                PlayDodgeAnimation(Attacker)
+            } else if(not Struck.Blocked) {
+                PlayHurtAnimation(Attacker)
+                PlayHurtSound(Attacker)
+            }
+        }
+        -- What happens at each time, in order, once
+        const Events: { At: number, Run: () => void }[] = [
+            { At: Times.SnapCue, Run: () => {
+                if(Cut.Skipped()) return
+                PlaySkillAnimation(Character, SansTelekinesisAnimations.Up)
+                PlaySound(SnapSound, TargetRoot)
+            } },
+        ]
+        for(const At of Times.Hits) Events:push({ At: At, Run: () => Hit(BOUNCE_DAMAGE) })
+        Events:push({ At: Times.Stab, Run: () => Hit(STAB_DAMAGE) })
+        let Next = 1
+        while(true) {
+            if(CasterGone() or TargetGone()) return
+            const Now = Elapsed()
+            TargetRoot.CFrame = CaughtCFrame(Path, math.min(Now, Times.PointAt))
+            while(Next <= Events.length and Now >= Events[Next].At) {
+                Events[Next].Run()
+                Next += 1
+                if(CasterGone() or TargetGone()) return
+            }
+            if(Now >= Times.PointAt) break
+            RunService.Heartbeat:Wait()
+        }
+        TargetRoot.CFrame = CaughtCFrame(Path, Times.PointAt)
+
+        -- Pinned: the caster points, and its Blaster2 comes by the one pinned, at it
+        PlaySkillAnimation(Character, SansBlasterAnimations.Point2)
+        if(not WaitFor(Times.BlasterAt)) return
+        -- Not at the caster, far back where it caught it: by the one pinned (BlasterFace)
+        const Face = BlasterFace(Path)
+        BeamWay = Face.LookVector
+        SummonBlaster(Character, Face, BLASTER)
+        Finished = not CasterGone() and not TargetGone()
+    })
+
+    -- Everything back, however it ended
+    if(not Finished and Id ~= nil) CancelEffect(Id)
+    ReleaseHeart?.()
+    Hold.Release()
+    Held.Release()
+    if(not Result.success or not Finished or BeamWay == nil) return
+    -- Off along the beam
+    const Way = BeamWay
+    Knockback(Attacker, Way.X, Way.Y, Way.Z, THROW)
+}
+
+-- Armed for COUNTER_WINDOW, held where it stands, outlined in red: a swing hitting it then is
+-- caught and played out (PlayTeleCounter). Caught nothing, or interrupted first, it just ends
+export function Telekinesis2(Context: SkillContext) {
+    const Character = Context.Character
+    const ReleaseCaster = HoldStun(Character, true)
+    Stun(Character, CASTER_STUN, true)
+    const Watch = WatchInterrupt(Character)
+    const Caught: { By: Model | nil } = { By: nil }
+    const Disarm = ArmCounter(Character, (Attacker) => {
+        Caught.By = Attacker
+    })
+    const Until = os.clock() + COUNTER_WINDOW
+    while(Caught.By == nil and os.clock() < Until and not Watch.Interrupted() and Character.Parent ~= nil and not IsDead(Character)) {
+        RunService.Heartbeat:Wait()
+    }
+    Disarm()
+    Watch.Stop()
+    const Attacker = Caught.By
+    if(Attacker and Character.Parent ~= nil and not IsDead(Character)) {
+        pcall(() => PlayTeleCounter(Context.Player, Character, Attacker, Context.MoveTo))
+    }
+    ReleaseCaster()
+}

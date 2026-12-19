@@ -1,0 +1,321 @@
+import { Shake, StartShake, StopShake } from "./CameraShaker"
+import { GetEntity } from "../State/EntityState"
+import { IsFacingHeld } from "../Knockback/Knockback"
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const UserInputService = game:GetService("UserInputService")
+
+const BIND_NAME = "CameraTarget"
+const BEFORE_CONTROLS_NAME = "CameraBeforeControls"
+const AFTER_CONTROLS_NAME = "CameraAfterControls"
+-- Right after the default camera, which goes idle once the camera is Scriptable
+const BIND_PRIORITY = Enum.RenderPriority.Camera.Value + 1
+-- Share of the way to the goal covered per frame at 60 FPS, as in the original game
+const SMOOTHING = 0.2
+-- The zoom every framing below was laid out for
+const BASE_ZOOM = 7
+-- Past this flat distance the camera frames both fighters instead of only the target
+const FRAME_BOTH_DISTANCE = 16
+-- How far off a wall the camera stops
+const WALL_OFFSET = 0.372
+-- Under this the direction to the target is too short to trust
+const MIN_DISTANCE = 0.15
+const FLAT = Vector3.new(1, 0, 1)
+-- Speeds the locked shakes start at, as in the original game
+const DASH_SHAKE_SPEED = 45
+const RUN_SHAKE_SPEED = 35
+const SHAKE_FADE_OUT = 0.4
+
+type View = {
+    Goal: CFrame,
+    Focus: Vector3
+}
+
+let Target: Model | nil = nil
+let LastTarget: Model | nil = nil
+let Zoom: number = BASE_ZOOM
+-- Stays between locks, as a player's preference
+let SideView = false
+let LastPinch: number | nil = nil
+let Connections: RBXScriptConnection[] = []
+let Dashing = false
+let SpeedShake: Shake | nil = nil
+let SpeedShakeKind: "Dash" | "Run" | nil = nil
+-- Where the camera really is while the controls step
+let RealCFrame: CFrame | nil = nil
+
+function GetRoot(Character: Model | nil): BasePart | nil {
+    return Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+}
+
+function GetHumanoid(Character: Model | nil): Humanoid | nil {
+    return Character?:FindFirstChildOfClass("Humanoid")
+}
+
+-- Still there, whole: the lock goes only once the character itself is gone (deleted, or taken out
+-- of this client's world), not when its health runs out
+function IsAlive(Character: Model | nil) {
+    return Character?.Parent ~= nil and GetRoot(Character) ~= nil and GetHumanoid(Character) ~= nil
+}
+
+function ChangeZoom(Delta: number) {
+    if(math.abs(Delta) <= 0) return
+    const Next = Delta > 0
+        and math.max(Zoom + Delta * (1 + Zoom * 0.5), 1)
+        or math.max((Zoom + Delta) / (1 - Delta * 0.5), 0.5)
+    const Player = Players.LocalPlayer
+    Zoom = math.clamp(Next, Player.CameraMinZoomDistance, Player.CameraMaxZoomDistance)
+}
+
+function GetSideView(Focus: Vector3, Other: Vector3, Distance: number): View {
+    const Eye = (CFrame.lookAt(Focus, Other) * CFrame.new(BASE_ZOOM + Distance / 2, Distance / 6, 0)).Position
+    return { Goal: CFrame.lookAt(Eye, Focus), Focus: Focus }
+}
+
+function GetCloseView(Own: Vector3, Other: Vector3): View {
+    const Facing = CFrame.lookAt(Own, Vector3.new(Other.X, Own.Y, Other.Z))
+    return { Goal: CFrame.lookAt((Facing * CFrame.new(3.5, 2.6, 8.5)).Position, Other), Focus: Other }
+}
+
+function GetWideView(Middle: Vector3, Own: Vector3, Other: Vector3, Distance: number): View {
+    const Facing = CFrame.lookAt(Own, Other)
+    const Focus = (CFrame.lookAt(Middle, Middle + Facing.LookVector) * CFrame.new(-Distance / 6, 0, 0)).Position
+    return { Goal: CFrame.lookAt((Facing * CFrame.new(8, 2, 7)).Position, Focus), Focus: Focus }
+}
+
+function GetView(Own: Vector3, Other: Vector3): View {
+    const Offset = (Own - Other) * FLAT
+    const Distance = Offset.Magnitude
+    const Middle = Other + Offset / 2
+    if(SideView) return GetSideView(Middle, Other, Distance)
+    if(Distance < FRAME_BOTH_DISTANCE) return GetCloseView(Own, Other)
+    return GetWideView(Middle, Own, Other, Distance)
+}
+
+-- The goal, pulled in front of whatever of the map stands between the player and it
+function AvoidWalls(Goal: CFrame, Focus: Vector3, Origin: Vector3) {
+    const Map = workspace:FindFirstChild("Map")
+    if(not Map) return Goal
+
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = [Map]
+    Params.IgnoreWater = true
+
+    const Hit = workspace:Raycast(Origin, Goal.Position - Origin, Params)
+    if(not Hit) return Goal
+    return CFrame.lookAt(Hit.Position + Hit.Normal * WALL_OFFSET, Focus)
+}
+
+-- Leans the camera a little into sideways movement
+function GetRoll(Root: BasePart) {
+    const Velocity = Root.AssemblyLinearVelocity * FLAT
+    if(Velocity.Magnitude <= 2) return 0
+    return math.rad(-Root.CFrame.RightVector:Dot(Velocity.Unit) * 1.1)
+}
+
+function FaceTarget(Root: BasePart, Humanoid: Humanoid, Position: Vector3) {
+    Humanoid.AutoRotate = false
+    -- Stunned, it faces where it was, or turns to a swing that hit it (shared/Knockback)
+    if(IsFacingHeld(Humanoid.Parent as Model)) return
+    -- In a cutscene the server has the body (server/Core/Cutscene): turned here, this client
+    -- alone would see it turn, as the server never sends it back while it stands still
+    if(GetEntity(Humanoid.Parent as Model)?.Stats.Cutscene) return
+    const Flat = Vector3.new(Position.X, Root.Position.Y, Position.Z)
+    if((Flat - Root.Position).Magnitude <= MIN_DISTANCE) return
+    Root.CFrame = CFrame.lookAt(Root.Position, Flat)
+}
+
+-- The default controls go by the camera, which sits off the shoulder here, and they have no
+-- API to go by anything else. For their step alone the camera stands in at the character,
+-- so W leads straight to the target
+function BeforeControls() {
+    const Root = GetRoot(Players.LocalPlayer.Character)
+    if(not Root) return
+    const Camera = workspace.CurrentCamera
+    RealCFrame = Camera.CFrame
+    Camera.CFrame = Root.CFrame
+}
+
+function AfterControls() {
+    if(RealCFrame) workspace.CurrentCamera.CFrame = RealCFrame
+    RealCFrame = nil
+}
+
+function FollowTarget(Character: Model, Root: BasePart, Position: Vector3, DeltaTime: number) {
+    const Camera = workspace.CurrentCamera
+    const Head = Character:FindFirstChild("Head") as BasePart | nil
+    const View = GetView(Root.Position, Position)
+    const Goal = AvoidWalls(View.Goal * CFrame.new(0, 0, Zoom - BASE_ZOOM), View.Focus, Head?.Position ?? Root.Position)
+    const Rolled = Goal * CFrame.Angles(0, 0, GetRoll(Root))
+    Camera.CFrame = Camera.CFrame:Lerp(Rolled, SMOOTHING * math.clamp(DeltaTime * 60, 0, 1.5))
+}
+
+function SetSpeedShake(Kind: "Dash" | "Run" | nil) {
+    if(Kind == SpeedShakeKind) return
+    if(SpeedShake) StopShake(SpeedShake, SHAKE_FADE_OUT)
+    SpeedShakeKind = Kind
+    SpeedShake = nil
+    if(Kind == "Dash") {
+        SpeedShake = StartShake(5, 2, 0.1, Vector3.new(0.2, 0.3, 0.2), Vector3.new(0.1, 0.02, 0.2))
+    } else if(Kind == "Run") {
+        SpeedShake = StartShake(6, 5, 0.1, Vector3.new(0.1, 0.15, 0), Vector3.new(0, 0.1, 0.35))
+    }
+}
+
+function GetSpeedShake(Root: BasePart, Humanoid: Humanoid): "Dash" | "Run" | nil {
+    const Speed = (Root.AssemblyLinearVelocity * FLAT).Magnitude
+    if(Dashing and Speed >= DASH_SHAKE_SPEED) return "Dash"
+    if(Humanoid.WalkSpeed >= RUN_SHAKE_SPEED) return "Run"
+    return nil
+}
+
+-- A cutscene holding the camera (Blaster4Cutscene): the lock leaves it alone meanwhile, and
+-- goes on from wherever the cutscene left it
+let Suspended = false
+export function SuspendCamera(On: boolean) {
+    Suspended = On
+}
+
+-- Whether a cutscene holds the camera now (Fov leaves the field of view to it meanwhile)
+export function IsCameraSuspended() {
+    return Suspended
+}
+
+function Step(DeltaTime: number) {
+    if(Suspended) return
+    const Character = Players.LocalPlayer.Character
+    if(not IsAlive(Target) or not IsAlive(Character)) {
+        SetTarget(nil)
+        return
+    }
+
+    const Root = GetRoot(Character) as BasePart
+    const Humanoid = GetHumanoid(Character) as Humanoid
+    const Position = (GetRoot(Target) as BasePart).Position
+    SetSpeedShake(GetSpeedShake(Root, Humanoid))
+    FaceTarget(Root, Humanoid, Position)
+    FollowTarget(Character as Model, Root, Position, DeltaTime)
+}
+
+function OnInputBegan(Input: InputObject, Processed: boolean) {
+    if(not Processed and Input.KeyCode == Enum.KeyCode.C) SideView = not SideView
+}
+
+function OnInputChanged(Input: InputObject) {
+    if(Input.UserInputType == Enum.UserInputType.MouseWheel) ChangeZoom(-Input.Position.Z)
+}
+
+function OnPinch(_Positions: any, Scale: number, _Velocity: number, InputState: Enum.UserInputState, Processed: boolean) {
+    if(Processed) return
+    const Changed = InputState == Enum.UserInputState.Change or InputState == Enum.UserInputState.End
+    if(Changed and LastPinch ~= nil) ChangeZoom(LastPinch - Scale)
+    LastPinch = Scale
+}
+
+function Lock() {
+    const Camera = workspace.CurrentCamera
+    -- Starts from wherever the player had zoomed to, so the view doesn't jump
+    Zoom = (Camera.CFrame.Position - Camera.Focus.Position).Magnitude
+    Camera.CameraType = Enum.CameraType.Scriptable
+    LastPinch = nil
+    Connections = [
+        UserInputService.InputBegan:Connect(OnInputBegan),
+        UserInputService.InputChanged:Connect(OnInputChanged),
+        UserInputService.TouchPinch:Connect(OnPinch)
+    ]
+    RunService:BindToRenderStep(BEFORE_CONTROLS_NAME, Enum.RenderPriority.Input.Value - 1, BeforeControls)
+    RunService:BindToRenderStep(AFTER_CONTROLS_NAME, Enum.RenderPriority.Input.Value + 1, AfterControls)
+    RunService:BindToRenderStep(BIND_NAME, BIND_PRIORITY, Step)
+}
+
+-- The zoom range the player had, while HandZoomBack holds it at one zoom
+let HeldZoomRange: { Min: number, Max: number } | nil = nil
+-- Counts HandZoomBack's calls, so only the last one gives the range back
+let HandBackCount = 0
+
+-- Gives the default camera the zoom used while locked, as the original shares one zoom
+-- (_G.currentSubjectDistance) between its lock and the default camera, so letting go goes on
+-- from that zoom instead of the one locked at. The default camera can only be told a zoom by
+-- clamping it: its range is held at that one zoom until the default camera has taken it, a
+-- frame on, then given back
+function HandZoomBack() {
+    const Player = Players.LocalPlayer
+    if(not HeldZoomRange) HeldZoomRange = { Min: Player.CameraMinZoomDistance, Max: Player.CameraMaxZoomDistance }
+    const Range = HeldZoomRange
+    const Held = math.clamp(Zoom, Range.Min, Range.Max)
+    -- Max first, then Min, so Min never goes past Max on the way
+    Player.CameraMaxZoomDistance = Held
+    Player.CameraMinZoomDistance = Held
+    HandBackCount += 1
+    const Count = HandBackCount
+    task.spawn(() => {
+        RunService.RenderStepped:Wait()
+        RunService.RenderStepped:Wait()
+        -- Another unlock since gives it back itself
+        if(Count ~= HandBackCount) return
+        HeldZoomRange = nil
+        Player.CameraMaxZoomDistance = Range.Max
+        Player.CameraMinZoomDistance = Range.Min
+    })
+}
+
+function Unlock() {
+    RunService:UnbindFromRenderStep(BEFORE_CONTROLS_NAME)
+    RunService:UnbindFromRenderStep(AFTER_CONTROLS_NAME)
+    RunService:UnbindFromRenderStep(BIND_NAME)
+    for(const Connection of Connections) {
+        Connection:Disconnect()
+    }
+    Connections = []
+    SetSpeedShake(nil)
+
+    const Camera = workspace.CurrentCamera
+    const Humanoid = GetHumanoid(Players.LocalPlayer.Character)
+    HandZoomBack()
+    Camera.CameraType = Enum.CameraType.Custom
+    if(not Humanoid) return
+    Camera.CameraSubject = Humanoid
+    Humanoid.AutoRotate = true
+}
+
+-- Whether Next can be locked onto now: it and this player's character both there and whole,
+-- with health or not (else Step lets go at once). A model not yet streamed in to this client is not
+export function CanLockOn(Next: Model | nil): boolean {
+    return IsAlive(Next) and IsAlive(Players.LocalPlayer.Character)
+}
+
+export function GetTarget() {
+    return Target
+}
+
+-- What was last locked onto, still set after letting go
+export function GetLastTarget() {
+    return LastTarget
+}
+
+-- The Controller owns dashing; only the dash shake needs to hear of it
+export function SetDashing(Active: boolean) {
+    Dashing = Active
+}
+
+-- nil lets go of the target and gives the camera back to the player
+export function SetTarget(Next: Model | nil) {
+    if(RunService:IsServer()) throw "This Module Is For Client"
+    if(Next == Target) return
+
+    const Previous = Target
+    Target = Next
+    if(Next ~= nil) LastTarget = Next
+    if(Previous == nil) Lock()
+    if(Next == nil) Unlock()
+}
+
+-- The character was put somewhere else at once (a teleport): a locked camera is carried by the
+-- same Offset, so it goes on from where it stood to it rather than easing all the way over
+export function ShiftCamera(Offset: Vector3) {
+    if(Target == nil or Suspended) return
+    const Camera = workspace.CurrentCamera
+    Camera.CFrame = Camera.CFrame + Offset
+}

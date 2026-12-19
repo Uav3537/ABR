@@ -1,0 +1,102 @@
+const RunService = game:GetService("RunService")
+
+const BIND_NAME = "CameraShaker"
+const BIND_PRIORITY = Enum.RenderPriority.Camera.Value
+
+export type Shake = {
+    Magnitude: number,
+    Roughness: number,
+    PositionInfluence: Vector3,
+    RotationInfluence: Vector3,
+    FadeInTime: number,
+    FadeOutTime: number,
+    -- Holds at full strength until StopShake
+    Sustained: boolean,
+    -- 0 to 1, how much of Magnitude comes through
+    Fade: number,
+    -- Where in the noise this shake is
+    Seed: number
+}
+
+let Shakes: Shake[] = []
+-- The player's Shake setting (client/Settings): off, shakes still run their course unseen
+let Enabled = true
+
+export function SetShakeEnabled(On: boolean) {
+    Enabled = On
+}
+
+function IsActive(Item: Shake) {
+    return Item.Sustained or Item.Fade > 0
+}
+
+function Advance(Item: Shake, DeltaTime: number) {
+    const Seed = Item.Seed
+    const Noise = Vector3.new(math.noise(Seed, 0), math.noise(0, Seed), math.noise(Seed, Seed)) * 0.5
+
+    if(Item.FadeInTime > 0 and Item.Sustained) {
+        if(Item.Fade < 1) {
+            Item.Fade += DeltaTime / Item.FadeInTime
+        } else if(Item.FadeOutTime > 0) {
+            Item.Sustained = false
+        }
+    }
+    if(not Item.Sustained) Item.Fade -= DeltaTime / Item.FadeOutTime
+
+    const Rate = DeltaTime * Item.Roughness
+    Item.Seed = Seed + (Item.Sustained and Rate or Rate * Item.Fade)
+    return Noise * Item.Magnitude * Item.Fade
+}
+
+function Step(DeltaTime: number) {
+    const Scale = math.clamp(DeltaTime * 60, 0, 1.5)
+    const Kept: Shake[] = []
+    let Position = Vector3.zero
+    let Rotation = Vector3.zero
+
+    for(const Item of Shakes) {
+        if(not IsActive(Item)) continue
+        const Offset = Advance(Item, DeltaTime)
+        Position += Offset * Item.PositionInfluence * Scale
+        Rotation += Offset * Item.RotationInfluence * Scale
+        Kept:push(Item)
+    }
+
+    Shakes = Kept
+    if(Kept.length == 0) RunService:UnbindFromRenderStep(BIND_NAME)
+
+    if(not Enabled) return
+    const Turn = CFrame.Angles(0, math.rad(Rotation.Y), 0) * CFrame.Angles(math.rad(Rotation.X), 0, math.rad(Rotation.Z))
+    const Camera = workspace.CurrentCamera
+    Camera.CFrame *= CFrame.new(Position) * Turn
+}
+
+export function StartShake(
+    Magnitude: number,
+    Roughness: number,
+    FadeInTime: number,
+    PositionInfluence: Vector3,
+    RotationInfluence: Vector3
+): Shake {
+    const Item: Shake = {
+        Magnitude: Magnitude,
+        Roughness: Roughness,
+        PositionInfluence: PositionInfluence,
+        RotationInfluence: RotationInfluence,
+        FadeInTime: FadeInTime,
+        FadeOutTime: 0,
+        Sustained: true,
+        Fade: FadeInTime > 0 and 0 or 1,
+        Seed: Random.new():NextNumber(-100, 100)
+    }
+    if(Shakes.length == 0) RunService:BindToRenderStep(BIND_NAME, BIND_PRIORITY, Step)
+    Shakes:push(Item)
+    return Item
+}
+
+export function StopShake(Item: Shake, FadeOutTime: number) {
+    Item.FadeInTime = 0
+    Item.FadeOutTime = FadeOutTime
+    Item.Sustained = false
+    if(FadeOutTime == 0) Item.Fade = 0
+}

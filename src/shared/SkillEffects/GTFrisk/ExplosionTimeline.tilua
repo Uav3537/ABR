@@ -1,0 +1,74 @@
+import { Smooth } from "../../Common/Math"
+
+-- GTFrisk's Explosion (Determination's sixth skill, phase 2 only), shared by the server
+-- (server/Skills/GTFrisk/Explosion), which moves the caster and hits, and every client
+-- (shared/SkillEffects/GTFrisk/ExplosionEffect), which shows it, so both go by one clock: seconds
+-- from the press. The caster's animations are animations/GTFriskExplosionSetup's, timed to
+-- Takeoff, Apex, Dive and Impact here (change both together). An original skill, not the
+-- original game's: its shape is the user's (2026-12-09); every number not theirs is a placeholder
+
+export const GTFriskExplosionTimes = {
+    -- Crouched until it springs up, at the top of the jump at Apex, turned over (a front flip)
+    -- until Dive, then straight down, the blade into the ground at Impact
+    Takeoff: 0.35,
+    Apex: 1.15,
+    Dive: 1.55,
+    Impact: 1.85,
+    -- Red cracks run out over the ground from the blade (over CRACK_SPREAD), glowing more and
+    -- more, until it explodes at Explode
+    Explode: 3.05,
+    -- It goes on exploding, a hit every HIT_INTERVAL, until the last blast at Final throws
+    -- everyone in it away
+    Final: 6.05,
+    -- The caster's cutscene is over, the camera given back
+    End: 6.85,
+    -- The sword pulled out of the ground and stood up from ExplosionEndAt, the caster let go at
+    -- Recover: 2 s after the last blast's knockback
+    ExplosionEndAt: 7.25,
+    Recover: 8.05,
+} as const
+
+-- The jump: JUMP_FORWARD studs on the way it faces and JUMP_UP up (less under a ceiling), and
+-- HANG_RISE more as it turns over at the top
+export const JUMP_FORWARD = 20
+export const JUMP_UP = 100
+export const HANG_RISE = 2
+
+-- How far ahead of the caster's root (on the way it faces) and to its right the blade goes into
+-- the ground as it lands: the middle of it all (the animation's "blade in the ground at")
+export const SWORD_AHEAD = 1.7
+export const SWORD_RIGHT = 0.18
+
+-- What is caught in it: within RADIUS studs of the middle across the ground, from BELOW under it
+-- to ABOVE over it. The cracks reach about as far. Its pillar keeps its own size (PILLAR_SIZE)
+export const RADIUS = 50
+export const BELOW = 6
+export const ABOVE = 70
+
+-- How long the cracks take to run out to RADIUS
+export const CRACK_SPREAD = 0.9
+
+-- From Explode, a hit every HIT_INTERVAL, TICKS of them, before the last blast at Final
+export const HIT_INTERVAL = 0.25
+export const TICKS = 12
+
+-- Where the caster's root is at Time (seconds from the press), from where it stood (Start), the
+-- top of the jump (Apex) and where it lands (Land, under Apex): up and on, slowing as it rises,
+-- turned over at the top, then straight down, faster and faster
+export function ExplosionRootAt(Time: number, Start: Vector3, Apex: Vector3, Land: Vector3): Vector3 {
+    const Times = GTFriskExplosionTimes
+    if(Time <= Times.Takeoff) return Start
+    if(Time <= Times.Apex) {
+        const U = (Time - Times.Takeoff) / (Times.Apex - Times.Takeoff)
+        const Across = Start:Lerp(Vector3.new(Apex.X, Start.Y, Apex.Z), U)
+        const Rise = 1 - (1 - U) * (1 - U)
+        return Vector3.new(Across.X, Start.Y + (Apex.Y - Start.Y) * Rise, Across.Z)
+    }
+    const Top = Apex + Vector3.new(0, HANG_RISE, 0)
+    if(Time <= Times.Dive) return Apex:Lerp(Top, Smooth((Time - Times.Apex) / (Times.Dive - Times.Apex)))
+    if(Time <= Times.Impact) {
+        const U = (Time - Times.Dive) / (Times.Impact - Times.Dive)
+        return Top:Lerp(Land, U * U)
+    }
+    return Land
+}

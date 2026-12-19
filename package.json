@@ -1,0 +1,25 @@
+{
+  "name": "abr",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "dependencies": {
+    "luau-parser": "^1.1.0"
+  },
+  "devDependencies": {
+    "@tilua-types/bridge": "^3.0.1",
+    "@tilua-types/crypto": "^2.0.0",
+    "@tilua-types/guard": "^1.0.9",
+    "@tilua-types/roblox": "^13.2.2",
+    "@tilua-types/zod": "^11.0.0",
+    "@tilua/compiler": "^14.0.1"
+  },
+  "scripts": {
+    "dev": "tilua-sync connect",
+    "build": "tilua --out out"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs"
+}

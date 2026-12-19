@@ -1,0 +1,205 @@
+import { Combat, CombatChanged, ENGAGE_TAG, STAGE_TIME } from "../State/CombatState"
+import type { CombatLink, CombatMode, CombatStage } from "../State/CombatState"
+import { AssetUIs } from "../Common/AssetFolders"
+
+-- Every player this client is tagged with (shared/State/CombatState, from server/Combat/PvP),
+-- as a list in Pro, over its Container (the bars): who they are, how the tag stands, what each
+-- side dealt, and how long until it drops a stage without another hit. Over it, this client's
+-- mode. Hidden while there is no one.
+--
+-- Its instances are made in Studio by tools/CombatListSetup: CombatList in Pro's Container
+-- (with Header in it), which comes with each Pro, and the row template Assets.UIs.CombatEntry,
+-- cloned into it for each player. Here they are only filled in
+
+const RunService = game:GetService("RunService")
+
+if(RunService:IsServer()) throw "This Module Is For Client"
+
+-- How long to wait for the setup script's instances before giving up on the list
+const ASSET_WAIT = 10
+
+-- The colour of each stage: a row's outline, its stage's name and its timer bar
+const STAGE_COLORS: { [CombatStage]: Color3 } = {
+    Building: Color3.fromRGB(255, 210, 70),
+    Engaged: Color3.fromRGB(255, 70, 70),
+    Warning: Color3.fromRGB(255, 150, 40),
+}
+-- Engaged first, then Building, then Warning
+const STAGE_RANK: { [CombatStage]: number } = { Engaged: 1, Building: 2, Warning: 3 }
+
+-- The header's text and colour for each mode
+const MODE_TEXT: { [CombatMode]: string } = {
+    None: "Not Engaged",
+    Warning: "Warning",
+    PvP: "PvP",
+    Teaming: "Teaming",
+}
+const MODE_COLORS: { [CombatMode]: Color3 } = {
+    None: Color3.fromRGB(200, 200, 200),
+    Warning: Color3.fromRGB(255, 150, 40),
+    PvP: Color3.fromRGB(255, 70, 70),
+    Teaming: Color3.fromRGB(190, 90, 255),
+}
+
+-- The parts of one row, found once when it is cloned
+type Row = {
+    Gui: Frame,
+    Stroke: UIStroke | nil,
+    Avatar: ImageLabel,
+    PlayerName: TextLabel,
+    Stage: TextLabel,
+    Detail: TextLabel,
+    Timer: TextLabel,
+    Fill: Frame,
+    -- What it shows now, kept for the timer between the server's updates
+    Link: CombatLink,
+}
+
+let Entry: Frame | nil = nil
+let Failed = false
+
+-- The row template the setup script made, found the first time, not at load: missing, the
+-- client still runs
+function LoadEntry(): Frame | nil {
+    if(Entry or Failed) return Entry
+    const Found = AssetUIs:WaitForChild("CombatEntry", ASSET_WAIT)
+    if(not Found or not Found:IsA("Frame")) {
+        Failed = true
+        return nil
+    }
+    Entry = Found
+    return Entry
+}
+
+-- One decimal, without a trailing .0
+function Number(Value: number): string {
+    const Tenths = math.floor(Value * 10 + 0.5) / 10
+    return Tenths == math.floor(Tenths) ? tostring(math.floor(Tenths)) : string.format("%.1f", Tenths)
+}
+
+function NewRow(Template: Frame, Link: CombatLink): Row | nil {
+    const Gui = Template:Clone()
+    const Avatar = Gui:FindFirstChild("Avatar")
+    const PlayerName = Gui:FindFirstChild("PlayerName")
+    const Stage = Gui:FindFirstChild("Stage")
+    const Detail = Gui:FindFirstChild("Detail")
+    const Timer = Gui:FindFirstChild("Timer")
+    const Fill = Gui:FindFirstChild("Bar")?:FindFirstChild("Fill")
+    if(
+        not Avatar or not Avatar:IsA("ImageLabel")
+        or not PlayerName or not PlayerName:IsA("TextLabel")
+        or not Stage or not Stage:IsA("TextLabel")
+        or not Detail or not Detail:IsA("TextLabel")
+        or not Timer or not Timer:IsA("TextLabel")
+        or not Fill or not Fill:IsA("Frame")
+    ) {
+        Gui:Destroy()
+        return nil
+    }
+    const Player = Link.Player
+    Gui.Name = tostring(Player.UserId)
+    Avatar.Image = `rbxthumb://type=AvatarHeadShot&id=${Player.UserId}&w=48&h=48`
+    PlayerName.Text = Player.DisplayName
+    return {
+        Gui: Gui,
+        Stroke: Gui:FindFirstChildOfClass("UIStroke"),
+        Avatar: Avatar,
+        PlayerName: PlayerName,
+        Stage: Stage,
+        Detail: Detail,
+        Timer: Timer,
+        Fill: Fill,
+        Link: Link,
+    }
+}
+
+-- Everything but the timer, which DrawTimer keeps going every frame
+function DrawRow(Row: Row, Link: CombatLink, Order: number) {
+    Row.Link = Link
+    Row.Gui.LayoutOrder = Order
+    const Color = STAGE_COLORS[Link.Stage]
+    if(Row.Stroke) Row.Stroke.Color = Color
+    Row.Stage.Text = Link.Stage
+    Row.Stage.TextColor3 = Color
+    Row.Fill.BackgroundColor3 = Color
+    -- Building: how near it is to engaging. Past that, what each side dealt the other
+    Row.Detail.Text = Link.Stage == "Building"
+        ? `Tag ${Number(Link.Tag)} / ${ENGAGE_TAG}`
+        : `Dealt ${Number(Link.Tag - Link.Taken)} · Taken ${Number(Link.Taken)}`
+}
+
+-- How long until the link drops a stage, out of the STAGE_TIME each stage lasts
+function DrawTimer(Row: Row, Now: number) {
+    const Left = math.max(Row.Link.Until - Now, 0)
+    Row.Fill.Size = UDim2.fromScale(math.clamp(Left / STAGE_TIME, 0, 1), 1)
+    const Text = `${math.ceil(Left)}s`
+    if(Row.Timer.Text ~= Text) Row.Timer.Text = Text
+}
+
+-- Fills in the list in this Pro (Main.client, as each Pro comes), for as long as it lives
+export function OpenCombatList(Pro: Instance) {
+    const List = Pro:FindFirstChild("Frame")?:FindFirstChild("Container")?:FindFirstChild("CombatList")
+    const Header = List?:FindFirstChild("Header")
+    if(not List or not List:IsA("GuiObject") or not Header or not Header:IsA("TextLabel")) {
+        return
+    }
+    List.Visible = false
+    -- What the setup script left in it as a sample
+    for(const [_, Child] of ipairs(List:GetChildren())) {
+        if(Child:IsA("Frame")) Child:Destroy()
+    }
+    task.spawn(function() {
+        const Template = LoadEntry()
+        if(not Template or Pro.Parent == nil) return
+
+        -- By the other player's UserId: rows are kept across updates, so nothing flickers
+        const Rows: { [number]: Row } = {}
+
+        const Draw = () => {
+            const Links = table.clone(Combat.Links)
+            table.sort(Links, (A, B) => {
+                if(A.Stage ~= B.Stage) return STAGE_RANK[A.Stage] < STAGE_RANK[B.Stage]
+                return A.Tag > B.Tag
+            })
+            const Seen: { [number]: boolean } = {}
+            const Now = workspace:GetServerTimeNow()
+            for(const [i, Link] of Links:entries()) {
+                const Id = Link.Player.UserId
+                Seen[Id] = true
+                let Row: Row | nil = Rows[Id]
+                if(not Row) {
+                    const Made = NewRow(Template, Link)
+                    if(not Made) continue
+                    Made.Gui.Parent = List
+                    Rows[Id] = Made
+                    Row = Made
+                }
+                -- The header is LayoutOrder 0
+                DrawRow(Row, Link, i)
+                DrawTimer(Row, Now)
+            }
+            for(const [Id, Row] of pairs(Rows)) {
+                if(Seen[Id]) continue
+                Row.Gui:Destroy()
+                Rows[Id] = nil
+            }
+            Header.Text = MODE_TEXT[Combat.Mode]
+            Header.TextColor3 = MODE_COLORS[Combat.Mode]
+            List.Visible = Links.length > 0
+        }
+
+        const Changed = CombatChanged:Connect(Draw)
+        -- The timers run between the server's updates, which come only when a stage changes
+        const Stepped = RunService.RenderStepped:Connect(function() {
+            if(Pro.Parent == nil) {
+                Changed:Disconnect()
+                Stepped:Disconnect()
+                return
+            }
+            if(not List.Visible) return
+            const Now = workspace:GetServerTimeNow()
+            for(const [_, Row] of pairs(Rows)) DrawTimer(Row, Now)
+        })
+        Draw()
+    })
+}

@@ -1,0 +1,118 @@
+import { IsCreator } from "../Core/Creator"
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- Every detection and its code. A live game only ever shows the code, so a cheater
+-- can't tell what caught them; Studio kicks with the Message
+export const AntiCheat = {
+    -- Movement
+    Noclip: { Code: 101, Message: "Noclip: torso stayed inside a wall" },
+    -- Bridge breaches, as bridge.onBreach names them
+    BridgeNoSession: { Code: 201, Message: "Bridge: a packet without a session" },
+    BridgeOversize: { Code: 202, Message: "Bridge: a packet over bridgeMaxPacket" },
+    BridgeUnsealed: { Code: 203, Message: "Bridge: a packet the bridge did not seal" },
+    BridgeMalformed: { Code: 204, Message: "Bridge: a packet out of shape" },
+    BridgeReplay: { Code: 205, Message: "Bridge: a packet sent twice" },
+    BridgeKeyTwice: { Code: 206, Message: "Bridge: asked for the key twice" },
+    BridgeDecoyEvent: { Code: 207, Message: "Bridge: fired a decoy" },
+    BridgeDecoyFunction: { Code: 208, Message: "Bridge: invoked a decoy" },
+    BridgeHoneypotReplay: { Code: 209, Message: "Bridge: replayed a honeypot" },
+    BridgeBadToken: { Code: 210, Message: "Bridge: a claim with a token the build did not make" },
+    -- A breach the bridge names in words this table doesn't know yet
+    BridgeUnknown: { Code: 299, Message: "Bridge: unknown breach" },
+    -- Menu
+    SpawnTooSoon: { Code: 301, Message: "Menu: a character picked sooner after the menu than it can be clicked" },
+    -- Guard detections, as guard.onDetect names them
+    GuardRerun: { Code: 401, Message: "Guard: a script ran one of the game's files itself" },
+    GuardPermissions: { Code: 402, Message: "Guard: one of the game's files ran with an executor's permissions" },
+    GuardRemote: { Code: 403, Message: "Guard: fired the guard's remote" },
+    -- A detection the guard names in words this table doesn't know yet
+    GuardUnknown: { Code: 499, Message: "Guard: unknown detection" },
+} as const
+
+export type AntiCheatType = keyof typeof AntiCheat
+
+-- bridge.onBreach's reasons, word for word, to their entry
+const BridgeReasons: { [string]: AntiCheatType } = {}
+BridgeReasons["a packet without a session"] = "BridgeNoSession"
+BridgeReasons["a packet over bridgeMaxPacket"] = "BridgeOversize"
+BridgeReasons["a packet the bridge did not seal"] = "BridgeUnsealed"
+BridgeReasons["a packet out of shape"] = "BridgeMalformed"
+BridgeReasons["a packet sent twice"] = "BridgeReplay"
+BridgeReasons["asked for the key twice"] = "BridgeKeyTwice"
+BridgeReasons["fired a decoy"] = "BridgeDecoyEvent"
+BridgeReasons["invoked a decoy"] = "BridgeDecoyFunction"
+BridgeReasons["replayed a honeypot"] = "BridgeHoneypotReplay"
+BridgeReasons["client: a claim with a token the build did not make"] = "BridgeBadToken"
+
+export function BridgeReason(Reason: string): AntiCheatType {
+    return BridgeReasons[Reason] ?? "BridgeUnknown"
+}
+
+-- guard.onDetect's reasons, word for word, to their entry
+const GuardReasons: { [string]: AntiCheatType } = {}
+GuardReasons["a script ran one of the game's files itself, as an executor does"] = "GuardRerun"
+GuardReasons["one of the game's files ran with an executor's permissions"] = "GuardPermissions"
+GuardReasons["fired the guard's remote"] = "GuardRemote"
+
+export function GuardReason(Reason: string): AntiCheatType {
+    return GuardReasons[Reason] ?? "GuardUnknown"
+}
+
+-- Detections that only kick, never ban, even in a live game: ones that can catch an
+-- honest player (lag, a glitch), so a false catch costs a rejoin, not the account
+const KickOnly: { [string]: boolean } = {}
+KickOnly["Noclip"] = true
+
+-- Once caught, the player is on the way out: the ban is asked for once
+const Punished: { [Player]: boolean } = {}
+
+Players.PlayerRemoving:Connect(function(Player) {
+    Punished[Player] = nil
+})
+
+-- The only punishment: a kick with the real message in Studio, where bans don't work, and for
+-- the game's creator anywhere, who is never banned (a false catch while testing a live game);
+-- everywhere else a ban for good, alt accounts too, that shows only the code. A KickOnly
+-- detection is a kick showing only the code instead.
+-- Detail is the server's own words, kept in the private reason and the log
+export function Punish(Player: Player, Type: AntiCheatType, Detail?: string) {
+    if(Punished[Player]) return
+    Punished[Player] = true
+
+    const Entry = AntiCheat[Type]
+    const Message = Detail and `${Entry.Message} (${Detail})` or Entry.Message
+    const Shown = `AntiCheat Code ${Entry.Code}`
+
+    if(RunService:IsStudio()) {
+        Player:Kick(`[AntiCheat ${Entry.Code}] ${Message}`)
+        return
+    }
+    -- Asking a group's ranks yields, so the creator check and what follows it are off the caller
+    task.spawn(function() {
+        if(IsCreator(Player)) {
+            if(Player.Parent) Player:Kick(`[AntiCheat ${Entry.Code}] ${Message}`)
+            return
+        }
+        if(KickOnly[Type]) {
+            if(Player.Parent) Player:Kick(Shown)
+            return
+        }
+        const Result = pcall(function() {
+            Players:BanAsync({
+                UserIds: [Player.UserId],
+                Duration: -1,
+                DisplayReason: Shown,
+                PrivateReason: string.sub(`${Shown}: ${Message}`, 1, 1000),
+                ExcludeAltAccounts: false,
+                ApplyToUniverse: true,
+                ApplyDeviceBlock: true
+            })
+        })
+        -- Still out of the game, even with the ban not taken
+        if(not Result.success) {
+            if(Player.Parent) Player:Kick(Shown)
+        }
+    })
+}

@@ -1,0 +1,193 @@
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { PlaySound } from "../../Common/Sound"
+import { AnimatorOf, CloneStandIn } from "../../Effects/Cutscene"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { StepFriend, XTFriskCrossSummonTimes as Times } from "./CrossSummonTimeline"
+
+-- XTFrisk's CrossSummon (phase 2's Overwrite2) as each client sees it (server/Skills/XTFrisk/
+-- CrossSummon): his friend stand-in (server/Core/StandIn, R6) beside him, playing the original's
+-- animation (Overwrite/CrossSummon) as it flies at his target, then fading out. It flies by
+-- CrossSummonTimeline's StepFriend, at where this client sees the target. Called off (SkillCancel),
+-- it is gone at once.
+--
+-- The original friend's looks are Assets.Models.XTFrisk.CrossSummon (taken live, as it was made at
+-- scale 1; animations/XTFriskOverwriteSetup): the flames on its back and legs, the flash on its head
+-- at Bling, the blade welded to its right arm, and the dust where it sets off (Dust). Without the
+-- model in Studio, the friend goes without them
+
+const RunService = game:GetService("RunService")
+
+-- Where the dust is from where the friend sets off, to its side
+const DUST_SIDE = -0.29
+-- How long the dust is kept, past its longest particle
+const DUST_LIFE = 3
+
+-- How long to wait for the stand-in to reach this client before going without it
+const STAND_IN_WAIT = 0.5
+
+-- Assets.Sounds.Classes.XTFrisk.Default.Phase<Phase>.Overwrite.<Name>, if Studio has it
+function FindSound(Phase: number, Name: string): Sound | nil {
+    const Found = FindPath(FindClassFolder("Sounds", "XTFrisk", Phase), `Overwrite/${Name}`)
+    return Found and Found:IsA("Sound") ? Found : nil
+}
+
+function Looks(): Instance | nil {
+    return AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("CrossSummon")
+}
+
+-- Every emitter under Item let off once, as many as its EmitCount says
+function Burst(Item: Instance) {
+    for(const [_, Each] of ipairs(Item:GetDescendants())) {
+        if(not Each:IsA("ParticleEmitter")) continue
+        const Count = Each:GetAttribute("EmitCount")
+        Each:Emit(typeof Count == "number" ? Count : 1)
+    }
+}
+
+-- The original friend's flames, flash and blade put on Model, at Scale
+function Dress(Model: Model, Scale: number) {
+    const From = Looks()
+    if(not From) return
+    for(const [_, Folder] of ipairs(From:GetChildren())) {
+        const Part = Folder:IsA("Folder") ? Model:FindFirstChild(Folder.Name) : nil
+        if(not Part) continue
+        for(const [_, Item] of ipairs(Folder:GetChildren())) {
+            if(not Item:IsA("Attachment")) continue
+            const Copy = Item:Clone()
+            Copy.Position *= Scale
+            Copy.Parent = Part
+        }
+    }
+    const Template = From:FindFirstChild("Blade")
+    const Arm = Model:FindFirstChild("Right Arm")
+    if(not Template or not Arm or not Arm:IsA("BasePart")) return
+    const Blade = Template:Clone()
+    const Edge = Blade:FindFirstChild("Blade")
+    const Joint = Edge?:FindFirstChildOfClass("Weld")
+    if(not Edge or not Edge:IsA("BasePart") or not Joint) {
+        Blade:Destroy()
+        return
+    }
+    Edge.Size *= Scale
+    for(const [_, Item] of ipairs(Edge:GetDescendants())) {
+        if(Item:IsA("Attachment")) Item.Position *= Scale
+    }
+    Edge.Anchored = false
+    Edge.Massless = true
+    Edge.CanCollide = false
+    Edge.CanQuery = false
+    Edge.CanTouch = false
+    Joint.C0 = Joint.C0 + Joint.C0.Position * (Scale - 1)
+    Edge.CFrame = Arm.CFrame * Joint.C0
+    Joint.Part0 = Arm
+    Joint.Part1 = Edge
+    Blade.Parent = Model
+}
+
+-- The dust left where the friend set off, From
+function RaiseDust(From: CFrame) {
+    const Template = Looks()?:FindFirstChild("Dust")
+    if(not Template or not Template:IsA("BasePart")) return
+    const Dust = Template:Clone()
+    Dust.Anchored = true
+    Dust.CanCollide = false
+    Dust.CanQuery = false
+    Dust.CanTouch = false
+    Dust.CFrame = From * CFrame.new(DUST_SIDE, 0, 0)
+    Dust.Parent = EffectsFolder
+    task.delay(0.05, () => Burst(Dust))
+    task.delay(DUST_LIFE, () => Dust:Destroy())
+}
+
+-- Caster's CrossSummon, Id's, started at StartedAt (the server's time): the stand-in StandInName
+-- ("" for none) at Scale, from From, at Target, in Phase. Size: his scale over OWN_SCALE
+export function PlayCrossSummon(Id: number, StartedAt: number, StandInName: string, Scale: number, Size: number, From: CFrame, Target: Model, Phase: number) {
+    let Done = false
+    let Friend: Model | nil = nil
+    let Follow: RBXScriptConnection | nil = nil
+    let At = From
+    let Stepped: number = Times.Launch
+    let Goal = From.Position + From.LookVector
+    const Elapsed = () => workspace:GetServerTimeNow() - StartedAt
+    const Stop = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        Follow?:Disconnect()
+        Friend?:Destroy()
+    }
+    OnCancel(Id, Stop)
+    task.delay(math.max(Times.Life - Elapsed(), 0), Stop)
+
+    -- Its sounds, heard from where it is then
+    const SoundAt = (After: number, Name: string) => {
+        task.delay(math.max(After - Elapsed(), 0), () => {
+            const Sound = FindSound(Phase, Name)
+            if(Done or not Sound) return
+            const Root = Friend?.PrimaryPart
+            PlaySound(Sound, Root ?? At.Position)
+        })
+    }
+    SoundAt(Times.Launch, "CrossSummonLaunch")
+    SoundAt(Times.Bling, "CrossSummonBling")
+    SoundAt(Times.Strike, "CrossSummonStrike")
+    task.delay(math.max(Times.Launch - Elapsed(), 0), () => {
+        if(not Done) RaiseDust(At)
+    })
+    task.delay(math.max(Times.Bling - Elapsed(), 0), () => {
+        const Head = Friend?:FindFirstChild("Head")
+        if(not Done and Head) Burst(Head)
+    })
+
+    const Parts: BasePart[] = []
+    const Decals: Decal[] = []
+    const Draw = () => {
+        const Now = Elapsed()
+        const Until = math.min(Now, Times.Strike)
+        if(Until > Stepped) {
+            const Root = Target:FindFirstChild("HumanoidRootPart") as BasePart | nil
+            if(Root) Goal = Root.Position
+            At = StepFriend(At, Goal, Until - Stepped, Size)
+            Stepped = Until
+        }
+        const Model = Friend
+        if(not Model or not Model.PrimaryPart) return
+        Model.PrimaryPart.CFrame = At
+        const Fade = math.clamp((Now - Times.Fade) / (Times.Life - Times.Fade), 0, 1)
+        if(Fade <= 0) return
+        for(const [_, Item] of ipairs(Model:GetDescendants())) {
+            if(Item:IsA("ParticleEmitter") or Item:IsA("Beam") or Item:IsA("SurfaceLight")) Item.Enabled = false
+        }
+        for(const Part of Parts) Part.Transparency = Fade
+        for(const Decal of Decals) Decal.Transparency = Fade
+    }
+    Follow = RunService.RenderStepped:Connect(Draw)
+
+    task.spawn(() => {
+        const Model = CloneStandIn(StandInName, Scale, At, STAND_IN_WAIT, () => Done)
+        if(not Model) return
+        if(Done) {
+            Model:Destroy()
+            return
+        }
+        Dress(Model, Scale)
+        for(const [_, Item] of ipairs(Model:GetDescendants())) {
+            if(Item:IsA("BasePart") and Item ~= Model.PrimaryPart) Parts:push(Item)
+            else if(Item:IsA("Decal")) Decals:push(Item)
+        }
+        Friend = Model
+        Draw()
+        Model.Parent = EffectsFolder
+
+        const Anim = FindPath(FindClassFolder("Animations", "XTFrisk", Phase), "Overwrite/CrossSummon")
+        const Animator = AnimatorOf(Model)
+        if(Anim and Anim:IsA("Animation") and Animator) {
+            const Track = Animator:LoadAnimation(Anim)
+            Track.Priority = Enum.AnimationPriority.Action
+            Track.Looped = false
+            Track:Play(0)
+            Track.TimePosition = math.max(Elapsed(), 0)
+        }
+    })
+}

@@ -1,0 +1,134 @@
+import { GetTemplate, Tween } from "../../Effects/EffectParts"
+import { EffectsFolder, MovesFolder } from "../../Common/Folders"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+
+-- GTGaster's Determination (his Determination page's, ABR's own) as each client sees it (server/Skills/
+-- GTGaster/Souls). The server says where the ground is and when: a red ring shows there as a
+-- warning, then a red spike (Assets.Models.Effects.Spike, its tip at its -Z end) thrusts out of
+-- the ground already leaning toward the caster, along its own slant, and sinks back in the same
+-- way as it fades. Its hits are the server's
+
+const Debris = game:GetService("Debris")
+
+const RED = Color3.fromRGB(255, 0, 0)
+-- The warning ring: how see-through it is once shown, and how thin
+const RING_TRANSPARENCY = 0.55
+const RING_THICKNESS = 0.2
+
+-- When each part of it goes, from StartedAt (the server's time)
+export type DeterminationTimes = {
+    -- The spike thrusts out at Rise, over RiseTime
+    Rise: number,
+    RiseTime: number,
+    -- It sinks back in and fades at SinkAt, over SinkTime
+    SinkAt: number,
+    SinkTime: number,
+}
+
+-- Upright along the spike, its tip up: the mesh's tip is its -Z end, so its LookVector is turned up
+const POINT_UP = CFrame.Angles(math.pi / 2, 0, 0)
+
+function Ready(Part: BasePart) {
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+}
+
+-- The Id's spike at Ground (on the ground, upright, its LookVector across the ground toward the
+-- caster), leaning Tilt radians from upright toward the caster, Length long and Width across at
+-- its base, its warning ring Radius round. Called off
+-- (SkillCancel) before it thrusts up, the ring goes; after, the spike sinks back there and then
+export function PlayDetermination(Id: number, Ground: CFrame, StartedAt: number, Times: DeterminationTimes, Tilt: number, Length: number, Width: number, Radius: number) {
+    const Late = workspace:GetServerTimeNow() - StartedAt
+    if(Late > Times.SinkAt) return
+    const Lifetime = Times.SinkAt + Times.SinkTime - Late + 0.5
+
+    -- The warning ring, flat on the ground until the spike comes
+    const Ring = Instance.new("Part")
+    Ring.Shape = Enum.PartType.Cylinder
+    Ring.Material = Enum.Material.Neon
+    Ring.Color = RED
+    Ring.Size = Vector3.new(RING_THICKNESS, Radius * 2, Radius * 2)
+    Ring.CFrame = Ground * CFrame.Angles(0, 0, math.pi / 2)
+    Ring.Transparency = 1
+    Ready(Ring)
+    Ring.Parent = EffectsFolder
+    Debris:AddItem(Ring, Lifetime)
+    Tween(Ring, math.min(0.15, Times.Rise), { Transparency: RING_TRANSPARENCY })
+    const HideRing = () => {
+        if(Ring.Parent == nil) return
+        Tween(Ring, 0.15, { Transparency: 1 })
+    }
+
+    const Template = GetTemplate(["Spike"])
+    if(not Template) return
+    const Spike = Template:Clone()
+    Ready(Spike)
+    Spike.Material = Enum.Material.Neon
+    Spike.Color = RED
+    Spike.Transparency = 0
+    Spike.Size = Vector3.new(Width, Width, Length)
+    -- Where the spike stands, from its base: Out of Length thrust out along its slant (0 all in
+    -- the ground, 1 all out). The slant is fixed: Tilt radians toward the caster from the start
+    let Out = 0
+    const Slant = Ground * CFrame.Angles(-Tilt, 0, 0)
+    const Place = () => {
+        Spike.CFrame = Slant * CFrame.new(0, Length * (Out - 0.5), 0) * POINT_UP
+    }
+    Place()
+    Spike.Transparency = 1
+    Spike.Parent = MovesFolder
+    Debris:AddItem(Spike, Lifetime)
+
+    -- Driven by the clock rather than tweens: each stage is a value of Out over time
+    let Phase: "Waiting" | "Up" | "Sunk" = "Waiting"
+    let SinkFrom = 0
+    let SinkOut = 1
+    const Connection = game:GetService("RunService").RenderStepped:Connect(function() {
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        if(Phase == "Waiting") {
+            if(Time < Times.Rise) return
+            Phase = "Up" as const
+            HideRing()
+            Spike.Transparency = 0
+        }
+        if(Phase == "Up") {
+            -- Back Out, as Sans's stomp bone: a little past all the way, then settled
+            const Rise = math.clamp((Time - Times.Rise) / Times.RiseTime, 0, 1)
+            const S = 1.70158
+            const R = Rise - 1
+            Out = 1 + (S + 1) * R * R * R + S * R * R
+            Place()
+            return
+        }
+        -- Sinking, from wherever it was
+        const Sink = math.clamp((Time - SinkFrom) / Times.SinkTime, 0, 1)
+        Out = SinkOut * (1 - Sink * Sink)
+        Spike.Transparency = Sink
+        Place()
+    })
+
+    let Gone = false
+    const Go = () => {
+        if(Gone) return
+        Gone = true
+        ClearCancel(Id)
+        HideRing()
+        if(Phase == "Waiting") {
+            Connection:Disconnect()
+            Spike:Destroy()
+            return
+        }
+        Phase = "Sunk" as const
+        SinkFrom = workspace:GetServerTimeNow() - StartedAt
+        SinkOut = Out
+        task.delay(Times.SinkTime, () => {
+            Connection:Disconnect()
+            Spike:Destroy()
+        })
+    }
+    OnCancel(Id, Go)
+    task.delay(math.max(Times.SinkAt - Late, 0), Go)
+}

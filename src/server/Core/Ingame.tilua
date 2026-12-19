@@ -1,0 +1,581 @@
+import { StartMenu } from "../UIs/Menu"
+import { ClosePro, StartPro } from "../UIs/Pro"
+import { AttachHeldSpear } from "../Skills/Asgore/HeldSpear"
+import { AttachWeapons as AttachGTFriskWeapons, PhaseWeapons } from "../Skills/GTFrisk/Weapons"
+import { PhaseHate } from "../Skills/GTFrisk/Hate"
+import { SetupHands, SummonHands } from "../Skills/GTGaster/Hands"
+import { AttachKnives } from "../Skills/XTFrisk/Weapons"
+import { PhaseAura } from "../Skills/XTFrisk/Aura"
+import { SetOverwritePage } from "../Skills/XTFrisk/Overwrite"
+import type { ClassConfig } from "../../shared/Classes/ClassConfig"
+import { SetBlocking } from "../Combat/Block"
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { ReleaseAll } from "../Skills/Skills"
+import { BaseStats, ClassStats, ConfigsType, DefaultCooldowns, ConfiguredClass, MAX_ULT, SkillCooldown, StatsType } from "../../shared/Classes/Stats"
+import { SetAsset } from "../../shared/Common/NameTag"
+import { HoldMesh, MESH_SIZE_ATTRIBUTE, ScaleMesh } from "../../shared/Common/MeshScale"
+import { GetEntity, GetEntityFolder, IsDead, MarkChanged, Register } from "./Entity"
+import { HoldBody, HoldCutscene, InCutscene, StartScene } from "./Cutscene"
+import { HoldInvulnerable, MakeInvulnerable } from "../Combat/Invulnerable"
+import { CancelKnockback } from "../Combat/Knockback"
+import { StartUltDrain, StopUltDrain } from "../Combat/UltDrain"
+import { EndInvites } from "../Combat/Duel"
+import { TopTagged } from "../Combat/PvP"
+import { Reweaken } from "../Combat/Weaken"
+import { MovementState, NewMovement, Spawned, StopDash } from "../Movement/Movement"
+import { FireClient } from "./ClientSend"
+import { ClassInfos, GetConfig, RealStat } from "../../shared/Classes/ClassConfig"
+
+-- Each player's state on the server (in the menu or in game, as which class and phase), and
+-- what moves them between them: spawning, going back to the menu, changing phase (a player's and
+-- a dummy's). The remotes that ask for these are server/Handler's
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- One member per class: checking Class narrows Stats to that class's Cooldowns
+export type IngameState = { [C in ConfiguredClass]: {
+    Type: "ingame",
+    Class: C,
+    Stats: StatsType<ConfigsType[C]>,
+    -- The real Stats beside Class and its Phase, which the character's entity is registered with
+    Data: { Class: C, Phase: number, Stats: StatsType<ConfigsType[C]> },
+    -- When each may be used again, in the server's tick()
+    DefaultCooldown: DefaultCooldowns,
+    Running: boolean,
+    Blocking: boolean,
+    -- Whether the block up is a skill's (SkillContext's RaiseBlock), which the block key
+    -- neither raises nor lets go of
+    SkillBlocking: boolean,
+    -- The server's tick() the last block went down, let go or broken
+    BlockEndedAt: number,
+    -- The server's tick() of the last stamina spend, which Regen waits out
+    StaminaUsedAt: number,
+    -- The server's tick() of the last run (each frame of it), dash, skill or teleport, which
+    -- Mana comes back by, and how many steps of it have come since (ManaRegenShare)
+    ActiveAt: number,
+    ManaSteps: number,
+    -- Each skill with Uses, by "Page::Index": how many are used, and the server time of the
+    -- last. All of them come back once its Cooldown goes by from the last use
+    SkillUses: { [string]: { Used: number, LastAt: number } },
+    -- How fast the character is expected to go, and where it was
+    Movement: MovementState,
+    -- While a change of phase is going on (ChangePhase), which no other starts during
+    ChangingPhase: boolean,
+    -- While a change of phase's Refill cutscene holds it: its Mana, Stamina and cooldowns go on
+    -- coming back, as no other cutscene lets them (PauseInCutscene)
+    Refilling: boolean
+} }[ConfiguredClass]
+
+export const PlayerState: { [Player]: {
+    Type: "menu",
+    -- The server's tick() it came back from a character, nil on first joining
+    ReturnedAt?: number
+}|{
+    -- Watching a 1v1 from the menu, with no character (server/Combat/Duel's Spectate): back to
+    -- the menu as it ends. ReturnedAt is kept from the menu, for the menu's checks after
+    Type: "spectate",
+    DuelId: number,
+    ReturnedAt?: number
+}|IngameState } = {}
+
+-- The Config of the phase State's class is in now
+export function ConfigOf(State: IngameState): ClassConfig {
+    return GetConfig(State.Class, State.Data.Phase) as ClassConfig
+}
+
+-- Every skill of the phase's pages ready, page by page, as Stats.Cooldowns holds them
+function NewCooldowns(Config: ClassConfig): any[] {
+    const Cooldowns: any[] = []
+    for(const Page of Config.Pages) {
+        const Skills: any[] = []
+        for(const _ of Page.Skills) {
+            Skills:push({ Start: 0, Value: 0 })
+        }
+        Cooldowns:push({ Name: Page.Name, Skills: Skills })
+    }
+    return Cooldowns
+}
+
+-- The class's stats in its Phase-th phase, as ClassInfos gives one per phase (Shown, Real). A
+-- phase past the last given goes by the last
+function PhaseStat(Class: ConfiguredClass, Phase: number) {
+    const Info = ClassInfos[Class]
+    const At = math.min(Phase, Info.Shown.length)
+    return { Real: RealStat(Info, At), Shown: Info.Shown[At] }
+}
+
+function NewIngameState(
+    Player: Player,
+    Class: ConfiguredClass
+): IngameState {
+    const { Real: Info, Shown } = PhaseStat(Class, 1)
+    const Cooldowns = NewCooldowns(GetConfig(Class, 1) as ClassConfig)
+    const Stats =  {
+        Health: Info.Health,
+        MaxHealth: Info.Health,
+        Mana: Info.Mana,
+        MaxMana: Info.Mana,
+        Stamina: Info.Stamina,
+        MaxStamina: Info.Stamina,
+        Ult: 0,
+        MaxUlt: MAX_ULT,
+        Attack: Info.Attack,
+        Defense: Info.Defense,
+        ShownAttack: Shown.Attack,
+        ShownDefense: Shown.Defense,
+        KR: 0,
+        Dodge: Info.Dodge,
+        MaxDodge: Info.Dodge,
+        Stunned: false,
+        HitStunned: false,
+        Hanging: false,
+        Knockbacked: false,
+        Invulnerable: false,
+        Cutscene: false,
+        Heavy: false,
+        Cooldowns: Cooldowns,
+        DefaultCooldowns: { Dash: 0, Teleport: 0 },
+    }
+
+    const Data = { Class: Class, Phase: 1, Stats: Stats } as ClassStats
+    const Full = {
+        Type: "ingame",
+        Class: Class,
+        Data: Data,
+        DefaultCooldown: { Dash: 0, Teleport: 0 },
+        Running: false,
+        Blocking: false,
+        SkillBlocking: false,
+        BlockEndedAt: 0,
+        StaminaUsedAt: 0,
+        ActiveAt: tick(),
+        ManaSteps: 0,
+        SkillUses: {},
+        Movement: NewMovement(),
+        ChangingPhase: false,
+        Refilling: false,
+    } as IngameState
+
+    -- Stats, not Proxy: a remote sends only what a table really holds. Once the character is
+    -- an entity, Entity sends it at the next Heartbeat, to everyone and the owner's Update too,
+    -- as it does for what changes Stats directly (server/Combat/Damage); before, the owner alone now
+    const Send = () => {
+        const Character = Player.Character
+        if(GetEntity(Character)?.Stats == Stats) {
+            MarkChanged(Character)
+        } else {
+            FireClient(Player, "Update", Data)
+        }
+    }
+
+    const Proxy = setmetatable({}, {
+        __index: function(self, k: any) {
+            return Stats[k]
+        },
+        __newindex: function(self, k: any, v: any) {
+            Stats[k] = v
+            Send()
+        }
+    })
+    Full.Stats = Proxy as any
+    Send()
+    return Full
+}
+
+-- Every skill of State's ready at once, its Uses back. The cooldowns are a table inside Stats,
+-- which the proxy doesn't see change: Character is marked changed. Keeping, those of Next (the
+-- phase a Refill cutscene leads into) that KeepCooldown are left as they are, and so is Except
+export function ClearCooldowns(State: IngameState, Character: Model, Next?: ClassConfig, Except?: SkillCooldown) {
+    State.SkillUses = {}
+    for(const Page of State.Stats.Cooldowns as readonly any[]) {
+        const Kept = Next ? Next.Pages:find((Each) => Each.Name == Page.Name) : nil
+        for(const [Index, Cooldown] of ipairs(Page.Skills as SkillCooldown[])) {
+            if(Cooldown == Except or Kept?.Skills[Index]?.KeepCooldown) continue
+            Cooldown.Start = 0
+            Cooldown.Value = 0
+        }
+    }
+    MarkChanged(Character)
+}
+
+-- The new phase's cooldowns (NewCooldowns), with each of its skills that KeepCooldown given the
+-- one of Old's at the same place on the page of the same name
+function CarryCooldowns(Old: readonly any[], Config: ClassConfig, All: boolean): any[] {
+    const Cooldowns = NewCooldowns(Config)
+    for(const [PageAt, Page] of ipairs(Config.Pages)) {
+        const Before = Old:find((Each: any) => Each.Name == Page.Name)
+        if(not Before) continue
+        for(const [Index, Skill] of ipairs(Page.Skills)) {
+            const From = (Before.Skills as SkillCooldown[])[Index]
+            if((not All and not Skill.KeepCooldown) or not From) continue
+            Cooldowns[PageAt].Skills[Index] = { Start: From.Start, Value: From.Value }
+        }
+    }
+    return Cooldowns
+}
+
+-- Plain R6 blocks for every character: an avatar wearing a body package gets its parts'
+-- shapes from CharacterMeshes, which make it look like another rig while it still moves as R6
+-- (and its block's outline, made from the parts, is still the plain blocks). Each is taken
+-- out, and any the engine puts back later
+function StripCharacterMeshes(Character: Model) {
+    for(const [_, Item] of ipairs(Character:GetChildren())) {
+        if(Item:IsA("CharacterMesh")) Item:Destroy()
+    }
+    Character.ChildAdded:Connect((Item) => {
+        if(Item:IsA("CharacterMesh")) task.defer(() => Item:Destroy())
+    })
+}
+
+-- ScaleTo leaves an R6 FileMesh's Scale as it was: the head's and the accessories' keep their
+-- size, so those are scaled here. One ScaleTo did change is left alone. Each is then kept at
+-- that size (shared/Common/MeshScale): the engine puts the head's back now and then. From is
+-- the scale it is at now: 1 as it comes, another for one already scaled (a change of phase)
+function ScaleCharacter(Character: Model, Size: number, From: number = 1) {
+    const Meshes: { [SpecialMesh]: { Scale: Vector3, Offset: Vector3 } } = {}
+    for(const [_, Mesh] of ipairs(Character:GetDescendants())) {
+        if(Mesh:IsA("SpecialMesh") and Mesh.MeshType == Enum.MeshType.FileMesh) {
+            Meshes[Mesh] = { Scale: Mesh.Scale, Offset: Mesh.Offset }
+        }
+    }
+    Character:ScaleTo(Size)
+    for(const [Mesh, Before] of pairs(Meshes)) {
+        if(Mesh.Scale ~= Before.Scale) {
+            HoldMesh(Mesh)
+            continue
+        }
+        Mesh.Offset = Before.Offset
+        ScaleMesh(Mesh, Size / From)
+    }
+    -- Last, after every mesh has what it is kept at: a FileMesh added from now is scaled by it
+    Character:SetAttribute(MESH_SIZE_ATTRIBUTE, Size)
+}
+
+-- Back to the menu: the character goes, with whatever it was holding
+export function ReturnToMenu(Player: Player) {
+    PlayerState[Player] = {
+        Type: "menu",
+        ReturnedAt: tick(),
+    }
+    DropCharacter(Player)
+    StartMenu(Player)
+}
+
+-- The character goes, with whatever it was holding, and its Pro. The state is the caller's to set
+export function DropCharacter(Player: Player) {
+    ReleaseAll(Player)
+    -- A 1v1 is played with a character: every challenge of theirs goes with it
+    EndInvites(Player)
+    Player.Character?:Destroy()
+    ClosePro(Player)
+}
+
+-- Can 1v1: playing a character, not one dying (server/Combat/Duel)
+export function IsIngame(Player: Player): boolean {
+    return PlayerState[Player]?.Type == "ingame" and not IsDead(Player.Character)
+}
+
+-- A new character of Class for Player, with new stats, in place of any they have: what a Spawn
+-- from the menu does, and what the server does itself (server/Combat/Duel). The menu's checks
+-- (MENU_MIN_TIME) are the Spawn handler's alone. Whatever the old character was holding goes
+-- with it. Waits until the new one is an entity, and gives it back: nil if it never got
+-- there (the player left, or another spawn or the menu came first)
+export function SpawnCharacter(Player: Player, Class: ConfiguredClass): Model | nil {
+    const First = GetConfig(Class, 1)
+    if(First == nil) return nil
+    ReleaseAll(Player)
+    const State = NewIngameState(Player, Class)
+    PlayerState[Player] = State
+    Player:LoadCharacter()
+    StartPro(Player, Class)
+    const Character = Player.Character ?? Player.CharacterAdded:Wait()
+    -- Where LoadCharacter put it, before its client moves it: the movement check goes from there
+    Spawned(Player, State.Movement, Character)
+    const Display = SetAsset(Character)
+    -- The head's mesh and the accessories come with the appearance, which can be after
+    if(not Player:HasAppearanceLoaded()) Player.CharacterAppearanceLoaded:Wait()
+    if(Player.Character ~= Character or PlayerState[Player] ~= State) return nil
+    StripCharacterMeshes(Character)
+    -- Asgore holds his spear (server/Skills/Asgore/HeldSpear), scaled with him below
+    if(Class == "Asgore") AttachHeldSpear(Character)
+    -- GTFrisk holds his shield and sword (server/Skills/GTFrisk/Weapons), scaled the same
+    if(Class == "GTFrisk") AttachGTFriskWeapons(Character)
+    -- XTFrisk holds his two knives (server/Skills/XTFrisk/Weapons), scaled the same
+    if(Class == "XTFrisk") AttachKnives(Character)
+    -- GTGaster comes with his hands out (server/Skills/GTGaster/Hands), scaled the same
+    if(Class == "GTGaster") {
+        SetupHands(Character)
+        SummonHands(Character, Player, false)
+    }
+    ScaleCharacter(Character, First.Size)
+    Register(Character, GetEntityFolder("Players"), State.Data, Display, Player)
+    return Character
+}
+
+-- Puts State's class in its Phase-th phase at once: its stats, cooldowns and scale are that
+-- phase's, each full, Ult and what is held on it (stuns, burns) kept. Whatever the last phase's
+-- skills held goes, and the client gets a new Pro, which starts its controls over with the new
+-- Config (client/Controller)
+function ApplyPhase(Player: Player, State: IngameState, Character: Model, Phase: number) {
+    const Old = ConfigOf(State)
+    const Config = GetConfig(State.Class, Phase) as ClassConfig
+    ReleaseAll(Player)
+    if(State.Blocking) State.BlockEndedAt = tick()
+    State.Blocking = false
+    State.SkillBlocking = false
+    SetBlocking(Character, nil)
+    State.Running = false
+    StopDash(State.Movement)
+    State.SkillUses = {}
+
+    const { Real: Info, Shown } = PhaseStat(State.Class, Phase)
+    const Stats = State.Data.Stats
+    -- A KeepStats phase leaves them as they are, only the most each can be the phase's
+    const Keep = Config.KeepStats == true
+    Stats.MaxHealth = Info.Health
+    Stats.Health = Keep ? math.min(Stats.Health, Info.Health) : Info.Health
+    Stats.KR = Keep ? Stats.KR : 0
+    Stats.MaxMana = Info.Mana
+    Stats.Mana = Keep ? math.min(Stats.Mana, Info.Mana) : Info.Mana
+    Stats.MaxStamina = Info.Stamina
+    Stats.Stamina = Keep ? math.min(Stats.Stamina, Info.Stamina) : Info.Stamina
+    Stats.MaxDodge = Info.Dodge
+    Stats.Dodge = Keep ? math.min(Stats.Dodge, Info.Dodge) : Info.Dodge
+    Stats.Attack = Info.Attack
+    Stats.Defense = Info.Defense
+    Stats.ShownAttack = Shown.Attack
+    Stats.ShownDefense = Shown.Defense
+    -- Another phase has other pages: the cooldowns are its own, every skill ready but one
+    -- that KeepCooldown, which goes on from the phase before
+    const Raw = Stats as any
+    Raw.Cooldowns = CarryCooldowns(Raw.Cooldowns, Config, Keep)
+    State.Data.Phase = Phase
+    StopUltDrain(Character)
+    const Drain = Config.Drain
+    if(Drain) {
+        Stats.Mana = Stats.MaxMana
+        Stats.Stamina = Stats.MaxStamina
+        Stats.Ult = Stats.MaxUlt
+        StartUltDrain(Character, Stats, Drain.Time, () => {
+            -- Not over a cutscene he is in: once it is done
+            if(PlayerState[Player] ~= State or Player.Character ~= Character) return true
+            if(InCutscene(Character)) return false
+            return ChangePhase(Player, Drain.Back)
+        })
+    }
+    -- A weakening still on goes on over the new phase's stats
+    Reweaken(Character)
+    if(Config.Size ~= Old.Size) ScaleCharacter(Character, Config.Size, Old.Size)
+    -- Data itself, not the proxy: sent at the next Heartbeat, Phase with it, before the new Pro
+    -- waits on it
+    MarkChanged(Character)
+    StartPro(Player, State.Class, Phase)
+    -- GTFrisk's second phase drops his shield (server/Skills/GTFrisk/Weapons)
+    if(State.Class == "GTFrisk") PhaseWeapons(Character, Phase)
+    -- And Hate comes over half his face (server/Skills/GTFrisk/Hate)
+    if(State.Class == "GTFrisk") PhaseHate(Character, Phase)
+    -- XTFrisk's second is red (server/Skills/XTFrisk/Aura). His Overwrite page starts shut again
+    if(State.Class == "XTFrisk") {
+        PhaseAura(Character, Phase)
+        SetOverwritePage(Character, Phase, false)
+    }
+}
+
+-- Character (a player's, or a dummy named after its class) held in a cutscene, invulnerable, for
+-- the Cutscene of Config, Class's Phase-th phase, every client playing it, its health in Stats
+-- filled back as its HealthFill says. Yields until it is over: its time up, skipped by its
+-- players (every client told to stop showing it), one of them gone, or the character gone
+function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: number, Config: ClassConfig, Stats: BaseStats, Detail: string | nil) {
+    const Cutscene = Config.Cutscene
+    if(not Cutscene) return
+    const ReleaseCutscene = HoldCutscene(Character)
+    const ReleaseInvulnerable = HoldInvulnerable(Character)
+    for(const [_, Other] of ipairs(Players:GetPlayers())) {
+        FireClient(Other, "PhaseCutscene", Character, Class, Phase, workspace:GetServerTimeNow(), Detail)
+    }
+    const Cut = StartScene([Character])
+    -- Held down SetDown (by its size) through it, anchored by the server, which the movement
+    -- check leaves alone meanwhile; put back up as it ends
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    const Down = (Cutscene.SetDown ?? 0) * Config.Size
+    const Held = Down > 0 and Root and Root:IsA("BasePart") ? HoldBody(Character, Root) : nil
+    if(Held) Held.Root.CFrame = Held.Root.CFrame - Vector3.new(0, Down, 0)
+    const Started = os.clock()
+    const Until = Started + Cutscene.Time
+    const Fill = Cutscene.HealthFill
+    let Filled = 0
+    while(os.clock() < Until and not Cut.Skipped() and not Cut.Left() and Character.Parent ~= nil) {
+        if(Fill and os.clock() - Started >= Fill.At) {
+            const Steps = math.floor((os.clock() - Started - Fill.At) / Fill.Every) + 1
+            if(Steps > Filled) {
+                Filled = Steps
+                FillHealth(Stats, Character, Class, Phase, Steps * Fill.Step)
+            }
+        }
+        RunService.Heartbeat:Wait()
+    }
+    if(Cut.Skipped()) {
+        for(const [_, Other] of ipairs(Players:GetPlayers())) {
+            FireClient(Other, "PhaseCutsceneStop", Character, Class, Phase)
+        }
+    }
+    Cut.End()
+    if(Held) {
+        const HeldRoot: BasePart = Held.Root
+        if(HeldRoot.Parent ~= nil) HeldRoot.CFrame = HeldRoot.CFrame + Vector3.new(0, Down, 0)
+        Held.Release()
+    }
+    ReleaseCutscene()
+    ReleaseInvulnerable()
+}
+
+-- Changes Player's class to its Phase-th phase (from 1). With that phase's Cutscene, the
+-- character is held in a cutscene, invulnerable, for its Time first, every client playing it;
+-- the phase takes over as it ends. It can be skipped (server/Core/Cutscene): the phase takes over
+-- then, every client told to stop showing it. Detail goes to every client with the cutscene, for
+-- it to show. Yields until then, and gives back whether it changed: false
+-- when Player isn't playing a live character, the class has no such phase, it is in it
+-- already or another change is under way, or the character is gone (dead, left) before the
+-- cutscene ends
+export function ChangePhase(Player: Player, Phase: number, Detail?: string): boolean {
+    const State = PlayerState[Player]
+    const Character = Player.Character
+    if(not State or State.Type ~= "ingame" or not Character or IsDead(Character)) return false
+    if(State.ChangingPhase or State.Data.Phase == Phase) return false
+    const Config = GetConfig(State.Class, Phase)
+    if(not Config) return false
+
+    const Cutscene = Config.Cutscene
+    if(Cutscene) {
+        State.ChangingPhase = true
+        -- A Refill one fills them now, and lets them go on coming back through it
+        if(Cutscene.Refill) {
+            State.Refilling = true
+            State.Stats.Mana = State.Stats.MaxMana
+            State.Stats.Stamina = State.Stats.MaxStamina
+            ClearCooldowns(State, Character, Config as ClassConfig)
+        }
+        PlayPhaseCutscene(Character, State.Class, Phase, Config as ClassConfig, State.Data.Stats, Detail)
+        State.ChangingPhase = false
+        State.Refilling = false
+        if(PlayerState[Player] ~= State or Player.Character ~= Character or IsDead(Character)) return false
+    }
+    ApplyPhase(Player, State, Character, Phase)
+    const After = Cutscene?.Then
+    if(After) MakeInvulnerable(Character, After.Invulnerable)
+    return true
+}
+
+-- Puts Player's class in its Phase-th phase at once, with no cutscene (the command bar's phase
+-- and spawn, server/Core/Admin). False as ChangePhase's is, but never for a cutscene
+export function SetPhaseNow(Player: Player, Phase: number): boolean {
+    const State = PlayerState[Player]
+    const Character = Player.Character
+    if(not State or State.Type ~= "ingame" or not Character or IsDead(Character)) return false
+    if(State.ChangingPhase or State.Data.Phase == Phase or not GetConfig(State.Class, Phase)) return false
+    ApplyPhase(Player, State, Character, Phase)
+    return true
+}
+
+-- Health so low it shows as none, kept while the next phase's cutscene holds the character, so
+-- it is not dead (IsDead) meanwhile. The phase gives it all back
+const LAST_HEALTH = 1e-3
+
+-- During a phase's cutscene (its HealthFill): the health shown against the new phase's most,
+-- Amount of it back. The phase gives the rest
+function FillHealth(Stats: BaseStats, Character: Model, Class: ConfiguredClass, Phase: number, Amount: number) {
+    const Most = PhaseStat(Class, Phase).Real.Health
+    Stats.MaxHealth = Most
+    Stats.Health = math.min(math.max(Amount, LAST_HEALTH), Most)
+    Stats.KR = 0
+    MarkChanged(Character)
+}
+
+-- Health kept just above none, so the character is not dead meanwhile
+export function KeepAlive(Stats: BaseStats, Character: Model) {
+    Stats.Health = LAST_HEALTH
+    Stats.KR = 0
+    MarkChanged(Character)
+}
+
+-- A death of Player's character, in a phase whose next one's Cutscene is OnLethal (GTFrisk's
+-- Awakening): instead of dying, the character goes into that phase, the one tagged with them the
+-- most (server/Combat/PvP) named for its cutscene, or else Attacker. False when there is no such
+-- phase, and the death goes on. A hit taking the last of its health comes here (the lethal guard
+-- below), and the reset button as well: in the original a reset is a death the server handles,
+-- so it brings the cutscene too
+export function DieIntoPhase(Player: Player, State: IngameState, Character: Model, Attacker: Model | nil): boolean {
+    const Next = State.Data.Phase + 1
+    const Config = GetConfig(State.Class, Next) as ClassConfig | nil
+    if(not Config or not Config.Cutscene?.OnLethal) return false
+    KeepAlive(State.Data.Stats, Character)
+    ReleaseAll(Player)
+    SetBlocking(Character, nil)
+    CancelKnockback(Character)
+    const Top = TopTagged(Player)
+    const AttackerPlayer = Attacker ? Players:GetPlayerFromCharacter(Attacker) : nil
+    const Name = Top ? Top.DisplayName : AttackerPlayer ? AttackerPlayer.DisplayName : Attacker and Attacker ~= Character ? Attacker.Name : nil
+    -- ChangePhase marks the change under way before it first yields
+    task.spawn(ChangePhase, Player, Next, Name)
+    return true
+}
+
+-- A dummy named after a class (server/Core/Entity's DummyClassOf) goes through its phases as a
+-- player of it does: its phase, from 1, and whether a change of it is under way
+const DummyPhases: { [Model]: number } = InstanceMap()
+
+export const DummyChanging: { [Model]: boolean } = InstanceMap()
+
+-- Dummy's stats as Class's Phase-th phase's, each full, and what the class wears in it
+function ApplyDummyPhase(Dummy: Model, Class: ConfiguredClass, Phase: number) {
+    const Data = GetEntity(Dummy)
+    if(not Data) return
+    const { Real: Info, Shown } = PhaseStat(Class, Phase)
+    const Stats = Data.Stats
+    Stats.MaxHealth = Info.Health
+    Stats.Health = Info.Health
+    Stats.KR = 0
+    Stats.MaxMana = Info.Mana
+    Stats.Mana = Info.Mana
+    Stats.MaxStamina = Info.Stamina
+    Stats.Stamina = Info.Stamina
+    Stats.MaxDodge = Info.Dodge
+    Stats.Dodge = Info.Dodge
+    Stats.Attack = Info.Attack
+    Stats.Defense = Info.Defense
+    Stats.ShownAttack = Shown.Attack
+    Stats.ShownDefense = Shown.Defense
+    MarkChanged(Dummy)
+    Reweaken(Dummy)
+    DummyPhases[Dummy] = Phase
+    if(Class == "GTFrisk") {
+        PhaseWeapons(Dummy, Phase)
+        PhaseHate(Dummy, Phase)
+    }
+}
+
+-- A death of a class's dummy, in a phase whose next one's Cutscene is OnLethal (GTFrisk's
+-- Awakening): as a player's (DieIntoPhase), it goes into that phase instead, through its
+-- cutscene, Attacker named for it. False when there is no such phase
+export function DummyIntoPhase(Dummy: Model, Class: ConfiguredClass, Attacker: Model | nil): boolean {
+    const Data = GetEntity(Dummy)
+    const Next = (DummyPhases[Dummy] ?? 1) + 1
+    const Config = GetConfig(Class, Next) as ClassConfig | nil
+    if(not Data or not Config or not Config.Cutscene?.OnLethal) return false
+    KeepAlive(Data.Stats, Dummy)
+    SetBlocking(Dummy, nil)
+    CancelKnockback(Dummy)
+    const AttackerPlayer = Attacker ? Players:GetPlayerFromCharacter(Attacker) : nil
+    const Name = AttackerPlayer ? AttackerPlayer.DisplayName : Attacker and Attacker ~= Dummy ? Attacker.Name : nil
+    DummyChanging[Dummy] = true
+    task.spawn(() => {
+        PlayPhaseCutscene(Dummy, Class, Next, Config, Data.Stats, Name)
+        DummyChanging[Dummy] = nil
+        if(Dummy.Parent == nil or IsDead(Dummy)) return
+        ApplyDummyPhase(Dummy, Class, Next)
+        const After = Config.Cutscene?.Then
+        if(After) MakeInvulnerable(Dummy, After.Invulnerable)
+    })
+    return true
+}

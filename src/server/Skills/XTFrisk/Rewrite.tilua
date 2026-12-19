@@ -1,0 +1,244 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { GHOST_COUNT, GhostHitAt, KickSpot, ROLL_MAX, ROLL_MIN, TARGET_START, TargetSpot, XTFriskRewriteTimes as Times } from "../../../shared/SkillEffects/XTFrisk/RewriteTimeline"
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import { FlatUnit } from "../../../shared/Common/Math"
+import { CheckGuard } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { HoldInvulnerable } from "../../Combat/Invulnerable"
+import { CancelKnockback, FootDepth, IsKnockedBack, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { HoldUltDrain } from "../../Combat/UltDrain"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GroundHeight, HoldBody, HoldScene } from "../../Core/Cutscene"
+import { HideCharacter, RootHeight, SnapshotStandIn } from "../../Core/StandIn"
+import { FireAll } from "../../Core/ClientSend"
+import { AsgoreAnimation } from "../Asgore/Animations"
+import { FindInBall, OWN_SCALE } from "./Catch"
+import { GRAB_FORWARD, GRAB_RADIUS } from "./DownSlam"
+
+-- XTFrisk's Rewrite (phase 2's Overwrite4, ABR's own, the user's, 2026-12-19), on the server. A
+-- punch (Asgore's PunchR, his Soul Ult's), landing PUNCH_AT after the press on the one in DownSlam's
+-- (Normal1's) ball before him (the locked one first). None there, or a block raised, and it is all
+-- for nothing (the Mana and the cooldown taken): the punch plays out and he recovers. Landed, the two
+-- are held in a cutscene (skippable) on SkillEffects/XTFrisk/RewriteTimeline's clock, shown by each
+-- client with copies of the two as they are (server/Core/StandIn's SnapshotStandIn): it rolls off
+-- and time stops, he dashes after it, eight attacks each undone by his RESET button, then his
+-- OVERWRITE button and the seven after the first landing one after another as afterimages, HIT each, past any
+-- block; then his kick (KICK), held on the blow, and, once time runs again (RewriteTimeline's
+-- KICK_HOLD after it), the throw. His Ult bar stays where it is
+-- all through (server/Combat/UltDrain), and he is stunned SELF_STUN once it is over. Skipped, what
+-- is left of the hits is dealt at once and the target thrown
+
+const RunService = game:GetService("RunService")
+
+-- The punch: landing this long after the press, its animation at PUNCH_SPEED (its fist out 0.08 s
+-- in); missed, it plays on and he is let go MISS_TIME after
+const PUNCH_AT = 0.25
+const PUNCH_SPEED = 0.32
+const MISS_TIME = 0.5
+-- What a block meeting the punch is shown as: blocked, nothing paid
+const CATCH: DamageInfo = { Damage: 0, KR: false, BreakBlock: false, FreeBlock: true }
+-- The user's: about 30 in all, 3 for each of the seven afterimages and the rest for the kick
+const HIT: DamageInfo = { Damage: 3, KR: false, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true }
+const KICK: DamageInfo = { Damage: 9, KR: false, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true }
+-- The throw as time runs again, sent far, in his phase's red (as Rally's)
+const THROW: KnockbackInfo = { Strength: 150, AirTime: 0.5, SlideDivide: 1.02, Color: Color3.fromRGB(255, 0, 0) }
+const THROW_UP = 0.2
+-- The user's: he is stunned this long once it is over
+const SELF_STUN = 2
+-- Each is itself again this long before each client takes its copy away
+const SHOW_EARLY = 0.3
+-- How high over the ground the roll is checked for walls, and how far short of one it stops
+const ROLL_HEIGHT = 2.5
+-- (the camera goes ahead of it, and he comes through it that way)
+const ROLL_CLEAR = 8.5
+
+type Waited = "On" | "Skipped" | "Gone"
+
+-- Plays it out on Target, punched: returns once it is over, or once either is gone
+function PlayScene(Player: Player, Character: Model, CasterRoot: BasePart, Target: Model, TargetRoot: BasePart, Phase: number) {
+    if(IsKnockedBack(Character)) CancelKnockback(Character)
+    const Hold = HoldScene(Character, Target, true)
+    const Held = HoldBody(Target, TargetRoot)
+    const ReleaseInvulnerable = HoldInvulnerable(Character)
+    const ReleaseDrain = HoldUltDrain(Character)
+    let ShowCharacter: (() => void) | nil = nil
+    let ShowTarget: (() => void) | nil = nil
+    const Copies: Model[] = []
+    let Id: number | nil = nil
+    let Thrown = false
+    let Finished = false
+
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or IsDead(Character) or (not Thrown and Hold.Scene.Left())
+    const TargetGone = () => Target.Parent == nil or TargetRoot.Parent == nil or IsDead(Target)
+    const Result = pcall(() => {
+        -- From where he stands, facing the target: the way it rolls and is thrown
+        const From = CasterRoot.Position
+        const Look = FlatUnit(CasterRoot.CFrame.LookVector, Vector3.new(0, 0, -1))
+        const Forward = FlatUnit(TargetRoot.Position - From, Look)
+        const Scale = Character:GetScale()
+        const TargetScale = Target:GetScale()
+        const Floor = GroundHeight(From) ?? From.Y - CasterRoot.Size.Y / 2 - 2 * Scale
+        const Ground = Vector3.new(From.X, Floor, From.Z)
+        const Origin = CFrame.lookAt(Ground, Ground + Forward)
+        -- As far as it rolls, short of any wall
+        const Start = Origin * (Vector3.new(0, ROLL_HEIGHT, -TARGET_START) * Scale)
+        const Clear = BeamLength(Start, Forward, (ROLL_MAX + ROLL_CLEAR) * Scale) / Scale - ROLL_CLEAR
+        const Roll = math.clamp(Clear, ROLL_MIN, ROLL_MAX)
+
+        -- Copies of both as they are, for each client to show
+        const Stamp = `${Player.UserId}_${math.floor(workspace:GetServerTimeNow() * 1000)}`
+        const CasterCopy = SnapshotStandIn(Character, `Rewrite_${Stamp}_Caster`)
+        const TargetCopy = SnapshotStandIn(Target, `Rewrite_${Stamp}_Target`)
+        if(CasterCopy) Copies:push(CasterCopy)
+        if(TargetCopy) Copies:push(TargetCopy)
+        if(CasterGone() or TargetGone()) return
+
+        const StartedAt = workspace:GetServerTimeNow()
+        Id = NewEffectId()
+        FireAll("XTFriskRewrite", Id, StartedAt, Player.Name, Target.Name,
+            CasterCopy ? CasterCopy.Name : "", CasterCopy ? RootHeight(CasterCopy) : 0, Scale,
+            TargetCopy ? TargetCopy.Name : "", TargetCopy ? RootHeight(TargetCopy) : 0, TargetScale,
+            Origin, Roll, Phase)
+        if(CasterCopy) ShowCharacter = HideCharacter(Character)
+        if(TargetCopy) ShowTarget = HideCharacter(Target)
+
+        -- Both where they are once it is over: him where his kick leaves him, the target where it
+        -- stopped
+        const Lift = From.Y - Floor
+        const Rest = Origin * (KickSpot(Roll) * Scale)
+        const RestFloor = GroundHeight(Rest) ?? Floor
+        const RestAt = Vector3.new(Rest.X, RestFloor + Lift, Rest.Z)
+        CasterRoot.CFrame = OpenTeleportGoal(Character, CasterRoot, CFrame.lookAt(RestAt, RestAt + Forward))
+        const Spot = Origin * (TargetSpot(Roll) * Scale)
+        const SpotFloor = GroundHeight(Spot) ?? Floor
+        const Place = Vector3.new(Spot.X, SpotFloor + FootDepth(Target, TargetRoot), Spot.Z)
+        TargetRoot.CFrame = OpenTeleportGoal(Target, TargetRoot, CFrame.lookAt(Place, Place - Forward))
+
+        -- Waits until time At: Skipped once both voted (until the throw), Gone if either went (the
+        -- target only matters until the throw)
+        const WaitFor = (At: number): Waited => {
+            while(workspace:GetServerTimeNow() - StartedAt < At) {
+                if(CasterGone() or (not Thrown and TargetGone())) return "Gone"
+                if(not Thrown and Hold.Scene.Skipped()) return "Skipped"
+                RunService.Heartbeat:Wait()
+            }
+            if(CasterGone() or (not Thrown and TargetGone())) return "Gone"
+            return "On"
+        }
+
+        -- The afterimages' hits, one by one, then his kick
+        let Dealt = 0
+        let Kicked = false
+        let State: Waited = "On"
+        for(i = 1, GHOST_COUNT) {
+            State = WaitFor(GhostHitAt(i))
+            if(State ~= "On") break
+            Damage(Character, Target, HIT)
+            Dealt = i
+        }
+        if(State == "On") State = WaitFor(Times.Kick)
+        if(State == "On") {
+            Kicked = true
+            if(not Damage(Character, Target, KICK).Dodged) PlayHurtSound(Target)
+        }
+        if(State == "On") State = WaitFor(Times.Resume - SHOW_EARLY)
+        if(State == "On") {
+            ShowTarget?.()
+            ShowTarget = nil
+            State = WaitFor(Times.Resume)
+        }
+        if(State == "Gone") return
+        if(State == "Skipped") {
+            -- What is left dealt at once, the clients' showing of it stopped
+            if(Id ~= nil) CancelEffect(Id)
+            for(i = Dealt + 1, GHOST_COUNT) {
+                if(TargetGone()) return
+                Damage(Character, Target, HIT)
+            }
+            if(not Kicked and not TargetGone() and not Damage(Character, Target, KICK).Dodged) PlayHurtSound(Target)
+            if(TargetGone()) return
+        }
+
+        -- Time runs again: let go of and thrown the way he kicked
+        Thrown = true
+        ShowTarget?.()
+        ShowTarget = nil
+        Hold.Release()
+        Held.Release()
+        const Way = Forward + Vector3.yAxis * THROW_UP
+        Knockback(Target, Way.X, Way.Y, Way.Z, THROW)
+        if(State == "Skipped") return
+
+        -- Himself again
+        if(WaitFor(Times.End - SHOW_EARLY) ~= "On") return
+        ShowCharacter?.()
+        ShowCharacter = nil
+        Finished = WaitFor(Times.End) == "On"
+    })
+    if(not Result.success) warn("XTFrisk's Rewrite:", Result.error)
+
+    -- Everything back, however it ended
+    if(not Finished and Id ~= nil) CancelEffect(Id)
+    ShowCharacter?.()
+    ShowTarget?.()
+    Hold.Release()
+    Held.Release()
+    ReleaseInvulnerable()
+    ReleaseDrain()
+    for(const Copy of Copies) Copy:Destroy()
+}
+
+export function Rewrite(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = AsgoreAnimation("Fire/Ult", "PunchR")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while it winds up, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or IsDead(Character)
+    const Finish = () => {
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action2, 0.05, "Fade", "Restart", PUNCH_SPEED)
+    if(not WaitUnlessInterrupted(PUNCH_AT, Watch) or Gone()) {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        Finish()
+        return
+    }
+
+    const Victim = FindInBall(Character, Root.CFrame, GRAB_FORWARD * Size, GRAB_RADIUS * Size, Context.Target)
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    let Caught = Victim ~= nil and VictimRoot ~= nil and VictimRoot:IsA("BasePart")
+    if(Caught and Victim) {
+        -- A block takes it whole, as nothing: shown as a hit blocked, nothing paid
+        const Guard = CheckGuard(Character, Victim, CATCH)
+        if(Guard == "Blocked") FireAll("DamageNumber", Victim.Name, 0, "Blocked")
+        Caught = Guard == "Open"
+    }
+    if(not Caught or not Victim or not VictimRoot or not VictimRoot:IsA("BasePart")) {
+        -- The punch plays on to its end as he recovers
+        if(not WaitUnlessInterrupted(MISS_TIME, Watch) and Anim) StopAnimations(Character, [Anim], 0.1)
+        Finish()
+        return
+    }
+
+    -- Landed: the cast's stun held on through the cutscene, under the cutscene's own
+    if(Anim) StopAnimations(Character, [Anim], 0.1)
+    Watch.Stop()
+    const Result = pcall(() => PlayScene(Context.Player, Character, Root, Victim, VictimRoot, Phase))
+    if(not Result.success) warn("XTFrisk's Rewrite:", Result.error)
+    ReleaseCaster()
+    if(not Gone()) Stun(Character, SELF_STUN, true)
+}

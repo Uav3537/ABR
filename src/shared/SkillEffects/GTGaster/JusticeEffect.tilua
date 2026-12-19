@@ -1,0 +1,131 @@
+import { MovesFolder } from "../../Common/Folders"
+import { InRange, Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FindSpots } from "./BigBlastEffect"
+import { HAND_COUNT, HandRest, PoseHand, UnposeHand } from "./Hands"
+
+-- GTGaster's Justice (his Justice page's, the original's Justice Shoot) as each client sees
+-- it (server/Skills/GTGaster/Souls). His hands stay where they rest over his back; one by one,
+-- Hand1 to Hand7, each lights yellow, shoots a yellow bolt from where it is and is knocked back
+-- by it (by his own client, whose physics the hands are). The bolts' hits are the server's
+
+const RunService = game:GetService("RunService")
+const Players = game:GetService("Players")
+
+const YELLOW = Color3.new(1, 1, 0)
+-- Each hand's ChargeSpot lights over LIGHT_TIME as the hand before it shoots (Hand1 as it
+-- starts), and is put out over DARK_TIME, DARK_AFTER after its own shot (the original's tweens,
+-- seen live 2026-12-16)
+const LIGHT_TIME = 0.1
+const DARK_AFTER = 0.25
+const DARK_TIME = 0.5
+-- Its shot knocks the hand KICK studs back, over KICK_TIME (Back, Out), held there until its
+-- ChargeSpot goes out
+const KICK = 1
+const KICK_TIME = 0.2
+
+-- The bolt, as the original's: a yellow neon sphere BOLT_SIZE across and BOLT_LENGTH long,
+-- BOLT_AHEAD in front of where the shot is (its hitbox's middle, which starts at the hand)
+export const BOLT_AHEAD = 10.86
+const BOLT_SIZE = 0.507
+const BOLT_LENGTH = 4.81
+
+-- Back, Out
+function BackOut(Alpha: number): number {
+    const C1 = 1.70158
+    const X = math.clamp(Alpha, 0, 1) - 1
+    return 1 + (C1 + 1) * X ^ 3 + C1 * X ^ 2
+}
+
+-- Character's Justice, Id's: started at StartedAt (the server's time), the Index-th hand
+-- shooting at First + (Index - 1) * Interval from then. Called off (SkillCancel) before they have
+-- all shot, no more are lit or knocked back, and every lit one goes out
+export function PlayJustice(Id: number, Character: Model, StartedAt: number, First: number, Interval: number) {
+    const Own = Character == Players.LocalPlayer.Character
+    const Spots = FindSpots(Character)
+    let Cancelled = false
+    const Lit: { [BasePart]: boolean } = {}
+    const Darken = (Part: BasePart) => {
+        if(not Lit[Part]) return
+        Lit[Part] = nil
+        if(Part.Parent ~= nil) Tween(Part, DARK_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
+    }
+    const At = (Time: number, Callback: () => void) => {
+        task.delay(math.max(StartedAt + Time - workspace:GetServerTimeNow(), 0), () => {
+            if(not Cancelled) Callback()
+        })
+    }
+    for(const Spot of Spots) {
+        const Shot = First + (Spot.Index - 1) * Interval
+        At(Spot.Index == 1 ? 0 : Shot - Interval, () => {
+            if(Spot.Part.Parent == nil) return
+            Lit[Spot.Part] = true
+            Spot.Part.Color = YELLOW
+            Tween(Spot.Part, LIGHT_TIME, { Transparency: 0 }, Enum.EasingStyle.Quad)
+        })
+        task.delay(math.max(StartedAt + Shot + DARK_AFTER - workspace:GetServerTimeNow(), 0), () => Darken(Spot.Part))
+    }
+    if(Own) {
+        for(i = 1, HAND_COUNT) {
+            const Shot = First + (i - 1) * Interval
+            PoseHand(i, StartedAt + Shot, DARK_AFTER, HandRest(i).Position + Vector3.new(0, 0, KICK), KICK_TIME, BackOut)
+        }
+    }
+    const Last = First + (HAND_COUNT - 1) * Interval
+    OnCancel(Id, () => {
+        Cancelled = true
+        const Now = workspace:GetServerTimeNow() - StartedAt
+        if(Own) {
+            -- Those yet to shoot aren't knocked back
+            for(i = 1, HAND_COUNT) {
+                if(First + (i - 1) * Interval > Now) UnposeHand(i)
+            }
+        }
+        for(const Spot of Spots) Darken(Spot.Part)
+    })
+    task.delay(math.max(StartedAt + Last + DARK_AFTER - workspace:GetServerTimeNow(), 0), () => ClearCancel(Id))
+}
+
+-- One bolt, Id's: shot from Start (its hitbox's middle, facing the way it flies) at StartedAt
+-- (the server's time), Speed studs a second, flying Distance at most, Scale as big as the
+-- caster. Gone at its end, or there and then once it hits someone (SkillCancel)
+export function PlayJusticeShot(Id: number, Start: CFrame, StartedAt: number, Speed: number, Distance: number, Scale: number) {
+    if(not InRange(Start.Position)) return
+    const Late = workspace:GetServerTimeNow() - StartedAt
+    const Life = Distance / Speed
+    if(Late >= Life) return
+    const Bolt = Instance.new("Part")
+    Bolt.Name = "JusticeBolt"
+    Bolt.Anchored = true
+    Bolt.CanCollide = false
+    Bolt.CanQuery = false
+    Bolt.CanTouch = false
+    Bolt.CastShadow = false
+    Bolt.Material = Enum.Material.Neon
+    Bolt.Color = YELLOW
+    Bolt.Size = Vector3.new(BOLT_SIZE, BOLT_SIZE, BOLT_LENGTH) * Scale
+    const Mesh = Instance.new("SpecialMesh")
+    Mesh.MeshType = Enum.MeshType.Sphere
+    Mesh.Parent = Bolt
+    const Place = (Time: number) => {
+        Bolt.CFrame = Start * CFrame.new(0, 0, -(BOLT_AHEAD * Scale + Speed * math.clamp(Time, 0, Life)))
+    }
+    Place(Late)
+    Bolt.Parent = MovesFolder
+
+    let Connection: RBXScriptConnection | nil = nil
+    const Gone = () => {
+        Connection?:Disconnect()
+        ClearCancel(Id)
+        Bolt:Destroy()
+    }
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        if(Time >= Life) {
+            Gone()
+            return
+        }
+        Place(Time)
+    })
+    OnCancel(Id, Gone)
+}

@@ -1,0 +1,357 @@
+import type { ActionType, DashDirectionType, SkillKeyType } from "./ClassConfig"
+import { GetLastTarget, GetTarget, IsCameraSuspended, SetTarget } from "../Camera/Camera"
+import { SkillArmed } from "../State/ClientState"
+import { GetMobileSettings, LayoutPosition, MobileSettingsChanged } from "../State/SettingsState"
+import type { LayoutPart } from "../State/SettingsState"
+
+-- The original's mobile controls (decompiled/ABL_dump/<Class>Controller, under _G.ismobile): touch
+-- buttons made by ContextActionService, where the player's layout puts them, and what a tap or a
+-- swipe in the world does. Everything a button does goes through Controller, as its key would. A
+-- skill's card picking the skill for the next touch in the world is Controller's, as it is the
+-- mouse's too
+--
+-- Which buttons there are follows the player's mobile settings (shared/State/SettingsState, as
+-- the original's RealSettings.MobileSettings), changed on the spot as they change:
+-- - MobileLmb: off, a tap in the world swings; on, the LMB button does, and a tap does nothing
+-- - MobileSwipeDash: off, a Dash button dashes the way the thumbstick points; on, a swipe dashes
+--   the way it goes (the original's DashMethod "Auto")
+-- - MobileRun: a Run button, starting a run while moving (it stops as the character does)
+-- - MobileJump: a Jump button of the game's own, with Roblox's own put off the screen
+-- The class's own key (its Config's SpecialKey, the original's SpecialFuncs) gets a button too
+
+const ContextActionService = game:GetService("ContextActionService")
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const UserInputService = game:GetService("UserInputService")
+
+-- The frame the buttons sit in: the screen's width, this tall, along its bottom, as the original
+-- sets ContextButtonFrame. The layout's places are in it (client/MobileLayoutEditor draws the same)
+export const BUTTON_FRAME_HEIGHT = 370
+-- A second Lock press within this goes back to the last target, as the L key's
+const LOCK_TAP_WINDOW = 0.18
+-- A button waiting on a tap in the world (Lock, Teleport) is tinted this
+const ARMED_COLOR = Color3.fromRGB(255, 213, 0)
+const IDLE_COLOR = Color3.fromRGB(255, 255, 255)
+-- How long a wait for ContextActionService's own Gui goes on before the frame is left as it is
+const GUI_WAIT = 10
+-- Roblox's jump button is put this far off, as the original puts it, with the game's own on
+const JUMP_AWAY = UDim2.fromScale(5, 0)
+
+-- The parts of the layout that are buttons
+type ButtonPart = Exclude<LayoutPart, "Skills" | "Bars">
+
+-- Action names, kept apart from any other script's
+function ActionName(Part: ButtonPart): string {
+    return `ABRMobile${Part}`
+}
+
+-- A swipe's way as a key a skill can wait on (server/Skills/Skills WaitForKey): up is a jump, and a tap
+-- in the world is W, as in the original
+const SwipeKeys: { [Enum.SwipeDirection]: SkillKeyType } = {
+    [Enum.SwipeDirection.Up]: "Space",
+    [Enum.SwipeDirection.Left]: "A",
+    [Enum.SwipeDirection.Down]: "S",
+    [Enum.SwipeDirection.Right]: "D",
+}
+
+const SwipeDashes: { [Enum.SwipeDirection]: DashDirectionType } = {
+    [Enum.SwipeDirection.Up]: "W",
+    [Enum.SwipeDirection.Left]: "A",
+    [Enum.SwipeDirection.Down]: "S",
+    [Enum.SwipeDirection.Right]: "D",
+}
+
+-- What Controller lends the buttons: none of them is Send, which stays in Controller
+export type MobileActions = {
+    -- Whether the character can do anything: a press of any button but a let go needs it
+    CanAct: () => boolean,
+    -- The same as an action's key going down and coming up
+    Press: (Action: ActionType) => void,
+    Release: (Action: ActionType) => void,
+    -- Puts down the skill a card picked: Lock and Teleport take the next touch in the world instead
+    DropSkill: () => void,
+    Melee: () => void,
+    -- Dashes that way, when the dash is ready
+    Dash: (Direction: DashDirectionType) => void,
+    -- Starts a run, as Shift would, when the character can run
+    Run: () => void,
+    -- Holds the jump as Roblox's own button does, while the button is down
+    SetJump: (Down: boolean) => void,
+    GetMoveDirection: () => Vector3,
+    -- Locks onto whoever the last touch is over: true when there was someone
+    LockAtPointer: () => boolean,
+    -- Answers the skill waiting on a key with Key: true when it was taken
+    AnswerKey: (Key: SkillKeyType) => boolean,
+    -- Whether the class can teleport at all: if not, it has no Teleport button
+    CanTeleport: boolean,
+    -- The title of the class's own key's button (Special), or nil when it has no such key
+    SpecialTitle: string | nil,
+}
+
+export type MobileControls = {
+    -- A tap in the world: true when the controls took it (a lock or a teleport waiting on a spot,
+    -- a skill waiting on a key), else Controller swings
+    TakeTap: () => boolean,
+    -- Every frame: the Lock and Teleport buttons follow the lock and what waits on a tap
+    Update: () => void,
+    Stop: () => void,
+}
+
+-- A phone or a tablet with nothing but its screen, as the original's _G.ismobile
+export function IsMobile(): boolean {
+    return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled and not UserInputService.MouseEnabled
+}
+
+-- The way the character moves, as the key that would make it: the camera's forward is W. Nil
+-- when it isn't moving
+function MoveKey(Move: Vector3): DashDirectionType | nil {
+    if(Move.Magnitude <= 0) return nil
+    const Right = workspace.CurrentCamera.CFrame.RightVector
+    const Forward = Vector3.yAxis:Cross(Right)
+    const X = Move:Dot(Right)
+    const Z = Move:Dot(Forward)
+    if(math.abs(Z) >= math.abs(X)) return Z > 0 ? "W" : "S"
+    return X < 0 ? "A" : "D"
+}
+
+function GetButton(Name: string): ImageButton | nil {
+    return ContextActionService:GetButton(Name) as ImageButton | nil
+}
+
+-- Roblox's own jump button (PlayerModule's TouchGui), if it is there
+function FindRobloxJump(): GuiObject | nil {
+    const Found = Players.LocalPlayer:FindFirstChild("PlayerGui")?:FindFirstChild("TouchGui")
+        ?:FindFirstChild("TouchControlFrame")?:FindFirstChild("JumpButton")
+    return Found and Found:IsA("GuiObject") ? Found : nil
+}
+
+-- Controller is required by the server too (for Configs), and this with it: so the check is here,
+-- not at the top of the module
+export function StartMobileControls(Pro: Instance, Actions: MobileActions): MobileControls {
+    if(RunService:IsServer()) throw "This Module Is For Client"
+    -- Lock and Teleport, pressed without a target, wait on a tap in the world for where
+    let LockArmed = false
+    let TeleportArmed = false
+    let LastLockPress = 0
+    -- What each button was last drawn as, so it is only drawn again when that changes
+    let Drawn: { [string]: { Title: string, Armed: boolean } } = {}
+    const Connections = Trove.new()
+    -- The buttons bound now, by action name
+    let Bound: string[] = []
+    -- Held buttons' let go, by action name: a button taken away while held lets go of its own
+    const HeldDown: { [string]: () => void } = {}
+    -- Where Roblox's jump button was before it was put away, to put it back
+    let RobloxJumpAt: UDim2 | nil = nil
+
+    const PressLock = () => {
+        -- As Controller's ToggleLock: the lock stays as it is while a cutscene has the camera
+        if(IsCameraSuspended()) return
+        const Now = tick()
+        const Last = GetLastTarget()
+        -- Twice quickly: back to the last target (or off the current one), as the L key
+        if(Now - LastLockPress <= LOCK_TAP_WINDOW and Last) {
+            SetTarget(GetTarget() == nil ? Last : nil)
+            TeleportArmed = false
+            if(GetTarget() ~= nil) LockArmed = false
+            return
+        }
+        LastLockPress = Now
+        if(GetTarget() ~= nil or LockArmed) {
+            LockArmed = false
+            SetTarget(nil)
+            return
+        }
+        LockArmed = true
+        TeleportArmed = false
+        Actions.DropSkill()
+    }
+
+    -- With a target, straight in front of it; without, it waits on a tap for where
+    const PressTeleport = () => {
+        if(GetTarget() == nil) {
+            LockArmed = false
+            TeleportArmed = not TeleportArmed
+            if(TeleportArmed) Actions.DropSkill()
+            return
+        }
+        TeleportArmed = false
+        Actions.Press("Teleport")
+    }
+
+    -- Held while the button is: Down as it goes down (if the character can act), Up as it comes
+    -- up, or as the button goes, whichever is first
+    const Held = (Name: string, Down: () => void, Up: () => void) => (State: Enum.UserInputState) => {
+        if(State == Enum.UserInputState.Begin) {
+            if(not Actions.CanAct()) return
+            Down()
+            HeldDown[Name] = Up
+        } else if(State == Enum.UserInputState.End or State == Enum.UserInputState.Cancel) {
+            const Release = HeldDown[Name]
+            HeldDown[Name] = nil
+            Release?.()
+        }
+    }
+    -- An action held while the button is (Block, the pages, Special)
+    const HeldAction = (Name: string, Action: ActionType) => Held(Name, () => Actions.Press(Action), () => Actions.Release(Action))
+    -- One done as the button goes down
+    const Tapped = (Callback: () => void) => (State: Enum.UserInputState) => {
+        if(State == Enum.UserInputState.Begin and Actions.CanAct()) Callback()
+    }
+
+    const Bind = (Part: ButtonPart, Title: string, Handle: (State: Enum.UserInputState) => void) => {
+        const Name = ActionName(Part)
+        ContextActionService:BindAction(Name, (_Name: string, State: Enum.UserInputState, _Input: InputObject) => {
+            Handle(State)
+            return Enum.ContextActionResult.Sink
+        }, true)
+        Bound:push(Name)
+        const Layout = GetMobileSettings().Layout
+        ContextActionService:SetTitle(Name, Title)
+        ContextActionService:SetPosition(Name, LayoutPosition(Layout, Part))
+        const Button = GetButton(Name)
+        if(Button) Button.Size = UDim2.fromOffset(Layout.ButtonSize, Layout.ButtonSize)
+    }
+
+    const UnbindAll = () => {
+        for(const Name of Bound) {
+            ContextActionService:UnbindAction(Name)
+            const Release = HeldDown[Name]
+            HeldDown[Name] = nil
+            Release?.()
+        }
+        Bound = []
+        Drawn = {}
+    }
+
+    -- Every button the settings ask for, made again: as they start, and as they change
+    const BindAll = () => {
+        UnbindAll()
+        const Settings = GetMobileSettings()
+        Bind("Lock", "Lock", Tapped(PressLock))
+        if(Actions.CanTeleport) Bind("Teleport", "Teleport", Tapped(PressTeleport))
+        if(not Settings.SwipeDash) {
+            Bind("Dash", "Dash", Tapped(() => {
+                const Direction = MoveKey(Actions.GetMoveDirection())
+                if(Direction) Actions.Dash(Direction)
+            }))
+        }
+        Bind("Block", "Block", HeldAction(ActionName("Block"), "Block"))
+        Bind("Next", "Next", HeldAction(ActionName("Next"), "PageRight"))
+        Bind("Last", "Last", HeldAction(ActionName("Last"), "PageLeft"))
+        if(Settings.Lmb) Bind("LMB", "LMB", Tapped(Actions.Melee))
+        if(Settings.Run) Bind("Run", "Run", Tapped(Actions.Run))
+        if(Settings.Jump) {
+            Bind("Jump", "Jump", Held(ActionName("Jump"), () => Actions.SetJump(true), () => Actions.SetJump(false)))
+        }
+        if(Actions.SpecialTitle ~= nil) Bind("Special", Actions.SpecialTitle, HeldAction(ActionName("Special"), "Special"))
+    }
+
+    -- Roblox's jump button: off the screen while the game's own is on (put back there each frame,
+    -- as Roblox places it again when the screen changes), else where it was
+    const PlaceRobloxJump = () => {
+        const Button = FindRobloxJump()
+        if(not Button) return
+        if(GetMobileSettings().Jump) {
+            if(Button.Position == JUMP_AWAY) return
+            RobloxJumpAt = Button.Position
+            Button.Position = JUMP_AWAY
+        } else if(RobloxJumpAt and Button.Position == JUMP_AWAY) {
+            Button.Position = RobloxJumpAt
+            RobloxJumpAt = nil
+        }
+    }
+
+    BindAll()
+    Connections:Add(MobileSettingsChanged:Connect(() => {
+        BindAll()
+        PlaceRobloxJump()
+    }))
+
+    -- The buttons' positions are in a frame along the bottom of the screen, as the original's
+    task.spawn(function() {
+        const Gui = Players.LocalPlayer:WaitForChild("PlayerGui"):WaitForChild("ContextActionGui", GUI_WAIT)
+        const Frame = Gui?:WaitForChild("ContextButtonFrame", GUI_WAIT)
+        if(not Frame or not Frame:IsA("Frame")) {
+            return
+        }
+        Frame.Size = UDim2.new(1, 0, 0, BUTTON_FRAME_HEIGHT)
+        Frame.Position = UDim2.new(0, 0, 1, 0)
+        Frame.AnchorPoint = Vector2.new(0, 1)
+    })
+
+    -- A swipe answers a skill waiting on a key first, whatever took it (the original's
+    -- Telekinesis); else, with swipe dashing, it dashes that way
+    Connections:Add(UserInputService.TouchSwipe:Connect(function(Direction: Enum.SwipeDirection, _Touches: number, Processed: boolean) {
+        const Key = SwipeKeys[Direction]
+        if(Key ~= nil and Actions.AnswerKey(Key)) return
+        if(not GetMobileSettings().SwipeDash or Processed or not Actions.CanAct()) return
+        const Dash = SwipeDashes[Direction]
+        if(Dash ~= nil) Actions.Dash(Dash)
+    }))
+
+    -- A skill's card picked: Lock and Teleport stop waiting, as only one thing takes the next touch
+    Connections:Add(SkillArmed:Connect(function(Action: ActionType | nil) {
+        if(Action == nil) return
+        LockArmed = false
+        TeleportArmed = false
+    }))
+
+    -- A swipe along the page's name turns the page, as in the original
+    const Page = Pro:FindFirstChild("Frame")?:FindFirstChild("Page")
+    if(Page and Page:IsA("GuiObject")) {
+        Connections:Add(Page.TouchSwipe:Connect(function(Direction: Enum.SwipeDirection) {
+            const Action: ActionType | nil = Direction == Enum.SwipeDirection.Left ? "PageLeft"
+                : Direction == Enum.SwipeDirection.Right ? "PageRight" : nil
+            if(not Action or not Actions.CanAct()) return
+            Actions.Press(Action)
+            Actions.Release(Action)
+        }))
+    }
+
+    const Draw = (Part: ButtonPart, Title: string, Armed: boolean) => {
+        const Name = ActionName(Part)
+        const Last = Drawn[Name]
+        if(Last and Last.Title == Title and Last.Armed == Armed) return
+        const Button = GetButton(Name)
+        if(not Button) return
+        Drawn[Name] = { Title: Title, Armed: Armed }
+        ContextActionService:SetTitle(Name, Title)
+        Button.ImageColor3 = Armed ? ARMED_COLOR : IDLE_COLOR
+    }
+
+    return {
+        TakeTap: () => {
+            if(Actions.AnswerKey("W")) return true
+            if(LockArmed) {
+                -- Still waiting when nobody was there
+                if(Actions.CanAct() and Actions.LockAtPointer()) LockArmed = false
+                TeleportArmed = false
+                return true
+            }
+            if(TeleportArmed) {
+                -- To where the tap is: Controller aims at the last touch
+                TeleportArmed = false
+                if(Actions.CanAct()) Actions.Press("Teleport")
+                return true
+            }
+            -- With the LMB button, a tap in the world does nothing
+            return GetMobileSettings().Lmb
+        },
+        Update: () => {
+            -- A lock from anywhere (the server's ForceLock too) ends the wait for one
+            const Locked = GetTarget() ~= nil
+            if(Locked) LockArmed = false
+            Draw("Lock", Locked ? "Unlock" : "Lock", LockArmed)
+            if(Actions.CanTeleport) Draw("Teleport", "Teleport", TeleportArmed)
+            PlaceRobloxJump()
+        },
+        Stop: () => {
+            Connections:Clean()
+            UnbindAll()
+            -- Roblox's jump button back where it was, for the menu and whatever comes next
+            const Button = FindRobloxJump()
+            if(Button and RobloxJumpAt and Button.Position == JUMP_AWAY) Button.Position = RobloxJumpAt
+            RobloxJumpAt = nil
+        },
+    }
+}

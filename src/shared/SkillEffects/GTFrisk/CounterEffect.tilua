@@ -1,0 +1,165 @@
+import { END_AT, GTFriskCounterTimes as Times, KICK_POINT, SWINGER_AT, THROW_WAY } from "./CounterTimeline"
+import { Afterimage } from "../Sans/TeleCounterEffect"
+import { OnCancel, ClearCancel } from "../Common/Cancels"
+import { PlayKnockbackEffect } from "../../Effects/KnockbackEffect"
+import { CloseScreen, FlashScreen, IsViewer, OpenScreen, PlayEncounter, SetBlack, TakeCamera } from "../../Effects/Cutscene"
+import { BASE_FOV } from "../../Camera/Fov"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+import type { Shake as CameraShake } from "../../Camera/CameraShaker"
+import { Smooth } from "../../Common/Math"
+
+-- GTFrisk's counter (Determination's fifth skill) as each client sees it, on the server's clock
+-- (SkillEffects/GTFrisk/CounterTimeline). The server moves and holds both, plays the caster's CounterKick and
+-- deals the hit; shown here: see-through copies of the caster left as it spins round its hand
+-- (as Sans's counter's), and the burst where the kick lands. The caster and the one kicked alone
+-- also get, as every cutscene (shared/Effects/Cutscene): the black blinking in with Encounter, the
+-- letterbox bars, and the camera's shots, closing in through the slowed spin
+
+const RunService = game:GetService("RunService")
+
+const CAMERA_BIND = "GTFriskCounterCamera"
+-- Each shot's eye eases toward where it wants it by this share a frame at 60 FPS
+const CAMERA_FOLLOW = 0.2
+-- The view narrows to this through the spin
+const SLOW_FOV = 50
+-- Copies of the caster as it spins: one every AFTERIMAGE_EVERY, each less see-through than the last
+const AFTERIMAGE_EVERY = 0.08
+const AFTERIMAGE_FIRST = 0.7
+const AFTERIMAGE_STEP = 0.08
+-- Black from the start, clear for a moment, black again until the swap, as Sans's counter's
+const BLINK_CLEAR = [0.18, 0.26]
+const RED = Color3.fromRGB(255, 0, 0)
+
+-- Ends each counter still playing, by the server's id
+const Playing: { [number]: () => void } = {}
+
+-- CasterName and TargetName: the two, as the server names them; Caster and Target: their models,
+-- if this client has them. Origin: the caster's root as the swing was caught, at Scale
+export function PlayGTFriskCounter(Id: number, StartedAt: number, CasterName: string, TargetName: string, Caster: Model | nil, Target: Model | nil, Origin: CFrame, Scale: number) {
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(Now() > Times.End) return
+    Playing[Id]?.()
+
+    let Ended = false
+    let Connection: RBXScriptConnection | nil = nil
+    let ReleaseViewer: (() => void) | nil = nil
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        ReleaseViewer?.()
+        Playing[Id] = nil
+        ClearCancel(Id)
+        Connection?:Disconnect()
+    }
+    Playing[Id] = Finish
+    OnCancel(Id, Finish)
+
+    if(IsViewer(CasterName, TargetName)) ReleaseViewer = PlayViewer(Now, Origin, Scale, Target)
+
+    const KickAt = Origin * (KICK_POINT * Scale)
+    let Afterimages = 0
+    let Burst = false
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Cut = Now()
+        -- Copies of the caster through the spin, each less see-through than the last
+        while(Caster and Cut >= Times.Plant and Cut < Times.Hit and Cut >= Times.Plant + Afterimages * AFTERIMAGE_EVERY) {
+            Afterimage(Caster, math.max(AFTERIMAGE_FIRST - Afterimages * AFTERIMAGE_STEP, 0.2))
+            Afterimages += 1
+        }
+        if(not Burst and Cut >= Times.Hit) {
+            Burst = true
+            const Way = Origin:VectorToWorldSpace(THROW_WAY)
+            PlayKnockbackEffect(CFrame.lookAt(KickAt, KickAt + Way), RED)
+        }
+        if(Cut >= Times.End) Finish()
+    })
+}
+
+-- What the caster and the one kicked see besides: the black, the bars and the camera, all gone
+-- by Times.End. Gives back what puts it all back sooner (the counter called off)
+function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, Target: Model | nil): () => void {
+    const Screen = OpenScreen(true)
+    PlayEncounter()
+    const At = (Local: Vector3) => Origin * (Local * Scale)
+    const Swinger = At(SWINGER_AT)
+    const TargetRoot = Target?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const TargetAt = () => TargetRoot and TargetRoot.Parent ~= nil ? TargetRoot.Position : Swinger
+    const Up = Vector3.yAxis
+
+    type Shot = { Shot: number, Eye: Vector3, Look: Vector3 }
+    const ShotAt = (Cut: number): Shot => {
+        if(Cut < Times.Hit) {
+            -- The spin, slowed: low on the right of both, pushing in on the swinger's back
+            const Alpha = Smooth((Cut - Times.Swap) / (Times.Hit - Times.Swap))
+            const Middle = At(Vector3.new(0.8, -1, -3.6))
+            const Eye = At(Vector3.new(8 - 2.5 * Alpha, -1.5, -6.5 + 1.5 * Alpha))
+            return { Shot: 1, Eye: Eye, Look: Middle + Up * 0.3 }
+        }
+        -- Thrown: from behind where the caster lands, after the one kicked
+        const Eye = At(END_AT + Vector3.new(2.5, 1.5, -3))
+        return { Shot: 2, Eye: Eye, Look: TargetAt() }
+    }
+
+    const Camera = workspace.CurrentCamera
+    let Shake: CameraShake | nil = nil
+    let ReleaseCamera: (() => void) | nil = nil
+    let Released = false
+    const Release = () => {
+        if(Released) return
+        Released = true
+        ReleaseCamera?.()
+        if(Shake) StopShake(Shake, 0.2)
+        Shake = nil
+        CloseScreen(Screen)
+    }
+
+    let LastShot = 0
+    let Eye = Camera.CFrame.Position
+    let Look = Eye + Camera.CFrame.LookVector
+    let Revealed = false
+    let FovPunch = 0
+    let Struck = false
+    ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta: number) => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Release()
+            return
+        }
+        SetBlack(Screen, Cut < Times.Swap and not (Cut >= BLINK_CLEAR[1] and Cut < BLINK_CLEAR[2]))
+        if(not Revealed and Cut >= Times.Swap) {
+            Revealed = true
+            PlayEncounter()
+        }
+        if(Cut < Times.Swap) return
+        const Want = ShotAt(Cut)
+        if(Want.Shot ~= LastShot) {
+            LastShot = Want.Shot
+            Eye = Want.Eye
+            Look = Want.Look
+        } else {
+            const Share = 1 - (1 - CAMERA_FOLLOW) ^ (Delta * 60)
+            Eye = Eye:Lerp(Want.Eye, Share)
+            Look = Look:Lerp(Want.Look, Share)
+        }
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = CFrame.lookAt(Eye, Look)
+        -- Narrowing through the spin, back out at once at the hit, pulled in by it
+        const Slow = Cut >= Times.Plant and Cut < Times.Hit ? Smooth((Cut - Times.Plant) / (Times.Hit - Times.Plant)) : 0
+        FovPunch *= (1 - 0.15) ^ (Delta * 60)
+        Camera.FieldOfView = BASE_FOV + (SLOW_FOV - BASE_FOV) * Slow - FovPunch
+        if(not Struck and Cut >= Times.Hit) {
+            Struck = true
+            FlashScreen(Screen, Color3.new(1, 1, 1), 0.3, 0.3)
+            FovPunch = 10
+            const Made = StartShake(4, 16, 0, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+            Shake = Made
+            task.delay(0.25, () => {
+                if(Shake == Made) {
+                    StopShake(Made, 0.2)
+                    Shake = nil
+                }
+            })
+        }
+    })
+    return Release
+}

@@ -1,0 +1,130 @@
+import { GetTemplate, InRange, Spawn, Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { PoseHand, UnposeHand } from "./Hands"
+
+-- One beam of GTGaster's SmallBlast as each client sees it (server/Skills/GTGaster/Normal).
+-- The server says which hand, where the beam starts and when; here the hand is brought out (by
+-- his own client, whose physics the hands are), its ChargeSpot lit red, its core let off as it
+-- charges, and the beam drawn as the original's (its EffectsModule.beameffect): balls of the
+-- Effects' Ball stretched from the hand along the way it fires, red round white, growing out to
+-- its length, with a ball at its mouth. Its hits are the server's
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+const RED = Color3.fromRGB(255, 0, 0)
+const WHITE = Color3.fromRGB(255, 255, 255)
+-- The ChargeSpot lit, and put out once its hand goes back, as the original's tweens
+const LIGHT_TIME = 0.2
+const DARK_TIME = 0.35
+-- The beam shrinking away once it is over, as the original's
+const SHRINK_TIME = 0.2
+
+export type SmallBlastTimes = {
+    -- From the server's start: the beam fires at Fire, the hand goes back at Hold, and the
+    -- beam lasts Beam from Fire, growing out to its Length over Grow
+    Fire: number,
+    Hold: number,
+    Beam: number,
+    Grow: number,
+}
+
+function FindHand(Character: Model, Index: number): Model | nil {
+    const Hand = Character:FindFirstChild("GasterHands")?:FindFirstChild(`Hand${Index}`)
+    return Hand and Hand:IsA("Model") ? Hand : nil
+}
+
+-- A Ball for the beam, for show, in Color and Transparency. CounterEffect's too
+export function Ball(Template: BasePart, Color: Color3, Transparency: number, Lifetime: number): BasePart {
+    const Part = Spawn(Template, Lifetime)
+    Part.Color = Color
+    Part.Transparency = Transparency
+    Part.Material = Enum.Material.Neon
+    Part.CastShadow = false
+    Part.Size = Vector3.zero
+    return Part
+}
+
+-- The beam itself, from From the way it faces: Length studs long once grown, Width across.
+-- BigBlast's too (BigBlastEffect). Gives back what takes it away at once, before it is over
+export function DrawBeam(From: CFrame, FiredAt: number, Times: SmallBlastTimes, Length: number, Width: number): () => void {
+    if(not InRange(From.Position)) return () => {}
+    const Template = GetTemplate(["Ball"])
+    if(not Template) return () => {}
+    const Lifetime = Times.Beam + SHRINK_TIME + 0.5
+    -- Its body, red round white, and the ball at its mouth, red round white too (the original's
+    -- part2, part, part3 and part4)
+    const Outer = Ball(Template, RED, 0.5, Lifetime)
+    const Inner = Ball(Template, WHITE, 0, Lifetime)
+    const MouthOuter = Ball(Template, RED, 0.75, Lifetime)
+    const MouthInner = Ball(Template, WHITE, 0, Lifetime)
+    const Mouth = Width * 1.35
+
+    let Reach = 0
+    const Connection = RunService.RenderStepped:Connect(function() {
+        const Time = workspace:GetServerTimeNow() - FiredAt
+        Reach = Length * math.clamp(Time / Times.Grow, 0, 1)
+        -- Each wobbles a little, as the original's
+        const Wave = tick() * 25
+        const Across = Width * 1.5 + math.cos(Wave)
+        const Body = From * CFrame.new(0, 0, -Reach / 2)
+        Outer.CFrame = Body
+        Outer.Size = Vector3.new(Across, Across, Reach)
+        Inner.CFrame = Body
+        Inner.Size = Vector3.new(Across, Across, Reach) * 0.95
+        const MouthSize = Mouth + math.cos(Wave + 1) / 2
+        const MouthAt = From * CFrame.new(0, 0, -Mouth / 2)
+        MouthOuter.CFrame = MouthAt
+        MouthOuter.Size = Vector3.one * MouthSize
+        MouthInner.CFrame = MouthAt
+        MouthInner.Size = Vector3.one * (MouthSize * 0.8)
+    })
+    task.delay(math.max(FiredAt + Times.Beam - workspace:GetServerTimeNow(), 0), () => {
+        Connection:Disconnect()
+        Tween(Outer, SHRINK_TIME, { Size: Vector3.new(0, 0, Reach), Transparency: 1 })
+        Tween(Inner, SHRINK_TIME, { Size: Vector3.new(0, 0, Reach), Transparency: 1 })
+        Tween(MouthOuter, SHRINK_TIME, { Size: Vector3.zero, Transparency: 1 })
+        Tween(MouthInner, SHRINK_TIME, { Size: Vector3.zero, Transparency: 1 })
+    })
+    return () => {
+        Connection:Disconnect()
+        for(const Part of [Outer, Inner, MouthOuter, MouthInner]) Part:Destroy()
+    }
+}
+
+-- The Index-th hand of Character firing, Id's: started at StartedAt (the server's time), its beam
+-- from From the way it faces. Called off (SkillCancel) before it fires, it fires nothing and the
+-- hand goes back
+export function PlaySmallBlast(Id: number, Character: Model, Index: number, From: CFrame, StartedAt: number, Times: SmallBlastTimes, Length: number, Width: number) {
+    const Own = Character == Players.LocalPlayer.Character
+    if(Own) PoseHand(Index, StartedAt, Times.Hold)
+    const Hand = FindHand(Character, Index)
+    const Spot = Hand?:FindFirstChild("ChargeSpot")
+    const Core = Spot?:FindFirstChild("BeamFireCenter")?:FindFirstChild("Core")
+    if(Spot and Spot:IsA("BasePart")) {
+        Spot.Color = RED
+        Tween(Spot, LIGHT_TIME, { Transparency: 0 }, Enum.EasingStyle.Quint)
+    }
+    if(Core and Core:IsA("ParticleEmitter")) Core.Enabled = true
+
+    let Cancelled = false
+    const Darken = () => {
+        if(Spot and Spot:IsA("BasePart") and Spot.Parent ~= nil) Tween(Spot, DARK_TIME, { Transparency: 1 })
+    }
+    OnCancel(Id, () => {
+        Cancelled = true
+        if(Core and Core:IsA("ParticleEmitter")) Core.Enabled = false
+        if(Own) UnposeHand(Index)
+        Darken()
+    })
+    const Now = workspace:GetServerTimeNow()
+    task.delay(math.max(StartedAt + Times.Fire - Now, 0), () => {
+        ClearCancel(Id)
+        if(Cancelled) return
+        if(Core and Core:IsA("ParticleEmitter")) Core.Enabled = false
+        DrawBeam(From, StartedAt + Times.Fire, Times, Length, Width)
+    })
+    task.delay(math.max(StartedAt + Times.Hold - Now, 0), () => {
+        if(not Cancelled) Darken()
+    })
+}

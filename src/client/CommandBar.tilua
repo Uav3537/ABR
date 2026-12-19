@@ -1,0 +1,328 @@
+import { bridge } from "bridge"
+import { COMMANDS, FindCommand, STATS, Words } from "../shared/Admin/Commands"
+import type { CommandArg } from "../shared/Admin/Commands"
+import { Configs } from "../shared/Classes/ClassConfig"
+import type { ServerSend } from "../shared/Network/ServerSend"
+
+-- The command bar, for the game's creator and a private server's owner: shown only once the server says this player may use
+-- it (client/Handler's AdminAllowed, after client/Main's AdminCheck), every command checked
+-- there again (server/Core/Admin). TOGGLE_KEY opens and closes it; a line is sent with Enter,
+-- Tab completes the word being typed, Up and Down go through the lines sent before. What the
+-- server answers is listed above the line (ShowAdminOutput)
+
+const Players = game:GetService("Players")
+const UserInputService = game:GetService("UserInputService")
+
+const TOGGLE_KEY = Enum.KeyCode.F2
+-- Lines kept in the output, oldest gone first
+const MAX_LINES = 200
+const MAX_HISTORY = 50
+-- Commands shown under the line while the first word is typed
+const MAX_HINTS = 4
+
+const WIDTH = 640
+const OUTPUT_HEIGHT = 200
+const FONT = Enum.Font.Code
+const TEXT_COLOR = Color3.fromRGB(230, 230, 230)
+const ERROR_COLOR = Color3.fromRGB(255, 110, 110)
+const ECHO_COLOR = Color3.fromRGB(140, 200, 255)
+const HINT_COLOR = Color3.fromRGB(150, 150, 150)
+
+-- A fixed send of this module's own (client/Main's rule: never exported)
+const Send: ServerSend = (Type, ...Args) => {
+    bridge.send(Type, ...Args)
+}
+
+type Bar = {
+    Gui: ScreenGui,
+    Output: ScrollingFrame,
+    Hint: TextLabel,
+    Input: TextBox,
+}
+
+let Built: Bar | nil = nil
+let LineCount = 0
+const History: string[] = []
+-- Where Up and Down are in History: past its end while nothing is picked
+let HistoryAt = 1
+-- What Tab found to show under the line, once its completion has changed the text
+let PendingHint: string | nil = nil
+
+function Corner(Parent: Instance, Radius: number) {
+    const Made = Instance.new("UICorner")
+    Made.CornerRadius = UDim.new(0, Radius)
+    Made.Parent = Parent
+}
+
+function AddLine(Bar: Bar, Text: string, Color: Color3) {
+    const Line = Instance.new("TextLabel")
+    Line.BackgroundTransparency = 1
+    Line.Size = UDim2.new(1, -8, 0, 0)
+    Line.AutomaticSize = Enum.AutomaticSize.Y
+    Line.Font = FONT
+    Line.TextSize = 14
+    Line.TextColor3 = Color
+    Line.TextXAlignment = Enum.TextXAlignment.Left
+    Line.TextWrapped = true
+    Line.Text = Text
+    LineCount += 1
+    Line.LayoutOrder = LineCount
+    Line.Parent = Bar.Output
+    const Lines = Bar.Output:GetChildren():filter((Each) => Each:IsA("TextLabel"))
+    if(Lines.length > MAX_LINES) {
+        Lines:sort((A, B) => (A as TextLabel).LayoutOrder < (B as TextLabel).LayoutOrder)
+        for(i = 1, Lines.length - MAX_LINES) Lines[i]:Destroy()
+    }
+    -- To the bottom once the new line is laid out
+    task.defer(() => {
+        Bar.Output.CanvasPosition = Vector2.new(0, Bar.Output.AbsoluteCanvasSize.Y)
+    })
+}
+
+-- What can go where Arg is, for Tab
+function Candidates(Arg: CommandArg, Command: string): string[] {
+    if(Arg == "command") return COMMANDS:map((Spec) => Spec.Name)
+    if(Arg == "players" or Arg == "player") {
+        const Names = Arg == "players" ? ["me", "all", "others"] : ["me"]
+        for(const [_, Each] of ipairs(Players:GetPlayers())) Names:push(Each.Name)
+        return Names
+    }
+    if(Arg == "class") {
+        const Names: string[] = []
+        for(const [Class] of pairs(Configs)) Names:push(Class as string)
+        return Names
+    }
+    if(Arg == "stat") {
+        const Names: string[] = []
+        for(const [Name] of pairs(STATS)) Names:push(Name)
+        return Names
+    }
+    if(Arg == "toggle") return ["cut"]
+    return []
+}
+
+function StartsWith(Text: string, Start: string): boolean {
+    return Text:lower():sub(1, Start.length) == Start:lower()
+}
+
+-- The longest start every one of Names shares
+function SharedStart(Names: string[]): string {
+    let Start = Names[1]
+    for(const Name of Names) {
+        while(Start.length > 0 and not StartsWith(Name, Start)) Start = Start:sub(1, Start.length - 1)
+    }
+    return Start
+}
+
+-- Text with its last word completed, and what that word could be
+function Complete(Text: string): [string, string[]] {
+    const List = Words(Text)
+    const Fresh = Text == "" or Text:sub(-1) == " "
+    const Index = Fresh ? List.length + 1 : List.length
+    const Typed = Fresh ? "" : List[List.length]
+    let Options: string[]
+    if(Index == 1) {
+        Options = Candidates("command", "")
+    } else {
+        const Spec = FindCommand(List[1])
+        const Arg = Spec?.Args[Index - 1]
+        Options = Spec and Arg ? Candidates(Arg, Spec.Name) : []
+    }
+    -- Names joined by commas: only the one after the last comma is completed
+    const Comma = Typed:match("^(.*,)")
+    const Before = Comma ? Comma[1] as string : ""
+    const Part = Typed:sub(Before.length + 1)
+    const Matches = Options:filter((Option) => StartsWith(Option, Part))
+    if(Matches.length == 0) return [Text, []]
+    const Word = Matches.length == 1 ? Matches[1] + (Before == "" ? " " : "") : SharedStart(Matches)
+    const Head = Fresh ? Text : Text:sub(1, Text.length - Typed.length)
+    return [Head + Before + Word, Matches]
+}
+
+-- Under the line: the commands its first word could be, or the usage of the one it is
+function UpdateHint(Bar: Bar) {
+    const Text = Bar.Input.Text
+    const List = Words(Text)
+    if(List.length == 0) {
+        Bar.Hint.Text = "help lists the commands. Tab completes, Up and Down go back"
+        return
+    }
+    const Typing = List.length == 1 and Text:sub(-1) ~= " "
+    const Spec = FindCommand(List[1])
+    if(Spec and not Typing) {
+        Bar.Hint.Text = `${Spec.Usage}  -  ${Spec.Description}`
+        return
+    }
+    const Matches = COMMANDS:filter((Each) => StartsWith(Each.Name, List[1]) or Each.Aliases:some((Alias) => StartsWith(Alias, List[1])))
+    Bar.Hint.Text = Matches.length == 0 ? "No such command" : Matches:slice(1, MAX_HINTS):map((Each) => Each.Usage):join("   ")
+}
+
+function SetText(Bar: Bar, Text: string) {
+    Bar.Input.Text = Text
+    Bar.Input.CursorPosition = Text.length + 1
+}
+
+function Submit(Bar: Bar) {
+    const Text = Bar.Input.Text:trim()
+    SetText(Bar, "")
+    if(Text == "") return
+    AddLine(Bar, `> ${Text}`, ECHO_COLOR)
+    if(History[History.length] ~= Text) History:push(Text)
+    if(History.length > MAX_HISTORY) table.remove(History, 1)
+    HistoryAt = History.length + 1
+    Send("AdminCommand", Text)
+}
+
+function Build(): Bar {
+    const Gui = Instance.new("ScreenGui")
+    Gui.Name = "CommandBar"
+    Gui.ResetOnSpawn = false
+    Gui.DisplayOrder = 100
+    Gui.Enabled = false
+    Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    const Panel = Instance.new("Frame")
+    Panel.AnchorPoint = Vector2.new(0.5, 0)
+    Panel.Position = UDim2.new(0.5, 0, 0, 10)
+    Panel.Size = UDim2.new(0, WIDTH, 0, 0)
+    Panel.AutomaticSize = Enum.AutomaticSize.Y
+    Panel.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+    Panel.BackgroundTransparency = 0.1
+    Panel.BorderSizePixel = 0
+    Panel.Parent = Gui
+    Corner(Panel, 8)
+    const Padding = Instance.new("UIPadding")
+    for(const Side of ["PaddingTop", "PaddingBottom", "PaddingLeft", "PaddingRight"] as const) Padding[Side] = UDim.new(0, 8)
+    Padding.Parent = Panel
+    const Layout = Instance.new("UIListLayout")
+    Layout.SortOrder = Enum.SortOrder.LayoutOrder
+    Layout.Padding = UDim.new(0, 6)
+    Layout.Parent = Panel
+
+    const Output = Instance.new("ScrollingFrame")
+    Output.LayoutOrder = 1
+    Output.Size = UDim2.new(1, 0, 0, OUTPUT_HEIGHT)
+    Output.BackgroundTransparency = 1
+    Output.BorderSizePixel = 0
+    Output.ScrollBarThickness = 4
+    Output.CanvasSize = UDim2.new()
+    Output.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    Output.Parent = Panel
+    const Lines = Instance.new("UIListLayout")
+    Lines.SortOrder = Enum.SortOrder.LayoutOrder
+    Lines.Parent = Output
+
+    const Input = Instance.new("TextBox")
+    Input.LayoutOrder = 2
+    Input.Size = UDim2.new(1, 0, 0, 30)
+    Input.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+    Input.BorderSizePixel = 0
+    Input.ClearTextOnFocus = false
+    Input.Font = FONT
+    Input.TextSize = 16
+    Input.TextColor3 = TEXT_COLOR
+    Input.PlaceholderText = "command"
+    Input.PlaceholderColor3 = HINT_COLOR
+    Input.TextXAlignment = Enum.TextXAlignment.Left
+    Input.Text = ""
+    Input.Parent = Panel
+    Corner(Input, 6)
+    const InputPadding = Instance.new("UIPadding")
+    InputPadding.PaddingLeft = UDim.new(0, 8)
+    InputPadding.Parent = Input
+
+    const Hint = Instance.new("TextLabel")
+    Hint.LayoutOrder = 3
+    Hint.Size = UDim2.new(1, 0, 0, 0)
+    Hint.AutomaticSize = Enum.AutomaticSize.Y
+    Hint.BackgroundTransparency = 1
+    Hint.Font = FONT
+    Hint.TextSize = 13
+    Hint.TextColor3 = HINT_COLOR
+    Hint.TextXAlignment = Enum.TextXAlignment.Left
+    Hint.TextWrapped = true
+    Hint.Parent = Panel
+
+    const Bar: Bar = { Gui: Gui, Output: Output, Hint: Hint, Input: Input }
+
+    Input:GetPropertyChangedSignal("Text"):Connect(() => {
+        -- A tab typed in is taken out: Tab completes instead (OpenCommandBar)
+        if(Input.Text:find("\t", 1, true)) {
+            SetText(Bar, Input.Text:gsub("\t", ""))
+            return
+        }
+        if(PendingHint ~= nil) {
+            Hint.Text = PendingHint
+            PendingHint = nil
+            return
+        }
+        UpdateHint(Bar)
+    })
+    Input.FocusLost:Connect((EnterPressed) => {
+        if(not EnterPressed) return
+        Submit(Bar)
+        -- Kept typing in, as a console is
+        task.defer(() => {
+            if(Gui.Enabled) Input:CaptureFocus()
+        })
+    })
+    UpdateHint(Bar)
+    Gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+    return Bar
+}
+
+-- Tab: the word being typed completed, and what else it could be shown under the line
+function CompleteWord(Bar: Bar) {
+    const [Completed, Matches] = Complete(Bar.Input.Text:gsub("\t", ""))
+    const Shown = Matches.length > 1 ? Matches:join("  ") : nil
+    if(Completed == Bar.Input.Text) {
+        if(Shown) Bar.Hint.Text = Shown
+        return
+    }
+    -- Shown by the change of text, in place of its usual hint
+    PendingHint = Shown
+    SetText(Bar, Completed)
+}
+
+function Toggle(Bar: Bar) {
+    Bar.Gui.Enabled = not Bar.Gui.Enabled
+    if(Bar.Gui.Enabled) {
+        -- The key pressed isn't typed into it
+        task.defer(() => Bar.Input:CaptureFocus())
+    } else {
+        Bar.Input:ReleaseFocus()
+    }
+}
+
+-- Up and Down: the lines sent before, then back to an empty one
+function Browse(Bar: Bar, By: number) {
+    if(History.length == 0) return
+    HistoryAt = math.clamp(HistoryAt + By, 1, History.length + 1)
+    SetText(Bar, History[HistoryAt] ?? "")
+}
+
+-- Builds the bar once and binds its keys: only when the server says this player may use it
+export function OpenCommandBar() {
+    if(Built) return
+    const Bar = Build()
+    Built = Bar
+    AddLine(Bar, `Command bar: ${TOGGLE_KEY.Name} opens and closes it. help lists the commands`, HINT_COLOR)
+    UserInputService.InputBegan:Connect((Input: InputObject) => {
+        if(Input.KeyCode == TOGGLE_KEY) {
+            Toggle(Bar)
+            return
+        }
+        if(not Bar.Input:IsFocused()) return
+        -- After the key has done what it does to the box itself
+        if(Input.KeyCode == Enum.KeyCode.Tab) task.defer(CompleteWord, Bar)
+        else if(Input.KeyCode == Enum.KeyCode.Up) Browse(Bar, -1)
+        else if(Input.KeyCode == Enum.KeyCode.Down) Browse(Bar, 1)
+    })
+}
+
+-- What the server answered a line with: a line starting "! " is an error
+export function ShowAdminOutput(Lines: string[]) {
+    const Bar = Built
+    if(not Bar) return
+    for(const Line of Lines) AddLine(Bar, Line, Line:sub(1, 2) == "! " ? ERROR_COLOR : TEXT_COLOR)
+}

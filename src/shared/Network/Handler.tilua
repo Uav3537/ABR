@@ -1,0 +1,42 @@
+import { z } from "zod"
+import { bridge } from "bridge"
+type FullArgs<A> = A extends readonly [infer H, ...infer R] ? [z.infer<H>, ...FullArgs<R>] : []
+-- What the sender passes: every argument, or the list with any trailing optional ones
+-- (z.optional) left off. The handler still gets them all, a left-off one as nil
+type InferArgs<A> = A extends readonly [...infer Init, infer Last]
+    ? nil extends z.infer<Last> ? FullArgs<A> | InferArgs<Init> : FullArgs<A>
+    : []
+
+export type Entry<Args extends any[] = any[]> = {
+    Argument: z.ZodType<unknown>[],
+    Handler: (...args: any[]) => void,
+    -- The bridge's limits for this entry alone: past them a message is dropped, not a breach
+    Options?: bridge.HandlerOptions,
+    -- Type only, never set: what the other side passes when firing this entry
+    readonly _args: Args,
+}
+
+-- The handler's parameters are worked out from the schemas in Argument
+export function defineServer<A extends any[]>(args: [...A], handler: (player: Player, ...args: FullArgs<A>) => void, options?: bridge.HandlerOptions): Entry<InferArgs<A>> {
+    return { Argument: args, Handler: handler, Options: options } as Entry<InferArgs<A>>
+}
+
+export function defineClient<A extends any[]>(args: [...A], handler: (...args: FullArgs<A>) => void): Entry<InferArgs<A>> {
+    return { Argument: args, Handler: handler } as Entry<InferArgs<A>>
+}
+
+-- Checks raw against the entry's schemas, then calls its handler — with the player
+-- first, on the server. The bridge checks nothing an argument holds, so this does.
+-- Throws when anything does not match.
+export function Dispatch(entry: Entry, raw: any[], player?: Player) {
+    if (raw.length > entry.Argument.length) throw "Invalid arguments"
+    const args: unknown[] = []
+    for (i = 1, entry.Argument.length) {
+        args[i] = entry.Argument[i]:parse(raw[i])
+    }
+    if (player ~= nil) {
+        entry.Handler(player, ...args)
+    } else {
+        entry.Handler(...args)
+    }
+}

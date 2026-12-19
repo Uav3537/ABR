@@ -1,0 +1,28 @@
+import { GetEntity, IsDead, MarkChanged } from "../Core/Entity"
+import { FireAll } from "../Core/ClientSend"
+
+-- Healing, on the server: every heal goes through here, so each one looks the same (the
+-- original's green glow over the one healed, and green "+"s bursting out of them with a ring;
+-- shared/Effects/HealEffect draws it). That alone: a skill that heals adds its own sound or
+-- number (GTGaster's Kindness, Asgore's Kindness Ult); a kill's heal (server/Combat/PvP) has
+-- neither
+
+-- What everyone sees as Character is healed
+export function PlayHealEffect(Character: Model) {
+    FireAll("HealEffect", Character)
+}
+
+-- Character healed by Amount: Health up to MaxHealth, and KR cut back so the two together are no
+-- more than it, shown as a heal (PlayHealEffect). What it gained, 0 for one dead or no entity
+export function HealBy(Character: Model, Amount: number): number {
+    const Data = GetEntity(Character)
+    if(not Data or IsDead(Character)) return 0
+    const Stats = Data.Stats
+    const Before = Stats.Health
+    Stats.Health = math.min(Stats.Health + Amount, Stats.MaxHealth)
+    if(Stats.Health + Stats.KR > Stats.MaxHealth) Stats.KR = math.max(Stats.MaxHealth - Stats.Health, 0)
+    MarkChanged(Character)
+    const Gained = Stats.Health - Before
+    PlayHealEffect(Character)
+    return Gained
+}

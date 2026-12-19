@@ -1,0 +1,48 @@
+import { CancelKnockback, IsKnockedBack } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { HoldStun } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { HoldBody, InCutscene } from "../../Core/Cutscene"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { GetTargets, PickOne } from "../../../shared/Common/Hitbox"
+
+-- Getting hold of one in front of XTFrisk, shared by his skills that do (DownSlam, Teleporto, Run)
+
+-- The original's lengths are those of a character at this scale (his own Size): a skill's
+-- lengths go times the caster's scale over it
+export const OWN_SCALE = 0.9
+
+-- The one in the ball of Radius centred Forward before From (where he is, looking ahead): Locked (the caster's lock) if it is
+-- in it, else the one nearest its middle (Hitbox's PickOne)
+export function FindInBall(Character: Model, From: CFrame, Forward: number, Radius: number, Locked?: Model): Model | nil {
+    const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner) and not IsInvulnerable(Owner) and not InCutscene(Owner))
+    if(Targets.length == 0) return nil
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+    const Middle = (From * CFrame.new(0, 0, -Forward)).Position
+    return PickOne(workspace:GetPartBoundsInRadius(Middle, Radius, Params), Middle, Locked)?.Victim
+}
+
+-- The way Root faces, across the ground
+export function FlatFacing(Root: BasePart): Vector3 {
+    const Flat = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    return Flat.Magnitude > 1e-3 ? Flat.Unit : Vector3.new(0, 0, -1)
+}
+
+-- Victim stunned and held still Distance before Root along Way, facing it, taken out of any
+-- knockback it was in, until the function given back is called (once only)
+export function HoldBefore(Root: BasePart, Way: Vector3, Distance: number, Victim: Model, VictimRoot: BasePart): () => void {
+    if(IsKnockedBack(Victim)) CancelKnockback(Victim)
+    const ReleaseStun = HoldStun(Victim)
+    const Held = HoldBody(Victim, VictimRoot)
+    const Place = Root.Position + Way * Distance
+    VictimRoot.CFrame = OpenTeleportGoal(Victim, VictimRoot, CFrame.lookAt(Place, Place - Way))
+    let Let = false
+    return () => {
+        if(Let) return
+        Let = true
+        Held.Release()
+        ReleaseStun()
+    }
+}

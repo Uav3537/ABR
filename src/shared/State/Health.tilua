@@ -1,0 +1,9 @@
+import type { BaseStats } from "../Classes/Stats"
+
+-- Kept out of Stats, which needs Controller's Configs as it loads: Controller (and Camera,
+-- through EntityState) needs this, so taking it from Stats would load each before the other
+
+-- Alive, KR counted, as the original game counts it
+export function HasHealth(Stats: BaseStats): boolean {
+    return Stats.Health + Stats.KR > 0
+}

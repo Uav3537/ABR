@@ -1,0 +1,450 @@
+import { bridge } from "bridge"
+import { RecordChanged, Records, Total } from "../shared/State/RecordState"
+import type { ClassCounts } from "../shared/State/RecordState"
+import type { ServerSend } from "../shared/Network/ServerSend"
+import { IsMobile } from "../shared/Classes/MobileControls"
+import { AssetUIs } from "../shared/Common/AssetFolders"
+import { DUEL_ID_ATTRIBUTE } from "../shared/State/DuelState"
+
+-- The game's own player list, in place of Roblox's: every player in the server with their kills
+-- and deaths (shared/State/RecordState, from server/Core/Record), most kills first. Clicking a
+-- row opens Detail for that player: their counts by class, and Actions, the buttons for what
+-- can be done to them. Toggle, or Tab, slides the Board in from the right edge and back out.
+--
+-- Built as this module is first required (client/Main imports it for that), in the background.
+-- SetLeaderBoardVisible hides it and shows it again (client/Main: hidden while in a cutscene)
+--
+-- Its instances are made in Studio by tools/LeaderBoardSetup: Assets.UIs.LeaderBoard, cloned
+-- into PlayerGui here, with the row and button templates in its Templates folder. Here they are
+-- only filled in
+
+const Players = game:GetService("Players")
+const StarterGui = game:GetService("StarterGui")
+const GuiService = game:GetService("GuiService")
+const UserInputService = game:GetService("UserInputService")
+const TweenService = game:GetService("TweenService")
+
+const LocalPlayer = Players.LocalPlayer
+
+-- How long to wait for the setup script's instances before giving up on the board
+const ASSET_WAIT = 10
+-- After an action, how long until Detail looks again at what it changed (a friend request)
+const ACTION_REFRESH = 1
+-- The local player's own row stands out
+const OWN_ROW = Color3.fromRGB(52, 60, 84)
+-- How long the Board takes to slide in or out
+const SLIDE_TIME = 0.3
+-- How far past the screen's right edge the Board goes when out, so its outline goes too
+const SLIDE_MARGIN = 8
+
+-- One button in Detail. Label is its text for Target, or nil to leave it out for them; Run is
+-- what a click does. A new action is one more entry in ACTIONS
+type Action = {
+    Label: (Target: Player) => string | nil,
+    Run: (Target: Player) => void,
+}
+
+-- How Target stands with the local player, as Roblox has it: Unknown when it can't say
+function FriendStatus(Target: Player): Enum.FriendStatus {
+    const Result = pcall(() => LocalPlayer:GetFriendStatus(Target))
+    return Result.success ? Result.data : Enum.FriendStatus.Unknown
+}
+
+-- Roblox's own prompts. SetCore fails until the CoreScripts have registered it; a click then
+-- does nothing
+function Prompt(Name: string, Target: Player) {
+    pcall(() => StarterGui:SetCore(Name, Target))
+}
+
+const Send: ServerSend = (Type, ...Args) => {
+    bridge.send(Type, ...Args)
+}
+
+-- Fighting a 1v1 now (server/Combat/Duel sets it on the player)
+function InDuel(Target: Player): boolean {
+    return Target:GetAttribute(DUEL_ID_ATTRIBUTE) ~= nil
+}
+
+const ACTIONS: Action[] = [
+    {
+        Label: (Target) => Target == LocalPlayer ? nil : "View Profile",
+        Run: (Target) => GuiService:InspectPlayerFromUserId(Target.UserId),
+    },
+    {
+        Label: (Target) => {
+            if(Target == LocalPlayer) return nil
+            const Status = FriendStatus(Target)
+            if(Status == Enum.FriendStatus.Friend) return "Unfriend"
+            if(Status == Enum.FriendStatus.FriendRequestSent) return "Request Sent"
+            if(Status == Enum.FriendStatus.FriendRequestReceived) return "Accept Friend"
+            return "Add Friend"
+        },
+        Run: (Target) => {
+            const Status = FriendStatus(Target)
+            if(Status == Enum.FriendStatus.Friend) Prompt("PromptUnfriend", Target)
+            else if(Status ~= Enum.FriendStatus.FriendRequestSent) Prompt("PromptSendFriendRequest", Target)
+        },
+    },
+    {
+        -- One in a 1v1 can be watched instead (client/Spectate), unless this player is in one.
+        -- Playing a character, it goes, as a 1v1 starting does
+        Label: (Target) => {
+            if(Target == LocalPlayer) return nil
+            if(not InDuel(Target)) return "1v1"
+            return InDuel(LocalPlayer) ? nil : "Spectate"
+        },
+        -- To the server (server/Combat/Duel). A challenge is shown in Target's Pro, and how it came
+        -- out comes back to this player's Pro (shared/UIs/Duel)
+        Run: (Target) => {
+            if(InDuel(Target)) Send("Spectate", Target)
+            else Send("DuelRequest", Target)
+        },
+    },
+    {
+        Label: (Target) => Target == LocalPlayer ? nil : "Block",
+        Run: (Target) => Prompt("PromptBlockPlayer", Target),
+    },
+]
+
+-- The parts of one row of List, found once when it is cloned
+type Row = {
+    Gui: TextButton,
+    PlayerName: TextLabel,
+    Kills: TextLabel,
+    Deaths: TextLabel,
+}
+
+-- The parts the board fills in, found once
+type Board = {
+    Gui: ScreenGui,
+    Toggle: GuiButton,
+    Board: GuiObject,
+    List: GuiObject,
+    Detail: GuiObject,
+    Avatar: ImageLabel,
+    DisplayName: TextLabel,
+    UserName: TextLabel,
+    Close: GuiButton,
+    Totals: TextLabel,
+    Classes: GuiObject,
+    Actions: GuiObject,
+    Entry: TextButton,
+    Class: Frame,
+    Action: TextButton,
+}
+
+-- Child of Parent by path, if it is of ClassName
+function Find<T extends Instance>(Parent: Instance, Path: string[], ClassName: string): T | nil {
+    let Found: Instance | nil = Parent
+    for(const Name of Path) Found = Found?:FindFirstChild(Name)
+    if(Found and Found:IsA(ClassName as any)) return Found as T
+    return nil
+}
+
+const PART_NAMES = [
+    "Toggle", "Board", "List", "Detail", "Avatar", "DisplayName", "UserName", "Close",
+    "Totals", "Classes", "Actions", "Entry", "Class", "Action",
+]
+
+function LoadBoard(): Board | nil {
+    const Template = AssetUIs:WaitForChild("LeaderBoard", ASSET_WAIT)
+    if(not Template or not Template:IsA("ScreenGui")) {
+        return nil
+    }
+    const Gui = Template:Clone()
+    const Parts = {
+        Gui: Gui,
+        Toggle: Find<GuiButton>(Gui, ["Toggle"], "GuiButton"),
+        Board: Find<GuiObject>(Gui, ["Board"], "GuiObject"),
+        List: Find<GuiObject>(Gui, ["Board", "List"], "GuiObject"),
+        Detail: Find<GuiObject>(Gui, ["Detail"], "GuiObject"),
+        Avatar: Find<ImageLabel>(Gui, ["Detail", "Top", "Avatar"], "ImageLabel"),
+        DisplayName: Find<TextLabel>(Gui, ["Detail", "Top", "DisplayName"], "TextLabel"),
+        UserName: Find<TextLabel>(Gui, ["Detail", "Top", "UserName"], "TextLabel"),
+        Close: Find<GuiButton>(Gui, ["Detail", "Top", "Close"], "GuiButton"),
+        Totals: Find<TextLabel>(Gui, ["Detail", "Totals"], "TextLabel"),
+        Classes: Find<GuiObject>(Gui, ["Detail", "Classes"], "GuiObject"),
+        Actions: Find<GuiObject>(Gui, ["Detail", "Actions"], "GuiObject"),
+        Entry: Find<TextButton>(Gui, ["Templates", "Entry"], "TextButton"),
+        Class: Find<Frame>(Gui, ["Templates", "Class"], "Frame"),
+        Action: Find<TextButton>(Gui, ["Templates", "Action"], "TextButton"),
+    }
+    -- By name: pairs never reaches a field that is nil
+    for(const Name of PART_NAMES) {
+        if((Parts as { [string]: any })[Name] ~= nil) continue
+        Gui:Destroy()
+        return nil
+    }
+    return Parts as Board
+}
+
+function Headshot(UserId: number, Size: number): string {
+    return `rbxthumb://type=AvatarHeadShot&id=${UserId}&w=${Size}&h=${Size}`
+}
+
+-- A player's total kills and deaths, nil before the server has sent their record
+function Totals(Target: Player): [number, number] | nil {
+    const Record = Records[Target.UserId]
+    if(not Record) return nil
+    return [Total(Record.Kills), Total(Record.Deaths)]
+}
+
+-- Kills per death, two decimals; with no deaths, the kills
+function Ratio(Kills: number, Deaths: number): string {
+    return string.format("%.2f", Deaths == 0 ? Kills : Kills / Deaths)
+}
+
+-- Every class in either count, by name
+function ClassNames(Kills: ClassCounts, Deaths: ClassCounts): string[] {
+    const Names: string[] = []
+    for(const [Name] of pairs(Kills)) Names:push(Name)
+    for(const [Name] of pairs(Deaths)) {
+        if(Kills[Name] == nil) Names:push(Name)
+    }
+    table.sort(Names)
+    return Names
+}
+
+-- A Frame's AutomaticSize doesn't follow a ScrollingFrame in it that grows (the List), so the
+-- Board is sized here: its layout's content and its padding, kept as rows come and go
+function FitBoard(Board: GuiObject) {
+    const Layout = Board:FindFirstChildOfClass("UIListLayout")
+    if(not Layout) {
+        return
+    }
+    const Padding = Board:FindFirstChildOfClass("UIPadding")
+    Board.AutomaticSize = Enum.AutomaticSize.None
+    const Fit = () => {
+        let Height = Layout.AbsoluteContentSize.Y
+        if(Padding) Height += Padding.PaddingTop.Offset + Padding.PaddingBottom.Offset
+        Board.Size = UDim2.new(Board.Size.X.Scale, Board.Size.X.Offset, 0, Height)
+    }
+    Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(Fit)
+    Fit()
+}
+
+-- The board's Gui once it is built, and whether it is to show: asked for before it is built,
+-- it is applied as it is
+let BoardGui: ScreenGui | nil = nil
+let Visible = true
+
+-- Hides the whole board (Toggle too) or shows it again, as it was
+export function SetLeaderBoardVisible(Wanted: boolean) {
+    Visible = Wanted
+    if(BoardGui) BoardGui.Enabled = Wanted
+}
+
+-- Builds the board in PlayerGui, for as long as the client runs
+function Start() {
+    -- Roblox's own list, which this replaces. SetCore-like: it fails until the CoreScripts are in
+    task.spawn(function() {
+        while(not pcall(function() {
+            StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
+        }).success) {
+            task.wait(0.1)
+        }
+    })
+
+    const Parts = LoadBoard()
+    if(not Parts) return
+    -- What the setup script left in them as samples
+    for(const Holder of [Parts.List, Parts.Actions]) {
+        for(const [_, Child] of ipairs(Holder:GetChildren())) {
+            if(Child:IsA("GuiObject")) Child:Destroy()
+        }
+    }
+    Parts.Detail.Visible = false
+    -- The templates are only cloned from: taken out of the Gui, so they never show in it
+    const Templates = Parts.Gui:FindFirstChild("Templates")
+    if(Templates) Templates.Parent = nil
+    FitBoard(Parts.Board)
+    Parts.Gui.Enabled = Visible
+    BoardGui = Parts.Gui
+    Parts.Gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    -- By UserId: rows are kept across redraws, so nothing flickers
+    const Rows: { [number]: Row } = {}
+    -- Whose Detail is open
+    let Shown: Player | nil = nil
+    -- Bumped on each Detail redraw, so a late refresh from an older one does nothing
+    let DetailDraw = 0
+
+    const DrawDetail = () => {
+        DetailDraw++
+        const Target = Shown
+        if(not Target) {
+            Parts.Detail.Visible = false
+            return
+        }
+        Parts.Avatar.Image = Headshot(Target.UserId, 150)
+        Parts.DisplayName.Text = Target.DisplayName
+        Parts.UserName.Text = `@${Target.Name}`
+
+        const Record = Records[Target.UserId]
+        const Sums = Totals(Target)
+        Parts.Totals.Text = Sums
+            ? `Kills ${Sums[1]} · Deaths ${Sums[2]} · K/D ${Ratio(Sums[1], Sums[2])}`
+            : "Loading..."
+
+        for(const [_, Child] of ipairs(Parts.Classes:GetChildren())) {
+            if(Child:IsA("GuiObject") and Child.Name ~= "Header") Child:Destroy()
+        }
+        const Names = Record ? ClassNames(Record.Kills, Record.Deaths) : []
+        for(const [i, Name] of Names:entries()) {
+            const Line = Parts.Class:Clone()
+            Line.Name = Name
+            Line.LayoutOrder = i
+            const ClassName = Line:FindFirstChild("ClassName")
+            const Kills = Line:FindFirstChild("Kills")
+            const Deaths = Line:FindFirstChild("Deaths")
+            if(ClassName and ClassName:IsA("TextLabel")) ClassName.Text = Name
+            if(Kills and Kills:IsA("TextLabel")) Kills.Text = tostring(Record?.Kills[Name] ?? 0)
+            if(Deaths and Deaths:IsA("TextLabel")) Deaths.Text = tostring(Record?.Deaths[Name] ?? 0)
+            Line.Parent = Parts.Classes
+        }
+        Parts.Classes.Visible = Names.length > 0
+
+        for(const [_, Child] of ipairs(Parts.Actions:GetChildren())) {
+            if(Child:IsA("GuiObject")) Child:Destroy()
+        }
+        let Order = 0
+        for(const Action of ACTIONS) {
+            const Text = Action.Label(Target)
+            if(Text == nil) continue
+            Order++
+            const Button = Parts.Action:Clone()
+            Button.Name = Text
+            Button.Text = Text
+            Button.LayoutOrder = Order
+            Button.Activated:Connect(function() {
+                if(Shown ~= Target) return
+                Action.Run(Target)
+                -- What the action changed (a friend request) shows a moment later
+                const Draw = DetailDraw
+                task.delay(ACTION_REFRESH, function() {
+                    if(Draw == DetailDraw and Shown == Target) DrawDetail()
+                })
+            })
+            Button.Parent = Parts.Actions
+        }
+        Parts.Actions.Visible = Order > 0
+        Parts.Detail.Visible = true
+    }
+
+    -- The same player again closes it
+    const OpenDetail = (Target: Player | nil) => {
+        Shown = Target == Shown ? nil : Target
+        DrawDetail()
+    }
+
+    const NewRow = (Target: Player): Row => {
+        const Gui = Parts.Entry:Clone()
+        Gui.Name = tostring(Target.UserId)
+        const Avatar = Gui:FindFirstChild("Avatar")
+        const PlayerName = Gui:FindFirstChild("PlayerName") as TextLabel
+        if(Avatar and Avatar:IsA("ImageLabel")) Avatar.Image = Headshot(Target.UserId, 48)
+        PlayerName.Text = Target.DisplayName
+        if(Target == LocalPlayer) Gui.BackgroundColor3 = OWN_ROW
+        Gui.Activated:Connect(() => OpenDetail(Target))
+        -- Going into a 1v1 or out of it turns 1v1 into Spectate and back
+        Target:GetAttributeChangedSignal(DUEL_ID_ATTRIBUTE):Connect(() => {
+            if(Shown ~= nil and (Shown == Target or Target == LocalPlayer)) DrawDetail()
+        })
+        Gui.Parent = Parts.List
+        return {
+            Gui: Gui,
+            PlayerName: PlayerName,
+            Kills: Gui:FindFirstChild("Kills") as TextLabel,
+            Deaths: Gui:FindFirstChild("Deaths") as TextLabel,
+        }
+    }
+
+    const DrawList = () => {
+        const List = Players:GetPlayers()
+        -- Most kills first, then fewest deaths, then by name; not yet sent counts as none
+        table.sort(List, (A, B) => {
+            const [AK, AD] = Totals(A) ?? [0, 0]
+            const [BK, BD] = Totals(B) ?? [0, 0]
+            if(AK ~= BK) return AK > BK
+            if(AD ~= BD) return AD < BD
+            return A.DisplayName:lower() < B.DisplayName:lower()
+        })
+        const Seen: { [number]: boolean } = {}
+        for(const [i, Target] of List:entries()) {
+            Seen[Target.UserId] = true
+            const Row = Rows[Target.UserId] ?? NewRow(Target)
+            Rows[Target.UserId] = Row
+            Row.Gui.LayoutOrder = i
+            const Sums = Totals(Target)
+            Row.Kills.Text = Sums ? tostring(Sums[1]) : "-"
+            Row.Deaths.Text = Sums ? tostring(Sums[2]) : "-"
+        }
+        for(const [UserId, Row] of pairs(Rows)) {
+            if(Seen[UserId]) continue
+            Row.Gui:Destroy()
+            Rows[UserId] = nil
+        }
+        -- Their Detail closes as they leave
+        if(Shown and not Seen[Shown.UserId]) {
+            Shown = nil
+            DrawDetail()
+        }
+    }
+
+    -- Where the setup script put the Board is where it stands when in; out, it is just past the
+    -- screen's right edge, at the same height
+    const InPosition = Parts.Board.Position
+    const OutPosition = () => {
+        const Width = Parts.Board.AbsoluteSize.X
+        const Right = Parts.Board.AnchorPoint.X * Width + SLIDE_MARGIN
+        return UDim2.new(1, Right, InPosition.Y.Scale, InPosition.Y.Offset)
+    }
+    -- On a phone it starts closed (it covers the screen): Toggle, at the top right, opens it
+    let Open = not IsMobile()
+    if(not Open) Parts.Board.Visible = false
+    let Slide: Tween | nil = nil
+
+    const SetOpen = (Wanted: boolean) => {
+        if(Wanted == Open) return
+        Open = Wanted
+        -- Detail stands beside the Board: it goes at once, before the Board slides
+        if(not Open and Shown) {
+            Shown = nil
+            DrawDetail()
+        }
+        Slide?:Cancel()
+        -- Coming from closed, it slides in from the edge rather than appearing in place
+        if(not Parts.Board.Visible) Parts.Board.Position = OutPosition()
+        Parts.Board.Visible = true
+        const Tween = TweenService:Create(
+            Parts.Board,
+            TweenInfo.new(SLIDE_TIME, Enum.EasingStyle.Quint, Open ? Enum.EasingDirection.Out : Enum.EasingDirection.In),
+            { Position: Open ? InPosition : OutPosition() },
+        )
+        Slide = Tween
+        -- Out of sight, out of the way of clicks
+        Tween.Completed:Connect(function(State: Enum.PlaybackState) {
+            if(Slide == Tween and State == Enum.PlaybackState.Completed and not Open) Parts.Board.Visible = false
+        })
+        Tween:Play()
+    }
+
+    Parts.Toggle.Activated:Connect(() => SetOpen(not Open))
+    Parts.Close.Activated:Connect(() => OpenDetail(nil))
+    UserInputService.InputBegan:Connect(function(Input: InputObject, Processed: boolean) {
+        if(Processed or Input.KeyCode ~= Enum.KeyCode.Tab) return
+        SetOpen(not Open)
+    })
+
+    Players.PlayerAdded:Connect(DrawList)
+    -- Deferred: the player is still in GetPlayers while it fires
+    Players.PlayerRemoving:Connect(() => task.defer(DrawList))
+    RecordChanged:Connect(function(UserId: number) {
+        DrawList()
+        if(Shown and Shown.UserId == UserId) DrawDetail()
+    })
+    DrawList()
+}
+
+-- In the background: it waits for its assets, and requiring this module must not
+task.spawn(Start)

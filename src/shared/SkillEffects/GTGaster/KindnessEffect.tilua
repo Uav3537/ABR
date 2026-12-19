@@ -1,0 +1,48 @@
+import { Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FindSpots } from "./BigBlastEffect"
+import { PoseHand, UnposeHand } from "./Hands"
+
+-- GTGaster's Kindness (his Kindness page's, the original's Kindness Heal) as each client sees
+-- it (server/Skills/GTGaster/Souls): Hand1 lights green and comes round in front of him (by his
+-- own client, whose physics the hands are), held there until he is let go. The heal itself is
+-- server/Combat/Heal's, drawn by shared/Effects/HealEffect as every heal is
+
+const Players = game:GetService("Players")
+
+const GREEN = Color3.new(0, 1, 0)
+-- Hand1's ChargeSpot lit over LIGHT_TIME (Quad), the hand POSE_AT from the root over POSE_TIME
+-- (Quint Out, POSE_AT 3 studs in front at the root's height), as the original's tweens (seen
+-- live, 2026-12-16, observed/GTGaster/Kindness1); the light put out over DARK_TIME as he is
+-- let go, the hand going back then
+const HAND = 1
+const LIGHT_TIME = 0.1
+const POSE_TIME = 0.4
+const POSE_AT = Vector3.new(0, 0, -3)
+const DARK_TIME = 0.5
+
+-- Character's Kindness, Id's: started at StartedAt (the server's time), him let go at Hold from
+-- then. Called off (SkillCancel) before that, the hand goes back and the light goes out at once
+export function PlayKindness(Id: number, Character: Model, StartedAt: number, Hold: number) {
+    const Own = Character == Players.LocalPlayer.Character
+    let Lit: BasePart | nil = nil
+    for(const Spot of FindSpots(Character)) {
+        if(Spot.Index ~= HAND) continue
+        Spot.Part.Color = GREEN
+        Tween(Spot.Part, LIGHT_TIME, { Transparency: 0 }, Enum.EasingStyle.Quad)
+        Lit = Spot.Part
+    }
+    if(Own) PoseHand(HAND, StartedAt, Hold, POSE_AT, POSE_TIME)
+    let Done = false
+    const Out = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        if(Lit and Lit.Parent ~= nil) Tween(Lit, DARK_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
+    }
+    OnCancel(Id, () => {
+        if(Own) UnposeHand(HAND)
+        Out()
+    })
+    task.delay(math.max(StartedAt + Hold - workspace:GetServerTimeNow(), 0), Out)
+}

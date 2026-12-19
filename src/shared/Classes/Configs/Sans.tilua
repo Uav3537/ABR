@@ -1,0 +1,322 @@
+import { PlaySansDeath } from "../../SkillEffects/Sans/DeathEffect"
+import { Dash as DashEffect } from "../../Effects/Effects"
+import { ClassFolder, Assets } from "../../Common/AssetFolders"
+import type { ClassConfig, ClassInfo } from "../ClassConfig"
+
+const Models = Assets:WaitForChild("Models"):WaitForChild("Sans")
+-- His animations and sounds (shared/Common/AssetFolders): no phases
+const Animations = ClassFolder("Animations", "Sans")
+const Sounds = ClassFolder("Sounds", "Sans")
+const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("Sans")
+
+const Lmbs = Animations:WaitForChild("Lmbs")
+const Dashs = Animations:WaitForChild("Dashs")
+const Bone = Models:WaitForChild("Bone")
+
+const HELD_BONE = "HeldBone"
+-- The character's scale, which the Bone and its grip go by too
+const SIZE = 0.8
+-- How long its chat sound is waited for before it chats without one
+const CHAT_SOUND_WAIT = 5
+
+-- Lives on the character, so it goes with it. Each client makes its own copy
+function HoldBone(Character: Model, Active: boolean) {
+    const Held = Character:FindFirstChild(HELD_BONE)
+    if(not Active) { 
+        Held?:Destroy()
+        return
+    }
+    if(Held) return
+
+    const Arm = Character:FindFirstChild("Right Arm")
+    if(not Arm or not Arm:IsA("BasePart")) return
+
+    const Clone = Bone:Clone()
+    Clone.Name = HELD_BONE
+    const Root = Clone:IsA("BasePart") and Clone or (Clone as Model).PrimaryPart
+    if(not Root) {
+        Clone:Destroy()
+        return
+    }
+
+    -- Scaled before it is welded, so the weld holds it at the scaled grip
+    if(Clone:IsA("Model")) Clone:ScaleTo(SIZE)
+
+    const Parts = Clone:IsA("BasePart") and [Clone] or Clone:GetDescendants()
+    for(const [_, Part] of ipairs(Parts)) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = false
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.Massless = true
+    }
+
+    -- The model is laid out for this: its PrimaryPart (Attach) is an arm-sized stand-in the
+    -- Bone is welded to where the hand holds it, and its Motor6D, left without a Part0, joins
+    -- Attach to the arm, one on the other. Without that Motor6D, a weld does the same
+    const Motor = Root:FindFirstChildOfClass("Motor6D")
+    if(Motor) {
+        Motor.Part0 = Arm
+        Motor.Part1 = Root
+        Motor.C0 = CFrame.identity
+        Motor.C1 = CFrame.identity
+    } else {
+        const Weld = Instance.new("Weld")
+        Weld.Part0 = Arm
+        Weld.Part1 = Root
+        Weld.Parent = Root
+    }
+    Clone.Parent = Character
+}
+
+-- What the menu and the HUD say of him (shared/Classes/ClassConfig's ClassInfos), from the
+-- original game's ReplicatedStorage.CharacterInfo
+export const SansInfo = {
+    Name: "Sans",
+    Image: 18756329922,
+    OldImage: 74504476258678,
+    Theme: 8852036661,
+    Desc: "The weakest character, being able to only deal 1 damage. He is the laziest someone can be, also known for his peculiar sense of humor and jokes. Being extremely weak, Sans specializes in dodging to avoid taking hits. Even though he is the weakest character, he serves the most important role of the underground, being known as 'The Judge' the last defense line before the Throne room and the barrier.",
+    Shown: [
+        { Attack: 1, Defense: 1, Health: 1, Mana: 150, Stamina: 100, Dodge: 300 },
+    ],
+    -- Shown as 1, but a hit goes by 100 times it: his Attack so that what he deals is a skill's
+    -- Damage as it is, his Defense as one that neither lowers nor raises what he takes. Shown 2,
+    -- each is 200
+    Scale: { Attack: 100, Defense: 100 },
+} as const satisfies ClassInfo
+
+export const SansConfig = {
+    Anims: {
+        Idle: Animations:WaitForChild<Animation>("Idle"),
+        Walk: Animations:WaitForChild<Animation>("Walk"),
+        Run: Animations:WaitForChild<Animation>("Run"),
+        Block: Animations:WaitForChild<Animation>("Block"),
+        BlockStart: Animations:WaitForChild<Animation>("BlockStart"),
+        Dash: {
+            W: Dashs:WaitForChild<Animation>("Forward"),
+            A: Dashs:WaitForChild<Animation>("Left"),
+            S: Dashs:WaitForChild<Animation>("Backward"),
+            D: Dashs:WaitForChild<Animation>("Right")
+        },
+        Melee: [
+            Lmbs:WaitForChild<Animation>("1"),
+            Lmbs:WaitForChild<Animation>("2"),
+            Lmbs:WaitForChild<Animation>("3"),
+            Lmbs:WaitForChild<Animation>("4"),
+            Lmbs:WaitForChild<Animation>("5")
+        ]
+    },
+    Stamina: {
+        DashCost: 10,
+        RunDrain: 10,
+        Regen: 15,
+        RegenDelay: 1
+    },
+    Music: Sounds:WaitForChild<Sound>("Theme"),
+    -- Color: Placeholder. Sound: the original's (rbxassetid://11883027751, from
+    -- tools/ObserveHits), made by animations/HudSetup
+    Chat: {
+        Color: Color3.fromRGB(150, 220, 255),
+        Sound: Sounds:WaitForChild("Chat", CHAT_SOUND_WAIT) as Sound | nil
+    },
+    Sounds: {
+        Lmb: Sounds:WaitForChild<Sound>("Lmb"),
+        LmbHit: Sounds:WaitForChild<Sound>("LmbHit"),
+        Dash: Sounds:WaitForChild<Sound>("Dash"),
+        Teleport: Sounds:WaitForChild<Sound>("Teleport")
+    },
+    Speed: {
+        Walk: 9,
+        Run: 55,
+        Dash: 85
+    },
+    TeleportRange: 100,
+    TeleportMana: 5,
+    Size: SIZE,
+    DefaultCooldown: {
+        Dash: 1.4,
+        Teleport: 2.5
+    },
+    -- As the original's Controller: a jump can start 0.15 s, then waits 10.69 s more
+    JumpCooldown: 0.15 + 10.69,
+    Combo: {
+        Amount: 5,
+        -- Between two swings
+        AttackDebounce: 0.25,
+        -- After the last swing of a combo, before the next combo
+        Debounce: 2,
+        -- A combo left alone this long starts over
+        Reset: 1.5,
+        -- How long a swing's lunge lasts
+        SwingTime: 0.475,
+        -- The Bone stays in hand this long after the last swing
+        BoneTime: 0.8,
+        -- Copied for each swing, Offset studs in front of the root
+        Hitbox: {
+            Shape: Hitboxes:WaitForChild<Model>("Lmb"),
+            Offset: 1,
+            -- Hits this long into the swing (the original game's 0.15 + 0.05)
+            Delay: 0.2,
+            -- Who is hit is pushed this far back, slowing to a stop over KnockbackTime
+            Knockback: 6,
+            KnockbackTime: 0.8,
+            -- Sans's swings are not Karma, but ignore Defense
+            Damage: {
+                Damage: 1,
+                KR: false,
+                TrueDamage: true,
+                BreakBlock: false,
+                Melee: true
+            },
+            Stun: 0.9
+        },
+        -- Placeholders, to be tuned
+        Finisher: {
+            -- The original's Combodel
+            ExtraDelay: 0.15,
+            Up: 0,
+            -- As the other swings' hit, but it breaks a block
+            Damage: {
+                Damage: 1,
+                KR: false,
+                TrueDamage: true,
+                BreakBlock: true,
+                Melee: true
+            },
+            Knockback: {
+                -- Measured on the original (tools/ObserveKnockback): Vel 1 stud a frame, Linear
+                -- 0.5 s, slide State 1.03
+                Strength: 75,
+                AirTime: 0.5,
+                SlideDivide: 1.03
+            }
+        }
+    },
+    Cooldown: {
+        DashTime: 0.6,
+        Callback: () => {}
+    },
+    Pages: [
+        {
+            Name: "Bones",
+            Skills: [
+                {
+                    Cooldown: 26.4,
+                    Ult: 0,
+                    Holdable: true,
+                    HoldMax: 3,
+                    Mana: 0,
+                    AimTime: 3.4
+                },
+                {
+                    Cooldown: 45,
+                    Ult: 0,
+                    Holdable: false,
+                    Mana: 8,
+                    AimTime: 3
+                },
+                -- The bone wall, the way the caster faces: its card uses it at once
+                {
+                    Cooldown: 22,
+                    Ult: 0,
+                    Holdable: false,
+                    Mana: 2,
+                    Uses: 4,
+                    NoAim: true
+                },
+                {
+                    Cooldown: 19,
+                    Ult: 0,
+                    Holdable: false,
+                    Mana: 8
+                },
+                -- The stomp, in front of the caster: its card uses it at once
+                {
+                    Cooldown: 30,
+                    Ult: 0,
+                    Holdable: false,
+                    Mana: 3,
+                    NoAim: true
+                }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Blasters",
+            Skills: [
+                {
+                    Cooldown: 21,
+                    Ult: 0,
+                    Holdable: false,
+                    Mana: 8,
+                },
+                {
+                    Cooldown: 30,
+                    Ult: 0,
+                    Holdable: false,
+                    Mana: 12
+                },
+                -- Placeholders, to be tuned
+                {
+                    Cooldown: 70,
+                    Ult: 0,
+                    Holdable: false,
+                    Mana: 18
+                },
+                -- The Ult Blaster: only with a locked target, within TargetRange
+                {
+                    Cooldown: 240,
+                    Ult: 100,
+                    Holdable: false,
+                    Mana: 50,
+                    NeedsTarget: true,
+                    TargetRange: 150
+                }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Telekinesis",
+            Skills: [
+                -- Grabs the locked target and throws it the way a key says (server Telekinesis1).
+                -- Cooldown and Mana are placeholders, to be tuned. No aim: its card uses it at
+                -- once on the locked target (nothing without one)
+                {
+                    Cooldown: 25,
+                    Ult: 0,
+                    Holdable: false,
+                    Mana: 15,
+                    NeedsTarget: true,
+                    TargetRange: 120,
+                    NoAim: true
+                },
+                -- The counter: armed for 1 s (a red outline), catching the first swing (or finisher) to hit the
+                -- caster (server TeleCounter). Its card uses it at once. Cooldown and Mana are
+                -- placeholders, to be tuned
+                {
+                    Cooldown: 30,
+                    Ult: 0,
+                    Holdable: false,
+                    Mana: 15,
+                    NoAim: true
+                }
+            ],
+            OnChange: () => {}
+        },
+    ],
+    -- Active when a swing starts (the Bone comes to the hand), and not when they stop
+    LmbHitEffect: "Punch",
+    OnMelee: (Character: Model, Active: boolean) => {
+        HoldBone(Character, Active)
+    },
+    Death: {
+        -- Placeholder: the original was not watched past its heart appearing (2.02 s)
+        Time: 5,
+        Play: PlaySansDeath
+    },
+    -- Fading out and back, a ghost left where it started (shared/Effects/Effects)
+    OnDash: DashEffect,
+    OnTeleport: () => {}
+} as const satisfies ClassConfig

@@ -1,0 +1,77 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import type { ClassStats, ConfiguredClass } from "../../shared/Classes/Stats"
+import { Died, GetEntity, IsDead, MarkChanged, OnDied } from "./Entity"
+import { HoldCutscene } from "./Cutscene"
+import { CancelKnockback } from "../Combat/Knockback"
+import { HoldByServer } from "../Movement/Movement"
+import { SetBlocking } from "../Combat/Block"
+import { ReleaseAll } from "../Skills/Skills"
+import { FireAll } from "./ClientSend"
+import { GetConfig } from "../../shared/Classes/ClassConfig"
+
+-- A player's character dying, on the server: as soon as its health runs out (server/Combat/
+-- Damage) or its player resets (Kill), it is held where it is, in the air too (a knockback
+-- ends there), in a cutscene (as the original's Cutscene, Stunned and Frozen: nothing it sends
+-- is taken, and its client hides its UI and fades its music). Every client is told to play
+-- the class's death (its Config's Death.Play), and Death.Time later the character goes, its
+-- player back to the menu (OnDeathEnd). A dummy whose health runs out stays as it is
+
+const Players = game:GetService("Players")
+
+-- Each character dies once
+const Dying: { [Model]: boolean } = InstanceMap()
+
+let EndListener: ((Player: Player, Character: Model) => void) | nil = nil
+
+-- What is done once a death is over and the character is still its player's (server/Handler)
+export function OnDeathEnd(Listener: (Player: Player, Character: Model) => void) {
+    EndListener = Listener
+}
+
+function StartDeath(Character: Model) {
+    if(Dying[Character]) return
+    const Player = Players:GetPlayerFromCharacter(Character)
+    const Data = GetEntity(Character)
+    if(not Player or not Data) return
+    -- A dummy's class has no Config
+    const Class = Data.Class as ConfiguredClass
+    const Phase = (Data as ClassStats).Phase
+    const Config = GetConfig(Class, Phase)
+    if(not Config) return
+    Dying[Character] = true
+
+    ReleaseAll(Player)
+    SetBlocking(Character, nil)
+    -- Stopped where it is, and held there by the server: its client can't move it any more
+    CancelKnockback(Character)
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    -- Never let go: the character goes with it
+    if(Root and Root:IsA("BasePart")) HoldByServer(Character, true)
+    -- Let go only as the character goes, so its client shows its UI (the menu) again
+    const ReleaseCutscene = HoldCutscene(Character)
+
+    FireAll("Death", Character, Class, Phase, workspace:GetServerTimeNow())
+
+    task.delay(Config.Death.Time, function() {
+        ReleaseCutscene()
+        if(Character.Parent == nil or Player.Parent == nil or Player.Character ~= Character) return
+        EndListener?.(Player, Character)
+    })
+}
+
+OnDied(StartDeath)
+
+-- Player's reset, taken as a death. False when the character can't die (still loading, not an
+-- entity yet): the caller sends the player back to the menu as it is. A character already
+-- dying is left to it
+export function Kill(Character: Model | nil): boolean {
+    if(not Character) return false
+    const Data = GetEntity(Character)
+    if(not Data) return false
+    if(IsDead(Character)) return true
+    Data.Stats.Health = 0
+    Data.Stats.KR = 0
+    MarkChanged(Character)
+    Died(Character)
+    return true
+}

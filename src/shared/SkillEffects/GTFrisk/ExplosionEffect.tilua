@@ -1,0 +1,1029 @@
+import { CRACK_SPREAD, ExplosionRootAt, GTFriskExplosionTimes as Times, HANG_RISE, HIT_INTERVAL, RADIUS, TICKS } from "./ExplosionTimeline"
+import { EffectsFolder } from "../../Common/Folders"
+import { InRange, ShakeNear, Tween } from "../../Effects/EffectParts"
+import { Chunks, Rubble } from "../../Effects/ImpactEffect"
+import { PlayImpactEffect } from "../../Effects/ImpactEffect"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { CloseScreen, FlashScreen, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import { BASE_FOV } from "../../Camera/Fov"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+import type { Shake as CameraShake } from "../../Camera/CameraShaker"
+import { EaseOut, Smooth, Lerp } from "../../Common/Math"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- GTFrisk's Explosion (Determination's sixth skill, phase 2) as each client sees it, on the
+-- server's clock (SkillEffects/GTFrisk/ExplosionTimeline). The server moves the caster (every client plays its
+-- jump as a knockback's flight), plays its animations and sounds and deals every hit; drawn here,
+-- for everyone near enough, in the world:
+--   the jump: a burst of dust and a red ring where it springs from;
+--   the top of it: a red glint off the blade;
+--   the dive: a red streak of light left behind it all the way down, and a glow growing on the
+--     ground where it will land;
+--   the landing: a flash, a ground hit (rubble, dust, a shake) and red cracks running out from
+--     the blade over the ground, each a glowing vein hugging the ground, forking as it goes, with
+--     its dark scorch under it, embers rising out of them, the ground trembling, and a faint ring
+--     at the edge of what it will catch. They burn hotter and hotter, the light under them
+--     throbbing faster, until
+--   the explosion: a white-hot flash, a dome and a shockwave thrown out, rings along the ground,
+--     a crown of red spikes out of it and a pillar of red fire straight up out of the blade,
+--     wound round with a vortex, smoke and embers pouring off it; the whole ground erupting in
+--     spouts of fire all the while, a pulse rolling out with every hit;
+--   the last blast: the pillar drawn in white-hot and bursting, bigger than the first, the ground
+--     torn up round its rim, then everything burning out, the cracks cooling to black.
+-- The caster alone sees it through its cutscene's camera (PlayViewer): the bars, the shots,
+-- flashes and shakes.
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const Debris = game:GetService("Debris")
+
+const UP = Vector3.yAxis
+const RED = Color3.fromRGB(255, 20, 15)
+const DEEP_RED = Color3.fromRGB(130, 0, 0)
+const HOT = Color3.fromRGB(255, 190, 160)
+const WHITE = Color3.new(1, 1, 1)
+const CHAR = Color3.fromRGB(30, 6, 6)
+
+-- Nothing is drawn further than this from the camera
+const SHOW_RANGE = 600
+
+-- The cracks: MAIN_CRACKS veins out from the blade, each RADIUS * 0.85 to 1.05 long, a step of
+-- STEP studs at a time, forking (FORK_CHANCE a step, two forks deep at most)
+const MAIN_CRACKS = 13
+const STEP = [2.2, 4.2]
+const FORK_CHANCE = 0.28
+const CRACK_WIDTH = [0.7, 1.05]
+-- Their glow: this much wider, under them
+const GLOW_WIDEN = 3.2
+-- The scorch under them (Flat.ExplCracks), as wide as this share of the whole
+const SCORCH_SHARE = 1.45
+
+-- What stays the same size however far it reaches (the pillar, its vortex, the crown of spikes
+-- and the flash at its heart): made for this size, the radius it first had. Everything that
+-- spreads out over the ground goes by RADIUS
+const PILLAR_SIZE = 30
+-- The explosion's pillar: this tall, its three layers this wide (shares of PILLAR_SIZE)
+const PILLAR_HEIGHT = 120
+const PILLAR_CORE = 0.18
+const PILLAR_FIRE = 0.5
+const PILLAR_SHELL = 1.05
+-- Spouts of fire out of the ground while it explodes: one every ERUPT_EVERY
+const ERUPT_EVERY = 0.03
+-- A wave of fire rolling out over the ground: a ring of spouts every WAVE_STEP studs out, one
+-- every WAVE_GAP studs round it
+const WAVE_STEP = 6
+const WAVE_GAP = 8
+
+-- The caster's camera
+const CAMERA_BIND = "GTFriskExplosionCamera"
+const CAMERA_FOLLOW = 0.18
+
+-- A part only for show, in the Effects folder
+function NewPart(Shape: Enum.PartType, Size: Vector3, Color: Color3, Material: Enum.Material, Transparency: number): Part {
+    const Part = Instance.new("Part")
+    Part.Shape = Shape
+    Part.Size = Size
+    Part.Color = Color
+    Part.Material = Material
+    Part.Transparency = Transparency
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Parent = EffectsFolder
+    return Part
+}
+
+-- A cylinder standing up from Bottom, Height tall and Across wide (a cylinder's axis is its X)
+function Upright(Bottom: Vector3, Height: number, Across: number): [CFrame, Vector3] {
+    return [CFrame.new(Bottom + UP * (Height / 2)) * CFrame.Angles(0, 0, math.pi / 2), Vector3.new(Height, Across, Across)]
+}
+
+-- A flat disc lying on the ground at At, Across wide and Thick thick
+function FlatDisc(At: Vector3, Across: number, Thick: number, Color: Color3, Transparency: number): Part {
+    const Part = NewPart(Enum.PartType.Cylinder, Vector3.new(Thick, Across, Across), Color, Enum.Material.Neon, Transparency)
+    Part.CFrame = CFrame.new(At) * CFrame.Angles(0, 0, math.pi / 2)
+    return Part
+}
+
+-- A copy of Assets.Models.Effects' Name (a mesh lying flat, its Y up), only for show
+const EffectModels = AssetModels:WaitForChild("Effects")
+function Mesh(Name: string, Color: Color3, Transparency: number): BasePart | nil {
+    const Template = EffectModels:FindFirstChild(Name)
+    if(not Template or not Template:IsA("BasePart")) return nil
+    const Part = Template:Clone()
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.Neon
+    Part.Color = Color
+    Part.Transparency = Transparency
+    for(const [_, Child] of ipairs(Part:GetChildren())) {
+        if(Child:IsA("ParticleEmitter") or Child:IsA("Light")) Child:Destroy()
+    }
+    Part.Parent = EffectsFolder
+    return Part
+}
+
+-- What the cracks and the spouts are put on: the map, not the entities or what is made at run time
+function MapParams(): RaycastParams {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = []
+    for(const Name of ["Entities", "Sounds", "Moves", "Effects"]) {
+        const Folder = workspace:FindFirstChild(Name)
+        if(Folder) Ignored:push(Folder)
+    }
+    Params.FilterDescendantsInstances = Ignored
+    return Params
+}
+
+-- Particles ------------------------------------------------------------------------------------
+
+function ScaleSequence(Sequence: NumberSequence, Scale: number): NumberSequence {
+    const Points: NumberSequenceKeypoint[] = []
+    for(const Point of Sequence.Keypoints) Points:push(NumberSequenceKeypoint.new(Point.Time, Point.Value * Scale, Point.Envelope * Scale))
+    return NumberSequence.new(Points)
+}
+
+-- A copy of the emitter at Path under Assets.Models.Effects in Parent, its colour Color (left as it
+-- is when nil), its size times Size and its speed times Speed, off until it is emitted or enabled
+function Emitter(Path: string[], Parent: Instance, Color: ColorSequence | nil, Size: number, Speed: number): ParticleEmitter | nil {
+    let At: Instance | nil = EffectModels
+    for(const Name of Path) At = At?:FindFirstChild(Name)
+    if(not At or not At:IsA("ParticleEmitter")) return nil
+    const Made = At:Clone()
+    Made.Enabled = false
+    if(Color) Made.Color = Color
+    Made.Size = ScaleSequence(Made.Size, Size)
+    Made.Speed = NumberRange.new(Made.Speed.Min * Speed, Made.Speed.Max * Speed)
+    Made.Parent = Parent
+    return Made
+}
+
+const DIVINE = ["DivineExplosion", "Explosion"]
+const GTF = ["CubeEffect", "GTF"]
+
+-- The explosion's particles: the original's DivineExplosion (purple there) in red and black, and
+-- GTFrisk's own (CubeEffect.GTF), on one attachment
+type Burst = { Emitters: { Emitter: ParticleEmitter, Count: number }[] }
+
+function MakeBurst(Parent: Instance, Size: number, Speed: number): Burst {
+    const Burst: Burst = { Emitters: [] }
+    const Add = (Path: string[], Color: ColorSequence | nil, Count: number, Scale: number = 1) => {
+        const Made = Emitter(Path, Parent, Color, Size * Scale, Speed)
+        if(Made) Burst.Emitters:push({ Emitter: Made, Count: Count })
+    }
+    const Red = ColorSequence.new(Color3.fromRGB(255, 40, 20), Color3.fromRGB(255, 120, 60))
+    const Smoke = ColorSequence.new([
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(170, 10, 0)),
+        ColorSequenceKeypoint.new(0.6, Color3.fromRGB(30, 4, 0)),
+        ColorSequenceKeypoint.new(1, Color3.new(0, 0, 0)),
+    ])
+    Add([...DIVINE, "ShockB"], nil, 2)
+    Add([...DIVINE, "Shock"], ColorSequence.new(Color3.fromRGB(255, 30, 20), Color3.fromRGB(255, 140, 90)), 2)
+    Add([...DIVINE, "WindCircleInner"], ColorSequence.new(Color3.fromRGB(255, 50, 30)), 3)
+    Add([...DIVINE, "WindCircleOuter"], ColorSequence.new(Color3.fromRGB(255, 20, 10)), 3)
+    Add([...DIVINE, "Fire2"], nil, 30)
+    Add([...DIVINE, "Fire3"], Red, 40)
+    Add([...DIVINE, "Plow"], Red, 40)
+    Add([...DIVINE, "MainSmoke"], Smoke, 25)
+    Add([...DIVINE, "AfterSmoke2"], nil, 20)
+    Add([...DIVINE, "Embers"], ColorSequence.new(Color3.fromRGB(255, 70, 30), Color3.fromRGB(255, 0, 0)), 80, 0.6)
+    Add([...GTF, "FStars"], nil, 30)
+    Add([...GTF, "Emitter"], nil, 30)
+    Add([...GTF, "Circles"], ColorSequence.new(Color3.fromRGB(255, 60, 40)), 4)
+    Add([...GTF, "Smoke"], ColorSequence.new(Color3.fromRGB(90, 20, 15)), 30)
+    return Burst
+}
+
+function EmitBurst(Burst: Burst, Share: number) {
+    for(const Item of Burst.Emitters) Item.Emitter:Emit(math.max(math.round(Item.Count * Share), 1))
+}
+
+-- The cracks -----------------------------------------------------------------------------------
+
+type Crack = {
+    A: Vector3,
+    B: Vector3,
+    Length: number,
+    -- How far along its vein from the blade it starts and ends: it is drawn as the front passes
+    From: number,
+    To: number,
+    Width: number,
+    Core: Part,
+    Glow: Part | nil,
+}
+
+-- The veins out from Center over the ground, each step put on the ground under it, all hidden
+-- until the front reaches them. Rng: the server's id, so every client draws the same ones
+function MakeCracks(Center: Vector3, Rng: Random): Crack[] {
+    const Params = MapParams()
+    const Cracks: Crack[] = []
+    const GroundAt = (X: number, Z: number): Vector3 => {
+        const Hit = workspace:Raycast(Vector3.new(X, Center.Y + 6, Z), Vector3.new(0, -14, 0), Params)
+        return Hit ? Hit.Position : Vector3.new(X, Center.Y, Z)
+    }
+    const Vein = (Origin: Vector3, Heading: number, Length: number, Width: number, Along: number, Depth: number) => {
+        let At = Origin
+        let Ground = GroundAt(At.X, At.Z)
+        let Turned = Heading
+        let Travelled = 0
+        while(Travelled < Length) {
+            const Step = Rng:NextNumber(STEP[1], STEP[2])
+            Turned = Heading + (Turned - Heading + Rng:NextNumber(-0.5, 0.5)) * 0.7
+            const Next = At + Vector3.new(math.cos(Turned), 0, math.sin(Turned)) * Step
+            const NextGround = GroundAt(Next.X, Next.Z)
+            const Thin = Width * (1 - 0.7 * Travelled / Length)
+            const A = Ground + UP * 0.06
+            const B = NextGround + UP * 0.06
+            const Core = NewPart(Enum.PartType.Block, Vector3.new(Thin, 0.12, 0), RED, Enum.Material.Neon, 1)
+            Core.CFrame = CFrame.lookAt(A, B)
+            const Glow = Thin > 0.3 ? NewPart(Enum.PartType.Block, Vector3.new(Thin * GLOW_WIDEN, 0.05, 0), DEEP_RED, Enum.Material.Neon, 1) : nil
+            if(Glow) Glow.CFrame = CFrame.lookAt(A - UP * 0.03, B - UP * 0.03)
+            Cracks:push({ A: A, B: B, Length: (B - A).Magnitude, From: Along + Travelled, To: Along + Travelled + Step, Width: Thin, Core: Core, Glow: Glow })
+            if(Depth < 2 and Travelled > 4 and Rng:NextNumber() < FORK_CHANCE) {
+                const Side = Rng:NextNumber() < 0.5 ? -1 : 1
+                Vein(Next, Turned + Side * Rng:NextNumber(0.5, 1.0), (Length - Travelled) * Rng:NextNumber(0.35, 0.6), Thin * 0.6, Along + Travelled + Step, Depth + 1)
+            }
+            At = Next
+            Ground = NextGround
+            Travelled += Step
+        }
+    }
+    for(i = 1, MAIN_CRACKS) {
+        const Heading = (i / MAIN_CRACKS) * math.pi * 2 + Rng:NextNumber(-0.25, 0.25)
+        Vein(Center, Heading, RADIUS * Rng:NextNumber(0.85, 1.05), Rng:NextNumber(CRACK_WIDTH[1], CRACK_WIDTH[2]), 0, 0)
+    }
+    return Cracks
+}
+
+-- Each crack drawn out as far as the front has come (studs along its vein from the blade)
+function GrowCracks(Cracks: Crack[], Front: number) {
+    for(const Crack of Cracks) {
+        const Share = math.clamp((Front - Crack.From) / (Crack.To - Crack.From), 0, 1)
+        if(Share <= 0) continue
+        const Way = Crack.B - Crack.A
+        const Tip = Crack.A + Way * Share
+        const Length = Crack.Length * Share
+        if(Length < 1e-3) continue
+        Crack.Core.Size = Vector3.new(Crack.Width, 0.12, Length)
+        Crack.Core.CFrame = CFrame.lookAt((Crack.A + Tip) / 2, Tip)
+        if(Crack.Glow) {
+            Crack.Glow.Size = Vector3.new(Crack.Width * GLOW_WIDEN, 0.05, Length + Crack.Width)
+            Crack.Glow.CFrame = CFrame.lookAt((Crack.A + Tip) / 2 - UP * 0.03, Tip - UP * 0.03)
+        }
+    }
+}
+
+-- How every crack looks now: the vein's colour and how see-through it and its glow are. Only the
+-- ones the front has reached are shown
+function PaintCracks(Cracks: Crack[], Front: number, Color: Color3, CoreTransparency: number, GlowTransparency: number) {
+    for(const Crack of Cracks) {
+        if(Front < Crack.From) continue
+        Crack.Core.Color = Color
+        Crack.Core.Transparency = CoreTransparency
+        if(Crack.Glow) Crack.Glow.Transparency = GlowTransparency
+    }
+}
+
+-- One-off pieces -------------------------------------------------------------------------------
+
+-- A ball swelling from From to To across over Time, Color, fading out
+function Swell(At: Vector3, From: number, To: number, Time: number, Color: Color3, Transparency: number, Material: Enum.Material = Enum.Material.Neon, Style: Enum.EasingStyle = Enum.EasingStyle.Quart) {
+    const Ball = NewPart(Enum.PartType.Ball, Vector3.one * From, Color, Material, Transparency)
+    Ball.CFrame = CFrame.new(At)
+    Tween(Ball, Time, { Size: Vector3.one * To, Transparency: 1 }, Style)
+    Debris:AddItem(Ball, Time)
+}
+
+-- A flat disc thrown out along the ground from At
+function Shockwave(At: Vector3, From: number, To: number, Time: number, Color: Color3, Transparency: number, Thick: number = 0.3) {
+    const Disc = FlatDisc(At + UP * 0.2, From, Thick, Color, Transparency)
+    Tween(Disc, Time, { Size: Vector3.new(Thick * 0.3, To, To), Transparency: 1 }, Enum.EasingStyle.Quart)
+    Debris:AddItem(Disc, Time)
+}
+
+-- A ring (Assets.Models.Effects.Wave) rolling out along the ground from At, turning as it goes
+function Ring(At: Vector3, From: number, To: number, Time: number, Color: Color3, Transparency: number, Height: number = 1.5) {
+    const Part = Mesh("Wave", Color, Transparency)
+    if(not Part) return
+    Part.Size = Vector3.new(From, Height, From)
+    Part.CFrame = CFrame.new(At + UP * (Height / 2)) * CFrame.Angles(0, math.random() * math.pi * 2, 0)
+    Tween(Part, Time, { Size: Vector3.new(To, Height * 0.3, To), Transparency: 1, CFrame: Part.CFrame * CFrame.Angles(0, math.rad(80), 0) }, Enum.EasingStyle.Quart)
+    Debris:AddItem(Part, Time)
+}
+
+-- A flat swirl (Assets.Models.Effects.WindSwirl) opening out on the ground, spinning
+function GroundSwirl(At: Vector3, From: number, To: number, Time: number, Color: Color3, Transparency: number) {
+    const Part = Mesh("WindSwirl", Color, Transparency)
+    if(not Part) return
+    Part.Size = Vector3.new(From, 0.6, From)
+    Part.CFrame = CFrame.new(At + UP * 0.4) * CFrame.Angles(0, math.random() * math.pi * 2, 0)
+    Tween(Part, Time, { Size: Vector3.new(To, 0.3, To), Transparency: 1, CFrame: Part.CFrame * CFrame.Angles(0, math.rad(-140), 0) }, Enum.EasingStyle.Quad)
+    Debris:AddItem(Part, Time)
+}
+
+-- A dome (Assets.Models.Effects.WindBomb) thrown up and out from At
+function Dome(At: Vector3, To: number, Time: number, Color: Color3, Transparency: number) {
+    const Part = Mesh("WindBomb", Color, Transparency)
+    if(not Part) return
+    Part.Size = Vector3.new(4, 2, 4)
+    Part.CFrame = CFrame.new(At)
+    Tween(Part, Time, { Size: Vector3.new(To, To * 0.5, To), Transparency: 1, CFrame: CFrame.new(At + UP * (To * 0.2)) * CFrame.Angles(0, math.rad(60), 0) }, Enum.EasingStyle.Quart)
+    Debris:AddItem(Part, Time)
+}
+
+-- A spout of fire out of the ground at At: a spike of red light shooting up, a ball of fire at its
+-- foot, a few stones and sparks thrown
+function Spout(At: Vector3, Rng: Random, Fire: ParticleEmitter | nil, Holder: Attachment | nil) {
+    const Height = Rng:NextNumber(14, 38)
+    const Across = Rng:NextNumber(1.1, 2.2)
+    const [Start, StartSize] = Upright(At, 0.1, Across)
+    const Spike = NewPart(Enum.PartType.Cylinder, StartSize, Rng:NextNumber() < 0.3 ? HOT : RED, Enum.Material.Neon, 0.1)
+    Spike.CFrame = Start
+    const [Goal, GoalSize] = Upright(At, Height, Across * 0.25)
+    Tween(Spike, 0.12, { CFrame: Goal, Size: GoalSize }, Enum.EasingStyle.Quad)
+    task.delay(0.12, () => {
+        if(Spike.Parent == nil) return
+        const [Out, OutSize] = Upright(At + UP * Height * 0.4, Height * 0.8, 0.05)
+        Tween(Spike, 0.3, { CFrame: Out, Size: OutSize, Transparency: 1 }, Enum.EasingStyle.Quad)
+    })
+    Debris:AddItem(Spike, 0.45)
+    Swell(At + UP * 0.5, 1, Rng:NextNumber(5, 9), 0.35, RED, 0.15, Enum.Material.Neon, Enum.EasingStyle.Quad)
+    if(Fire and Holder) {
+        Holder.WorldPosition = At + UP * 0.5
+        Fire:Emit(3)
+    }
+}
+
+-- A small spout, for a wave of fire rolling out: a spike and a ball of fire
+function WaveSpout(At: Vector3, Rng: Random) {
+    const Height = Rng:NextNumber(7, 16)
+    const Across = Rng:NextNumber(1.2, 2)
+    const [Start, StartSize] = Upright(At, 0.1, Across)
+    const Spike = NewPart(Enum.PartType.Cylinder, StartSize, Rng:NextNumber() < 0.35 ? HOT : RED, Enum.Material.Neon, 0.1)
+    Spike.CFrame = Start
+    const [Goal, GoalSize] = Upright(At, Height, Across * 0.3)
+    Tween(Spike, 0.1, { CFrame: Goal, Size: GoalSize }, Enum.EasingStyle.Quad)
+    task.delay(0.1, () => {
+        if(Spike.Parent == nil) return
+        const [Out, OutSize] = Upright(At + UP * Height * 0.4, Height * 0.7, 0.05)
+        Tween(Spike, 0.25, { CFrame: Out, Size: OutSize, Transparency: 1 }, Enum.EasingStyle.Quad)
+    })
+    Debris:AddItem(Spike, 0.4)
+    Swell(At + UP * 0.5, 1, Rng:NextNumber(3, 5.5), 0.3, RED, 0.2, Enum.Material.Neon, Enum.EasingStyle.Quad)
+}
+
+-- The world --------------------------------------------------------------------------------------
+
+type World = {
+    -- Called off: everything fades out at once
+    Cancel: () => void,
+}
+
+-- Everything in the world, on the clock Now gives (seconds from the press). Caster: its model if
+-- this client has it; Start: where it stood, facing the way it jumps; Apex: the top of the jump;
+-- Land: where its root comes down; Center: where the blade goes in, on the ground
+function PlayWorld(Id: number, Now: () => number, Caster: Model | nil, Start: CFrame, Apex: Vector3, Land: Vector3, Center: Vector3): World {
+    const Rng = Random.new(Id)
+    const Made: Instance[] = []
+    const Keep = <T extends Instance>(Item: T): T => {
+        Made:push(Item)
+        return Item
+    }
+    const Forward = Start.LookVector
+    const GroundPart = (): BasePart | nil => {
+        const Hit = workspace:Raycast(Center + UP * 3, Vector3.new(0, -8, 0), MapParams())
+        return Hit and Hit.Instance:IsA("BasePart") ? Hit.Instance : nil
+    }
+
+    -- What holds the explosion's light and particles: an unseen part over the blade
+    const Host = Keep(NewPart(Enum.PartType.Block, Vector3.one, RED, Enum.Material.SmoothPlastic, 1))
+    Host.CFrame = CFrame.new(Center + UP * 2)
+    const Light = Instance.new("PointLight")
+    Light.Color = RED
+    Light.Range = 8
+    Light.Brightness = 0
+    Light.Shadows = false
+    Light.Parent = Host
+    const BurstAt = Instance.new("Attachment")
+    -- Its front up: what the original emits toward its front goes up
+    BurstAt.CFrame = CFrame.lookAt(Vector3.zero, UP, Vector3.zAxis)
+    BurstAt.Parent = Host
+    const Blast = MakeBurst(BurstAt, 2.4, 1.8)
+    const Final = MakeBurst(BurstAt, 3.4, 2.4)
+    -- Poured out of the pillar while it lasts
+    const Column = Instance.new("Attachment")
+    Column.CFrame = CFrame.lookAt(Vector3.zero, UP, Vector3.zAxis)
+    Column.Parent = Host
+    const Pouring: ParticleEmitter[] = []
+    const Pour = (Path: string[], Color: ColorSequence | nil, Size: number, Speed: number, Rate: number, Spread: number) => {
+        const Made = Emitter(Path, Column, Color, Size, Speed)
+        if(not Made) return
+        Made.Rate = Rate
+        Made.EmissionDirection = Enum.NormalId.Front
+        Made.SpreadAngle = Vector2.new(Spread, Spread)
+        Made.Acceleration = Vector3.new(0, 12, 0)
+        Pouring:push(Made)
+    }
+    Pour([...DIVINE, "Fire3"], ColorSequence.new(Color3.fromRGB(255, 40, 20), Color3.fromRGB(255, 150, 80)), 2.6, 2.2, 45, 18)
+    Pour([...DIVINE, "MainSmoke"], ColorSequence.new([
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(150, 10, 0)),
+        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(25, 3, 0)),
+        ColorSequenceKeypoint.new(1, Color3.new(0, 0, 0)),
+    ]), 2.4, 2.5, 18, 25)
+    Pour([...DIVINE, "Embers"], ColorSequence.new(Color3.fromRGB(255, 80, 30), Color3.fromRGB(255, 0, 0)), 1.2, 1.6, 70, 60)
+    Pour([...GTF, "Smoke"], ColorSequence.new(Color3.fromRGB(80, 15, 10)), 3, 1, 25, 30)
+    -- Embers and wisps rising out of the cracks, over all of the ground they cover
+    const Area = Keep(NewPart(Enum.PartType.Block, Vector3.new(RADIUS * 1.7, 0.5, RADIUS * 1.7), RED, Enum.Material.SmoothPlastic, 1))
+    Area.CFrame = CFrame.new(Center + UP * 0.5)
+    const Rising: ParticleEmitter[] = []
+    const Rise = (Path: string[], Color: ColorSequence | nil, Size: number, Speed: number, Rate: number) => {
+        const Made = Emitter(Path, Area, Color, Size, Speed)
+        if(not Made) return
+        Made.Shape = Enum.ParticleEmitterShape.Box
+        Made.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+        Made.EmissionDirection = Enum.NormalId.Top
+        Made.SpreadAngle = Vector2.new(12, 12)
+        Made.Acceleration = Vector3.new(0, 6, 0)
+        Made.Rate = Rate
+        Rising:push(Made)
+    }
+    Rise([...DIVINE, "Embers"], ColorSequence.new(Color3.fromRGB(255, 90, 40), Color3.fromRGB(255, 10, 0)), 0.5, 0.25, 60)
+    Rise([...DIVINE, "MainSmoke"], ColorSequence.new(Color3.fromRGB(110, 10, 5), Color3.new(0, 0, 0)), 0.7, 0.15, 10)
+    -- Each spout's sparks, moved to it as it comes
+    const SpoutAt = Instance.new("Attachment")
+    SpoutAt.CFrame = CFrame.lookAt(Vector3.zero, UP, Vector3.zAxis)
+    SpoutAt.Parent = workspace.Terrain
+    Keep(SpoutAt)
+    const SpoutFire = Emitter([...GTF, "FStars"], SpoutAt, nil, 0.8, 0.6)
+
+    const Cracks = MakeCracks(Center, Rng)
+    for(const Crack of Cracks) {
+        Keep(Crack.Core)
+        if(Crack.Glow) Keep(Crack.Glow)
+    }
+    let FrontEnd = 0
+    for(const Crack of Cracks) FrontEnd = math.max(FrontEnd, Crack.To)
+    -- The scorch under the cracks, black, and its red glow over it, each Flat.ExplCracks' decal
+    const Scorch = Keep(NewPart(Enum.PartType.Block, Vector3.new(4, 4, 0.01), CHAR, Enum.Material.SmoothPlastic, 1))
+    Scorch.CFrame = CFrame.lookAt(Center + UP * 0.03, Center + UP * 2, Forward)
+    const Decals: Decal[] = []
+    const CrackDecal = EffectModels:FindFirstChild("Flat")?:FindFirstChild("ExplCracks")?:FindFirstChild("Crack")
+    if(CrackDecal and CrackDecal:IsA("Decal")) {
+        for(const [Color, Transparency] of [[Color3.new(0, 0, 0), 0.1], [RED, 1]] as [Color3, number][]) {
+            const Copy = CrackDecal:Clone()
+            Copy.Color3 = Color
+            Copy.Transparency = Transparency
+            Copy.ZIndex = Decals.length + 1
+            Copy.Parent = Scorch
+            Decals:push(Copy)
+        }
+    }
+    const ScorchSize = RADIUS * SCORCH_SHARE
+
+    -- Pieces of the explosion that last, made as it goes off
+    let Pillar: Part[] = []
+    let Swirls: BasePart[] = []
+    let Spikes: BasePart | nil = nil
+    let EdgeRing: BasePart | nil = nil
+    let Glint: Part | nil = nil
+    let Streak: Part | nil = nil
+    let Mark: Part | nil = nil
+    let Heart: Part | nil = nil
+    let Shake: CameraShake | nil = nil
+
+    const Fired: { [string]: boolean } = {}
+    const Once = (Name: string, At: number, Run: () => void) => {
+        if(Fired[Name] or Now() < At) return
+        Fired[Name] = true
+        Run()
+    }
+    -- Waves of fire rolling out over the ground: each from From to To studs out over Time from At,
+    -- Done: how far out its last ring of spouts was
+    type Wave = { At: number, From: number, To: number, Time: number, Done: number }
+    let Waves: Wave[] = []
+    const StartWave = (From: number, To: number, Time: number) => {
+        Waves:push({ At: Now(), From: From, To: To, Time: Time, Done: From - WAVE_STEP })
+        -- Its front, a ring of light rolling out with it
+        Ring(Center, From * 2, To * 2, Time * 1.1, RED, 0.15, 3)
+        Shockwave(Center, From * 2, To * 2, Time, HOT, 0.55, 0.15)
+    }
+    const RollWaves = () => {
+        if(Waves.length == 0) return
+        const Kept: Wave[] = []
+        const Params = MapParams()
+        for(const Wave of Waves) {
+            const Share = math.clamp((Now() - Wave.At) / Wave.Time, 0, 1)
+            const Out = Lerp(Wave.From, Wave.To, EaseOut(Share))
+            while(Wave.Done + WAVE_STEP <= Out) {
+                Wave.Done += WAVE_STEP
+                const Far = math.max(Wave.Done, 1)
+                const Count = math.max(math.floor(2 * math.pi * Far / WAVE_GAP), 4)
+                const Offset = Rng:NextNumber(0, math.pi * 2)
+                for(i = 1, Count) {
+                    const Angle = Offset + (i + Rng:NextNumber(-0.3, 0.3)) / Count * math.pi * 2
+                    const Spot = Center + Vector3.new(math.cos(Angle) * Far, 0, math.sin(Angle) * Far)
+                    const Hit = workspace:Raycast(Spot + UP * 6, Vector3.new(0, -14, 0), Params)
+                    WaveSpout(Hit ? Hit.Position : Spot, Rng)
+                }
+            }
+            if(Share < 1) Kept:push(Wave)
+        }
+        Waves = Kept
+    }
+    let Ticks = 0
+    let SinceSpout = 0
+    let SinceHop = 0
+    let Bump = 0
+    let Connection: RBXScriptConnection | nil = nil
+    let Over = false
+
+    const Cleanup = () => {
+        if(Over) return
+        Over = true
+        Connection?:Disconnect()
+        if(Shake) StopShake(Shake, 0.3)
+        for(const Item of Made) Item:Destroy()
+        for(const Part of Pillar) Part:Destroy()
+        for(const Part of Swirls) Part:Destroy()
+        Spikes?:Destroy()
+        EdgeRing?:Destroy()
+        Glint?:Destroy()
+        Streak?:Destroy()
+        Mark?:Destroy()
+        Heart?:Destroy()
+    }
+
+    -- The pillar's three layers at Share of their width, Hot of the way to white
+    const SetPillar = (Share: number, Hot: number) => {
+        const Widths = [PILLAR_SHELL, PILLAR_FIRE, PILLAR_CORE]
+        for(i = 1, Pillar.length) {
+            const [Place, Size] = Upright(Center - UP * 2, PILLAR_HEIGHT, PILLAR_SIZE * Widths[i] * Share)
+            Pillar[i].CFrame = Place
+            Pillar[i].Size = Size
+        }
+        if(Pillar[2]) Pillar[2].Color = RED:Lerp(HOT, Hot)
+    }
+
+    -- A blast out of the blade, Big times the first's size
+    const Explode = (Big: number, Burst: Burst) => {
+        const Ground = GroundPart()
+        -- Its heart, as big as the pillar
+        Swell(Center + UP * 2, 3, PILLAR_SIZE * 1.1 * Big, 0.45, WHITE, 0)
+        Swell(Center + UP * 2, 2, PILLAR_SIZE * 0.8 * Big, 0.7, RED, 0.1)
+        -- Thrown out over all it reaches, and a little past
+        Swell(Center, 4, RADIUS * 1.5 * Big, 0.6, RED, 0.35, Enum.Material.ForceField)
+        Dome(Center, RADIUS * 1.7 * Big, 0.65, RED, 0.25)
+        Shockwave(Center, 4, RADIUS * 2.1 * Big, 0.45, RED, 0.1)
+        task.delay(0.06, () => Shockwave(Center, 3, RADIUS * 2.5 * Big, 0.5, HOT, 0.4, 0.15))
+        for(const Share of [0.5, 0.8, 1.05]) Ring(Center, PILLAR_SIZE * 0.3, RADIUS * 2 * Share * Big, 0.5 + 0.2 * Share, RED, 0.2, 2.5)
+        GroundSwirl(Center, PILLAR_SIZE * 0.4, RADIUS * 1.8 * Big, 0.7, RED, 0.3)
+        EmitBurst(Burst, 1)
+        -- The ground torn up: chunks round the rim and in, stones thrown
+        Chunks(CFrame.lookAt(Center + UP, Center), 3, PILLAR_SIZE * 0.45, 6, 1)
+        Chunks(CFrame.lookAt(Center + UP, Center), 4.5 * Big, RADIUS * 1.0 * Big, 6, 1.5)
+        for(_ = 1, math.round(50 * Big)) {
+            const Out = Rng:NextNumber(0, RADIUS * 0.9)
+            const Angle = Rng:NextNumber(0, math.pi * 2)
+            const From = Center + Vector3.new(math.cos(Angle) * Out, 0.5, math.sin(Angle) * Out)
+            const Way = Vector3.new(math.cos(Angle) * Rng:NextNumber(0.2, 0.8), Rng:NextNumber(0.9, 2.2), math.sin(Angle) * Rng:NextNumber(0.2, 0.8))
+            Rubble(From, Way * Big, Ground, Rng, [0.8, 3])
+        }
+        Light.Brightness = 18 * Big
+        Light.Range = 60 * Big
+        ShakeNear(Center, 140 * Big, 9 * Big, 9, 0, 1.2, Vector3.new(0.5, 0.6, 0.5), Vector3.new(1.2, 0.8, 1.6))
+    }
+
+    const Step = (Delta: number) => {
+        const Cut = Now()
+        RollWaves()
+
+        -- The jump: dust and a red ring where it springs from
+        Once("Takeoff", Times.Takeoff, () => {
+            const Feet = Start.Position - UP * 2.8
+            Ring(Feet, 3, 22, 0.5, Color3.fromRGB(200, 190, 180), 0.3, 1.2)
+            Shockwave(Feet, 2, 16, 0.35, RED, 0.2, 0.2)
+            const Like = workspace:Raycast(Start.Position, Vector3.new(0, -8, 0), MapParams())?.Instance
+            for(_ = 1, 8) {
+                const Angle = Rng:NextNumber(0, math.pi * 2)
+                Rubble(Feet + UP * 0.5, Vector3.new(math.cos(Angle) * 0.3, Rng:NextNumber(0.4, 0.9), math.sin(Angle) * 0.3), Like and Like:IsA("BasePart") ? Like : nil, Rng, [0.4, 1.2])
+            }
+            ShakeNear(Feet, 40, 4, 10, 0, 0.4, Vector3.new(0.2, 0.3, 0.2), Vector3.new(0.4, 0.3, 0.4))
+        })
+
+        -- The top of the jump: a red glint off the blade, a star of light
+        Once("Glint", Times.Apex + 0.1, () => {
+            const Sword = Caster?:FindFirstChild("GTSword")?:FindFirstChild("Sword")
+            const At = Sword and Sword:IsA("BasePart") ? Sword.Position : ExplosionRootAt(Cut, Start.Position, Apex, Land)
+            const Star = NewPart(Enum.PartType.Block, Vector3.new(0.3, 0.3, 0.3), HOT, Enum.Material.Neon, 0)
+            Star.CFrame = CFrame.new(At)
+            const Cross = NewPart(Enum.PartType.Block, Vector3.new(0.3, 0.3, 0.3), RED, Enum.Material.Neon, 0)
+            Cross.CFrame = CFrame.new(At) * CFrame.Angles(0, 0, math.pi / 2)
+            Tween(Star, 0.18, { Size: Vector3.new(0.25, 0.25, 14) }, Enum.EasingStyle.Quad)
+            Tween(Cross, 0.18, { Size: Vector3.new(0.25, 0.25, 9) }, Enum.EasingStyle.Quad)
+            task.delay(0.18, () => {
+                Tween(Star, 0.25, { Size: Vector3.new(0.05, 0.05, 2), Transparency: 1 })
+                Tween(Cross, 0.25, { Size: Vector3.new(0.05, 0.05, 1), Transparency: 1 })
+            })
+            Debris:AddItem(Star, 0.45)
+            Debris:AddItem(Cross, 0.45)
+            Swell(At, 0.5, 5, 0.35, RED, 0.2)
+            Glint = Star
+        })
+
+        -- The dive: a streak of red light left all the way down, and a glow growing where it lands
+        if(Cut >= Times.Dive and Cut < Times.Impact) {
+            const Top = Apex + UP * HANG_RISE
+            const At = ExplosionRootAt(Cut, Start.Position, Apex, Land)
+            const Length = math.max((Top - At).Magnitude, 0.1)
+            if(not Streak) {
+                Streak = NewPart(Enum.PartType.Cylinder, Vector3.new(0.1, 1.4, 1.4), RED, Enum.Material.Neon, 0.15)
+                const Core = NewPart(Enum.PartType.Cylinder, Vector3.new(0.1, 0.5, 0.5), HOT, Enum.Material.Neon, 0)
+                Core.Name = "Core"
+                Core.Parent = Streak
+                Mark = FlatDisc(Center + UP * 0.08, 1, 0.1, RED, 0.5)
+            }
+            const [Place, Size] = Upright(At, Length, 1.4)
+            Streak.CFrame = Place
+            Streak.Size = Size
+            const Core = Streak:FindFirstChild("Core") as Part | nil
+            if(Core) {
+                Core.CFrame = Place
+                Core.Size = Vector3.new(Length, 0.5, 0.5)
+            }
+            const Share = (Cut - Times.Dive) / (Times.Impact - Times.Dive)
+            if(Mark) Mark.Size = Vector3.new(0.1, 2 + 10 * Share, 2 + 10 * Share)
+        }
+
+        -- The landing: a flash and a ground hit, and the cracks start out from the blade
+        Once("Impact", Times.Impact, () => {
+            if(Streak) {
+                const Gone = Streak
+                Streak = nil
+                Tween(Gone, 0.35, { Size: Vector3.new(Gone.Size.X, 0.05, 0.05), Transparency: 1 })
+                const Core = Gone:FindFirstChild("Core")
+                if(Core and Core:IsA("BasePart")) Tween(Core, 0.35, { Size: Vector3.new(Gone.Size.X, 0.02, 0.02), Transparency: 1 })
+                Debris:AddItem(Gone, 0.35)
+            }
+            if(Mark) {
+                const Gone = Mark
+                Mark = nil
+                Tween(Gone, 0.3, { Transparency: 1 })
+                Debris:AddItem(Gone, 0.3)
+            }
+            Swell(Center + UP, 1, 16, 0.3, WHITE, 0)
+            Swell(Center + UP, 2, 28, 0.45, RED, 0.3, Enum.Material.ForceField)
+            Shockwave(Center, 2, 34, 0.4, RED, 0.15)
+            Ring(Center, 4, 40, 0.6, RED, 0.2, 2)
+            PlayImpactEffect("Ground", CFrame.lookAt(Center, Center + UP), GroundPart())
+            Light.Brightness = 6
+            Light.Range = 24
+            Heart = NewPart(Enum.PartType.Ball, Vector3.one * 0.5, RED, Enum.Material.Neon, 0.2)
+            Heart.CFrame = CFrame.new(Center + UP * 0.3)
+            for(const Emitter of Rising) Emitter.Enabled = true
+            ShakeNear(Center, 90, 10, 12, 0, 0.5, Vector3.new(0.3, 0.5, 0.3), Vector3.new(0.8, 0.5, 1.2))
+        })
+
+        -- The cracks running out and burning hotter until it explodes
+        if(Cut >= Times.Impact and Cut < Times.Explode) {
+            const Since = Cut - Times.Impact
+            const Front = FrontEnd * EaseOut(Since / CRACK_SPREAD)
+            GrowCracks(Cracks, Front)
+            const Heat = math.clamp((Since - CRACK_SPREAD * 0.5) / (Times.Explode - Times.Impact - CRACK_SPREAD * 0.5), 0, 1)
+            const Throb = 0.5 + 0.5 * math.sin(Cut * (14 + 30 * Heat))
+            PaintCracks(Cracks, Front, RED:Lerp(HOT, Heat * Heat * 0.75 + Throb * 0.12), 0.05, Lerp(0.82, 0.4, Heat) - Throb * 0.08)
+            Scorch.Size = Vector3.new(1, 1, 0) * (4 + (ScorchSize - 4) * EaseOut(Since / CRACK_SPREAD)) + Vector3.new(0, 0, 0.01)
+            if(Decals[2]) Decals[2].Transparency = Lerp(0.85, 0.25, Heat) - Throb * 0.1
+            Light.Brightness = Lerp(3, 9, Heat) + Throb * 2
+            Light.Range = Lerp(24, 50, Heat)
+            if(Heart) {
+                -- Swelling, throbbing faster, drawn in a little just before it goes
+                const Pull = Cut > Times.Explode - 0.2 ? 1 - (Cut - (Times.Explode - 0.2)) / 0.2 * 0.6 : 1
+                Heart.Size = Vector3.one * (1 + 4.5 * Heat * Heat) * (1 + 0.15 * Throb) * Pull
+                Heart.Color = RED:Lerp(HOT, Heat * 0.8)
+            }
+            -- The ground trembling: stones hopping over it
+            SinceHop += Delta
+            while(SinceHop >= 0.09) {
+                SinceHop -= 0.09
+                const Out = Rng:NextNumber(0, RADIUS)
+                const Angle = Rng:NextNumber(0, math.pi * 2)
+                Rubble(Center + Vector3.new(math.cos(Angle) * Out, 0.4, math.sin(Angle) * Out), Vector3.new(0, Rng:NextNumber(0.15, 0.35 + 0.4 * Heat), 0), GroundPart(), Rng, [0.3, 1])
+            }
+        }
+
+        -- The edge of what it catches: a faint ring, once the cracks are out
+        Once("Edge", Times.Impact + CRACK_SPREAD * 0.6, () => {
+            const Part = Mesh("Wave", RED, 1)
+            if(not Part) return
+            Part.Size = Vector3.new(RADIUS * 2, 0.8, RADIUS * 2)
+            Part.CFrame = CFrame.new(Center + UP * 0.4)
+            Tween(Part, 0.4, { Transparency: 0.55 })
+            EdgeRing = Part
+        })
+        if(EdgeRing and Cut < Times.Final) EdgeRing.CFrame = EdgeRing.CFrame * CFrame.Angles(0, Delta * 0.6, 0)
+
+        -- It explodes
+        Once("Explode", Times.Explode, () => {
+            GrowCracks(Cracks, math.huge)
+            Heart?:Destroy()
+            Heart = nil
+            Explode(1, Blast)
+            StartWave(PILLAR_SIZE * 0.4, RADIUS, 0.65)
+            -- The pillar: a shell, its fire and a white-hot core, thrown up out of the blade
+            const Shell = NewPart(Enum.PartType.Cylinder, Vector3.one, RED, Enum.Material.ForceField, 0.35)
+            const Fire = NewPart(Enum.PartType.Cylinder, Vector3.one, RED, Enum.Material.Neon, 0.15)
+            const Core = NewPart(Enum.PartType.Cylinder, Vector3.one, HOT, Enum.Material.Neon, 0)
+            Pillar = [Shell, Fire, Core]
+            SetPillar(0.1, 1)
+            -- Its vortex, wound round it, narrower as it goes up
+            for(i = 1, 4) {
+                const Part = Mesh("Swirl", RED, 0.45 + 0.08 * i)
+                if(not Part) continue
+                const Across = PILLAR_SIZE * (1.35 - 0.2 * i)
+                Part.Size = Vector3.new(Across, 9, Across)
+                Part.CFrame = CFrame.new(Center + UP * (3 + 11 * (i - 1)))
+                Swirls:push(Part)
+            }
+            -- A crown of spikes thrown up round it
+            const Crown = Mesh("GroundSpikes", RED, 0.25)
+            if(Crown) {
+                Crown.Size = Vector3.new(PILLAR_SIZE * 1.0, 1, PILLAR_SIZE * 1.0)
+                Crown.CFrame = CFrame.new(Center - UP * 3)
+                Tween(Crown, 0.14, { Size: Vector3.new(PILLAR_SIZE * 1.1, 16, PILLAR_SIZE * 1.1), CFrame: CFrame.new(Center + UP * 5) }, Enum.EasingStyle.Back)
+                Spikes = Crown
+            }
+            if(Decals[2]) Decals[2].Transparency = 0.15
+            for(const Emitter of Pouring) Emitter.Enabled = true
+            for(const Emitter of Rising) Emitter.Rate *= 2
+            -- Felt all through by whoever is close
+            if(InRange(Center, RADIUS * 3)) Shake = StartShake(2.2, 14, 0.1, Vector3.new(0.25, 0.25, 0.25), Vector3.new(0.6, 0.4, 0.6))
+        })
+
+        -- While it explodes: a pulse with every hit, spouts of fire all over the ground
+        if(Cut >= Times.Explode and Cut < Times.Final) {
+            const Since = Cut - Times.Explode
+            while(Ticks < TICKS and Since >= Ticks * HIT_INTERVAL) {
+                Ticks += 1
+                if(Ticks == 1) continue
+                Ring(Center, RADIUS * 0.3, RADIUS * 2.1, 0.4, RED, 0.35, 1.5)
+                if(Ticks % 2 == 0) GroundSwirl(Center, RADIUS * 0.5, RADIUS * 1.9, 0.5, RED, 0.45)
+                Bump = 1
+                if(Ticks % 3 == 0) EmitBurst(Blast, 0.15)
+                -- Again and again, a wave of fire rolling out to the edge
+                if(Ticks % 4 == 1) StartWave(PILLAR_SIZE * 0.5, RADIUS, 0.8)
+            }
+            Bump *= (1 - 0.12) ^ (Delta * 60)
+            const Grow = EaseOut(Since / 0.2)
+            const Throb = 0.5 + 0.5 * math.sin(Cut * 22)
+            -- Drawn in, white-hot, just before the last blast
+            const Squeeze = Cut > Times.Final - 0.22 ? (Cut - (Times.Final - 0.22)) / 0.22 : 0
+            SetPillar((0.1 + 0.9 * Grow) * (1 + 0.06 * Throb + 0.2 * Bump) * (1 - 0.7 * Squeeze), math.max(1 - Since / 0.4, 0) * 0.8 + Squeeze)
+            for(i = 1, Swirls.length) {
+                const Part = Swirls[i]
+                Part.CFrame = CFrame.new(Center + UP * (3 + 11 * (i - 1) + 2 * math.sin(Cut * 3 + i))) * CFrame.Angles(0, Cut * (4 + i) * (i % 2 == 0 ? -1 : 1) * (1 + 2 * Squeeze), 0)
+            }
+            PaintCracks(Cracks, math.huge, HOT:Lerp(RED, math.clamp(Since / 0.6, 0, 1) * (1 - Squeeze) * (1 - 0.3 * Bump)), 0, 0.35 - 0.15 * Bump)
+            Light.Brightness = 8 + 4 * Throb + 6 * Bump + 10 * Squeeze
+            Light.Range = 55 + 10 * Bump
+            SinceSpout += Delta
+            while(SinceSpout >= ERUPT_EVERY) {
+                SinceSpout -= ERUPT_EVERY
+                const Out = RADIUS * math.sqrt(Rng:NextNumber())
+                const Angle = Rng:NextNumber(0, math.pi * 2)
+                const Spot = Center + Vector3.new(math.cos(Angle) * Out, 0, math.sin(Angle) * Out)
+                const Hit = workspace:Raycast(Spot + UP * 6, Vector3.new(0, -14, 0), MapParams())
+                Spout(Hit ? Hit.Position : Spot, Rng, SpoutFire, SpoutAt)
+            }
+        }
+
+        -- The last blast, then everything burning out
+        Once("Final", Times.Final, () => {
+            Explode(1.5, Final)
+            StartWave(5, RADIUS * 1.1, 0.5)
+            Swell(Center + UP * 4, 4, RADIUS * 2.2, 0.8, RED, 0.3, Enum.Material.ForceField)
+            for(const Part of Pillar) {
+                const [Place, Size] = Upright(Center - UP * 2, PILLAR_HEIGHT * 1.3, Part.Size.Y * 2.5)
+                Tween(Part, 0.45, { CFrame: Place, Size: Size, Transparency: 1 }, Enum.EasingStyle.Quart)
+                Debris:AddItem(Part, 0.45)
+            }
+            Pillar = []
+            for(const Part of Swirls) {
+                Tween(Part, 0.4, { Size: Part.Size * 2.2, Transparency: 1 }, Enum.EasingStyle.Quart)
+                Debris:AddItem(Part, 0.4)
+            }
+            Swirls = []
+            if(Spikes) {
+                const Crown = Spikes
+                Spikes = nil
+                Tween(Crown, 0.8, { Size: Vector3.new(Crown.Size.X * 1.15, 1, Crown.Size.Z * 1.15), CFrame: CFrame.new(Center - UP * 4), Transparency: 1 }, Enum.EasingStyle.Quad)
+                Debris:AddItem(Crown, 0.8)
+            }
+            if(EdgeRing) {
+                const Edge = EdgeRing
+                EdgeRing = nil
+                Tween(Edge, 0.5, { Size: Edge.Size * 1.6, Transparency: 1 }, Enum.EasingStyle.Quart)
+                Debris:AddItem(Edge, 0.5)
+            }
+            for(const Emitter of Pouring) Emitter.Enabled = false
+            for(const Emitter of Rising) Emitter.Rate /= 2
+            if(Shake) StopShake(Shake, 0.8)
+            Shake = nil
+            Tween(Light, 2, { Brightness: 0, Range: 10 }, Enum.EasingStyle.Quad)
+        })
+
+        -- Cooling: the cracks dark red, then black, then gone, the scorch last
+        if(Cut >= Times.Final) {
+            const Since = Cut - Times.Final
+            const Color = Since < 0.6 ? HOT:Lerp(RED, Since / 0.6) : RED:Lerp(DEEP_RED, math.clamp((Since - 0.6) / 1.2, 0, 1)):Lerp(CHAR, math.clamp((Since - 1.8) / 2.5, 0, 1))
+            const Fade = math.clamp((Since - 4.5) / 1.5, 0, 1)
+            PaintCracks(Cracks, math.huge, Color, Fade, math.clamp(0.35 + Since / 2.5, 0, 1))
+            if(Decals[2]) Decals[2].Transparency = math.clamp(0.15 + Since / 2, 0, 1)
+            if(Decals[1]) Decals[1].Transparency = Lerp(0.1, 1, math.clamp((Since - 7) / 2, 0, 1))
+            if(Since > 2.5) {
+                for(const Emitter of Rising) Emitter.Enabled = false
+            }
+            if(Since > 9.5) Cleanup()
+        }
+    }
+
+    Connection = RunService.RenderStepped:Connect(Step)
+    return {
+        Cancel: () => {
+            if(Over) return
+            Connection?:Disconnect()
+            Connection = nil
+            -- Everything fades out over a moment, then goes
+            for(const Item of Made) {
+                if(Item:IsA("BasePart")) Tween(Item, 0.3, { Transparency: 1 })
+                if(Item:IsA("ParticleEmitter")) Item.Enabled = false
+            }
+            for(const Emitter of Pouring) Emitter.Enabled = false
+            for(const Emitter of Rising) Emitter.Enabled = false
+            for(const Part of [...Pillar, ...Swirls]) Tween(Part, 0.3, { Transparency: 1 })
+            for(const Part of [Spikes, EdgeRing, Streak, Mark, Heart]) {
+                if(Part) Tween(Part, 0.3, { Transparency: 1 })
+            }
+            for(const Decal of Decals) Tween(Decal, 0.3, { Transparency: 1 })
+            task.delay(0.35, Cleanup)
+        },
+    }
+}
+
+-- The caster's cutscene ------------------------------------------------------------------------
+
+-- What the caster sees: the letterbox bars and the camera's shots, with flashes and shakes, all
+-- gone by Times.End. Gives back what puts it all back sooner (called off)
+function PlayViewer(Now: () => number, Start: CFrame, Apex: Vector3, Land: Vector3, Center: Vector3, Scale: number): () => void {
+    const Screen = OpenScreen(false)
+    const Forward = Start.LookVector
+    const Right = Forward:Cross(UP)
+    const From = Start.Position
+    const CasterAt = (Cut: number) => ExplosionRootAt(Cut, From, Apex, Land)
+    -- Round the blade, Angle radians from in front of it toward its right
+    const Around = (Angle: number) => Forward * math.cos(Angle) + Right * math.sin(Angle)
+
+    type Shot = { Shot: number, Eye: Vector3, Look: Vector3 }
+    const ShotAt = (Cut: number): Shot => {
+        const S = Scale
+        if(Cut < Times.Takeoff + 0.08) {
+            -- Low before it, as it crouches, pushing in
+            const Push = Smooth(Cut / Times.Takeoff)
+            return { Shot: 1, Eye: From + Forward * (6.5 - Push) * S - Right * 3 * S - UP * (1.4 + 0.3 * Push) * S, Look: From + UP * 0.4 * S }
+        }
+        if(Cut < Times.Apex) {
+            -- From the ground behind it, looking up after it as it shoots up
+            return { Shot: 2, Eye: From - Forward * 9 * S + Right * 5 * S - UP * 0.5 * S, Look: CasterAt(Cut) }
+        }
+        if(Cut < Times.Dive) {
+            -- Above and behind it at the top, the ground far below
+            const Turn = Smooth((Cut - Times.Apex) / (Times.Dive - Times.Apex))
+            const At = CasterAt(Cut)
+            return { Shot: 3, Eye: At + Right * (8 - 2 * Turn) + UP * (6 + Turn) - Forward * (7 - 2 * Turn), Look: At - UP * 2 }
+        }
+        if(Cut < Times.Impact) {
+            -- Right behind it on the way down, the ground rushing up
+            const At = CasterAt(Cut)
+            const Eye = At + UP * 9 - Forward * 4 + Right * 2.5
+            return { Shot: 4, Eye: Vector3.new(Eye.X, math.max(Eye.Y, Land.Y + 6), Eye.Z), Look: At - UP * 12 + Forward }
+        }
+        if(Cut < Times.Impact + 0.4) {
+            -- Low and close on the blade in the ground, the caster kneeling over it
+            return { Shot: 5, Eye: Center + Forward * 4.5 * S + Right * 3 * S + UP * 0.5 * S, Look: Center + UP * 1.2 * S - Forward * 0.8 * S }
+        }
+        if(Cut < Times.Explode) {
+            -- Round and over the cracks running out, closing in as they burn hotter
+            const Share = (Cut - Times.Impact - 0.4) / (Times.Explode - Times.Impact - 0.4)
+            const Eye = Center + Around(math.rad(35 + 35 * Share)) * RADIUS * Lerp(0.95, 0.65, Smooth(Share)) + UP * RADIUS * Lerp(0.35, 0.2, Share)
+            return { Shot: 6, Eye: Eye, Look: Center + UP * 1.5 }
+        }
+        -- Thrown back by it, wide, slowly round and up the pillar
+        const Share = math.clamp((Cut - Times.Explode) / (Times.End - Times.Explode), 0, 1)
+        const Back = Cut < Times.Final ? 1.55 : 1.8
+        const Eye = Center + Around(math.rad(80 + 45 * Share)) * RADIUS * Back + UP * RADIUS * Lerp(0.4, 0.6, Share)
+        return { Shot: Cut < Times.Final ? 7 : 8, Eye: Eye, Look: Center + UP * PILLAR_SIZE * Lerp(0.5, 0.75, Share) }
+    }
+
+    const Camera = workspace.CurrentCamera
+    let ReleaseCamera: (() => void) | nil = nil
+    let Released = false
+    const Release = () => {
+        if(Released) return
+        Released = true
+        ReleaseCamera?.()
+        CloseScreen(Screen)
+    }
+
+    let LastShot = 0
+    let Eye = Camera.CFrame.Position
+    let Look = Eye + Camera.CFrame.LookVector
+    let Punch = 0
+    const Flashed: { [string]: boolean } = {}
+    const FlashAt = (Name: string, At: number, Run: () => void) => {
+        if(Flashed[Name] or Now() < At) return
+        Flashed[Name] = true
+        Run()
+    }
+    ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta: number) => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Release()
+            return
+        }
+        const Want = ShotAt(Cut)
+        if(Want.Shot ~= LastShot) {
+            LastShot = Want.Shot
+            Eye = Want.Eye
+            Look = Want.Look
+        } else {
+            const Share = 1 - (1 - CAMERA_FOLLOW) ^ (Delta * 60)
+            Eye = Eye:Lerp(Want.Eye, Share)
+            Look = Look:Lerp(Want.Look, Share)
+        }
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = CFrame.lookAt(Eye, Look)
+        FlashAt("Impact", Times.Impact, () => {
+            FlashScreen(Screen, RED, 0.35, 0.4)
+            Punch = 12
+        })
+        FlashAt("Explode", Times.Explode, () => {
+            FlashScreen(Screen, WHITE, 0, 0.7)
+            Punch = 18
+        })
+        FlashAt("Final", Times.Final, () => {
+            FlashScreen(Screen, WHITE, 0, 1)
+            Punch = 24
+        })
+        Punch *= (1 - 0.1) ^ (Delta * 60)
+        -- Narrow as it rises out of sight, wide for the explosion
+        let Fov: number = BASE_FOV
+        if(Cut >= Times.Takeoff and Cut < Times.Apex) Fov = Lerp(BASE_FOV, 55, Smooth((Cut - Times.Takeoff) / (Times.Apex - Times.Takeoff)))
+        else if(Cut >= Times.Dive and Cut < Times.Impact) Fov = BASE_FOV + 15 * ((Cut - Times.Dive) / (Times.Impact - Times.Dive))
+        else if(Cut >= Times.Impact + 0.4 and Cut < Times.Explode) Fov = Lerp(BASE_FOV, 58, Smooth((Cut - Times.Impact - 0.4) / (Times.Explode - Times.Impact - 0.4)))
+        else if(Cut >= Times.Explode) Fov = BASE_FOV + 5
+        Camera.FieldOfView = Fov + Punch
+    })
+    return Release
+}
+
+-- Ends each one still playing, by the server's id
+const Playing: { [number]: () => void } = {}
+
+-- Id: the server's, which calls it off (the caster gone); StartedAt: when it was pressed (the
+-- server's time); CasterName and Caster: the caster's name and model (if this client has it);
+-- Start: where it stood, facing the way it jumps; Apex, Land: the top of the jump and where its
+-- root comes down; Center: where the blade goes into the ground; Scale: the caster's
+export function PlayGTFriskExplosion(Id: number, StartedAt: number, CasterName: string, Caster: Model | nil, Start: CFrame, Apex: Vector3, Land: Vector3, Center: Vector3, Scale: number) {
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(Now() > Times.Final) return
+    Playing[Id]?.()
+    const Viewer = Players.LocalPlayer.Name == CasterName
+    if(not Viewer and not InRange(Center, SHOW_RANGE)) return
+
+    const World = PlayWorld(Id, Now, Caster, Start, Apex, Land, Center)
+    const StopViewer = Viewer and Now() < Times.End ? PlayViewer(Now, Start, Apex, Land, Center, Scale) : nil
+    let Ended = false
+    const Stop = () => {
+        if(Ended) return
+        Ended = true
+        Playing[Id] = nil
+        ClearCancel(Id)
+        StopViewer?.()
+        World.Cancel()
+    }
+    Playing[Id] = Stop
+    OnCancel(Id, Stop)
+    -- Over by itself: the world plays out its own fading, the id let go
+    task.delay(Times.Final + 10 - Now(), () => {
+        if(Ended) return
+        Ended = true
+        Playing[Id] = nil
+        ClearCancel(Id)
+    })
+}

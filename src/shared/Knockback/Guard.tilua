@@ -1,0 +1,24 @@
+-- What a swing's hit comes to against a block (server/Combat/Block): blocked, broken (a
+-- BreakBlock hit, the finisher's), or perfectly blocked (the first swing's hit within
+-- PERFECT_WINDOW of the block going up, which pushes back and stuns the swinger). The server
+-- alone decides it and tells every client, the swinger's too, which only show it
+
+-- What the server shows each player's character's block as while it is up (its shield)
+export const SHIELD_NAME = "Block"
+
+-- A broken block pushes its blocker this far back from the attacker, over this long at one
+-- speed, and stuns them this long. Measured on the original (tools/ObserveKnockback): Vel 0.5
+-- studs a frame (30 studs a second), Linear for 0.5 s, no fall or slide
+export const BREAK_PUSH = 15
+export const BREAK_PUSH_TIME = 0.5
+export const BREAK_STUN = 2
+-- How long after the block goes up a hit is perfectly blocked: as long as the flash the
+-- original shows then (CreateOverlay: held 0.2 s, faded over 0.25 s)
+export const PERFECT_WINDOW = 0.2
+-- A perfect block pushes the attacker this far back from the blocker, over this long at one
+-- speed, and stuns them this long. Measured on the original (tools/ObserveKnockback): Vel 0.2
+-- studs a frame (12 studs a second), Linear for 0.75 s, no fall or slide. The stun is a
+-- placeholder, as the broken block's
+export const PERFECT_PUSH = 9
+export const PERFECT_PUSH_TIME = 0.75
+export const PERFECT_STUN = 2

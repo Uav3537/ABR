@@ -1,0 +1,1331 @@
+import { RuntimeFolders } from "../shared/Common/Folders"
+import { PlayOver } from "../shared/Common/AnimationBlend"
+import { ActionPressed, BlockRefused, CooldownsEnded, PageChanged, PageIndex, PushedByServer, PageTurned, SkillArmed, SkillKeysOpened, State, StateChanged, StateFor, TurnToPage } from "../shared/State/ClientState"
+import { GetEntity } from "../shared/State/EntityState"
+import { GetLastTarget, GetTarget, IsCameraSuspended, SetDashing, SetTarget } from "../shared/Camera/Camera"
+import { DestroyHint, ShowHint } from "../shared/Camera/LockHint"
+import { PunchFov } from "../shared/Camera/Fov"
+import { Teleport as TeleportEffect, PlaySound } from "../shared/Effects/Effects"
+import { Cast, GetEntityOf, GetTargets, PickOne } from "../shared/Common/Hitbox"
+import type { ServerSend } from "../shared/Network/ServerSend"
+import { HasHealth } from "../shared/State/Health"
+import { SetGravityLock } from "../shared/Common/GravityLock"
+import { HoldFacing, KeepFacing, StopPush } from "../shared/Knockback/Knockback"
+import { IsMobile, MobileControls, StartMobileControls } from "../shared/Classes/MobileControls"
+import { IsSoulKey, OpenSoulChoice, SoulPicked } from "../shared/UIs/SoulChoice"
+import { IsTethered } from "../shared/SkillEffects/Asgore/PerseveranceTether"
+import { PlayMeleeSlash } from "../shared/SkillEffects/Common/SlashEffect"
+import { BLOCK_GAP, BLOCK_ATTACK_GAP, LUNGE_DISTANCE, GetConfig } from "../shared/Classes/ClassConfig"
+import type { ActionType, ClassConfig, DashDirectionType, SkillConfig, SkillKeyType } from "../shared/Classes/ClassConfig"
+
+-- This client's control of its own character: input, movement, swings, blocks and skills, sent
+-- to the server through Send. The Configs it goes by are shared/Classes/ClassConfig's
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+const UserInputService = game:GetService("UserInputService")
+
+-- Two taps of a direction within this make a dash
+const DASH_TAP_WINDOW = 0.18
+-- While a Holdable skill is held, its aim is sent at most this often, and only once it has
+-- moved this many studs: about once a Bone (server/Skills/Sans/Bones), under SkillAim's rate limit
+const AIM_SEND_INTERVAL = 0.03
+const AIM_SEND_MIN_MOVE = 0.1
+const BLOCK_FADE_TIME = 0.2
+-- What a dash leaves a run at, as in the original game
+const DASH_END_SPEED = 60
+-- How far a dash widens the view at once (on top of its speed's), and how long that takes to go
+const DASH_FOV_PUNCH = 8
+const DASH_FOV_TIME = 0.4
+-- A DashPush dash's force across the ground, as the original's dashforce
+const DASH_PUSH_FORCE = 200000
+const ANIM_FADE_TIME = 0.2
+const MELEE_FADE_TIME = 0.1
+-- The dash animations play at this speed, as in the original game
+const DASH_ANIM_SPEED = 2
+-- A swing can't start this soon after a teleport. After a dash it can at once: it cuts the dash
+const MELEE_TELEPORT_GAP = 0.2
+-- A run or a dash can't start this soon after a swing, as the original's (its Controller's
+-- num2 + 0.3, keys and mobile alike): a dash would otherwise cut the swing's hold off at once
+const MELEE_MOVE_GAP = 0.3
+-- How long a swing's lunge (LUNGE_DISTANCE) keeps adjusting where it goes
+const LUNGE_AIM_TIME = 0.15
+const LUNGE_FORCE = 80000
+-- A second lock press within this goes back to the last target
+const LOCK_TAP_WINDOW = 0.18
+const LOCK_RANGE = 999
+-- A teleport to the mouse lands this far above the spot, and one to a target this far in front
+const TELEPORT_HEIGHT = 2.5
+const TELEPORT_TARGET_GAP = 5
+
+const SmoothSpeed = TweenInfo.new(0.5)
+const InstantSpeed = TweenInfo.new(0)
+
+const DashKeys: { [Enum.KeyCode]: DashDirectionType } = {
+    [Enum.KeyCode.W]: "W",
+    [Enum.KeyCode.A]: "A",
+    [Enum.KeyCode.S]: "S",
+    [Enum.KeyCode.D]: "D",
+}
+
+-- What a skill waiting on a key (server/Skills/Skills WaitForKey) can be sent
+const SkillKeyCodes: { [Enum.KeyCode]: SkillKeyType } = {
+    [Enum.KeyCode.W]: "W",
+    [Enum.KeyCode.A]: "A",
+    [Enum.KeyCode.S]: "S",
+    [Enum.KeyCode.D]: "D",
+    [Enum.KeyCode.Space]: "Space",
+    -- Asgore's Soul Ult's pick (shared/UIs/SoulChoice). Only while it waits on them: otherwise
+    -- the number keys are the skills' as ever
+    [Enum.KeyCode.One]: "Soul1",
+    [Enum.KeyCode.Two]: "Soul2",
+    [Enum.KeyCode.Three]: "Soul3",
+    [Enum.KeyCode.Four]: "Soul4",
+    [Enum.KeyCode.Five]: "Soul5",
+    [Enum.KeyCode.Six]: "Soul6",
+    [Enum.KeyCode.Seven]: "Soul7",
+}
+
+-- A skill key's place on the page shown
+const SkillSlots: { [ActionType]: number | nil } = {
+    Skill1: 1, Skill2: 2, Skill3: 3, Skill4: 4, Skill5: 5,
+    Skill6: 6, Skill7: 7, Skill8: 8, Skill9: 9,
+}
+
+const ActionKeys: { [Enum.KeyCode]: ActionType } = {
+    [Enum.KeyCode.F]: "Block",
+    [Enum.KeyCode.R]: "Teleport",
+    [Enum.KeyCode.Q]: "PageLeft",
+    [Enum.KeyCode.E]: "PageRight",
+    [Enum.KeyCode.One]: "Skill1",
+    [Enum.KeyCode.Two]: "Skill2",
+    [Enum.KeyCode.Three]: "Skill3",
+    [Enum.KeyCode.Four]: "Skill4",
+    [Enum.KeyCode.Five]: "Skill5",
+    [Enum.KeyCode.Six]: "Skill6",
+    [Enum.KeyCode.Seven]: "Skill7",
+    [Enum.KeyCode.Eight]: "Skill8",
+    [Enum.KeyCode.Nine]: "Skill9",
+}
+
+-- Above the default Animate script's Core tracks, which still give jumping and falling. As the
+-- original (its Controller.Animations): idle at Idle, under everything else, a swing included;
+-- walking and running at Movement
+function LoadLoop(Loader: Animator, Anim: Animation, Priority: Enum.AnimationPriority = Enum.AnimationPriority.Movement): AnimationTrack {
+    const Track = Loader:LoadAnimation(Anim)
+    Track.Priority = Priority
+    Track.Looped = true
+    return Track
+}
+
+function IsMeleeInput(Input: InputObject) {
+    return Input.UserInputType == Enum.UserInputType.MouseButton1
+}
+
+function GetAction(Input: InputObject): ActionType | nil {
+    return ActionKeys[Input.KeyCode]
+}
+
+function IsLockInput(Input: InputObject) {
+    return Input.UserInputType == Enum.UserInputType.MouseButton3 or Input.KeyCode == Enum.KeyCode.L
+}
+
+-- What can be locked onto is any entity with a whole R6 or R15 body but this player's own
+-- character: its body parts are cast against (shared/Common/Hitbox)
+function GetLockable(Player: Player): Instance[] {
+    return GetTargets(Player.Character)
+}
+
+-- On touch, where the player last touched the world: a touch that starts on a button (or the
+-- thumbstick) never moves it, so a skill button aims at the last spot touched, not at itself.
+-- Screen space, without the top bar's inset, as InputObject.Position gives it
+let TouchAim: Vector2 | nil = nil
+let TouchAimInput: InputObject | nil = nil
+
+if(RunService:IsClient()) {
+    UserInputService.InputBegan:Connect(function(Input: InputObject, Processed: boolean) {
+        if(Input.UserInputType ~= Enum.UserInputType.Touch or Processed) return
+        TouchAimInput = Input
+        TouchAim = Vector2.new(Input.Position.X, Input.Position.Y)
+    })
+    -- The aim follows that finger while it is down
+    UserInputService.InputChanged:Connect(function(Input: InputObject) {
+        if(Input ~= TouchAimInput) return
+        TouchAim = Vector2.new(Input.Position.X, Input.Position.Y)
+    })
+    UserInputService.InputEnded:Connect(function(Input: InputObject) {
+        if(Input == TouchAimInput) TouchAimInput = nil
+    })
+}
+
+-- The ray the player points along: the mouse's, or on touch the last world touch's
+function GetPointerRay(): Ray {
+    const Camera = workspace.CurrentCamera
+    if(TouchAim and UserInputService:GetLastInputType() == Enum.UserInputType.Touch) {
+        return Camera:ScreenPointToRay(TouchAim.X, TouchAim.Y, 0)
+    }
+    const Mouse = UserInputService:GetMouseLocation()
+    return Camera:ViewportPointToRay(Mouse.X, Mouse.Y, 0)
+}
+
+-- The world point under the pointer, or LOCK_RANGE out along it when nothing is there. This
+-- player's character and the server's effects aren't cast against
+export function GetMouseAim(): Vector3 {
+    const Ray = GetPointerRay()
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    const Ignored: Instance[] = []
+    const Character = Players.LocalPlayer.Character
+    if(Character) Ignored:push(Character)
+    for(const Folder of RuntimeFolders()) Ignored:push(Folder)
+    Params.FilterDescendantsInstances = Ignored
+    const Hit = workspace:Raycast(Ray.Origin, Ray.Direction * LOCK_RANGE, Params)
+    return Hit and Hit.Position or Ray.Origin + Ray.Direction * LOCK_RANGE
+}
+
+-- Where a skill aims: the locked target's root while there is one, else where the mouse points
+export function GetSkillAim(): Vector3 {
+    const Locked = GetTarget()
+    const LockedRoot = (Locked?.PrimaryPart ?? Locked?:FindFirstChild("HumanoidRootPart")) as BasePart | nil
+    if(LockedRoot) return LockedRoot.Position
+    return GetMouseAim()
+}
+
+-- Only characters are cast against, so a target can be picked through walls, as in the original game
+function GetMouseTarget(Player: Player): Model | nil {
+    const Ray = GetPointerRay()
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = GetLockable(Player)
+
+    const Hit = workspace:Raycast(Ray.Origin, Ray.Direction * LOCK_RANGE, Params)
+    const Character = Hit ? GetEntityOf(Hit.Instance) : nil
+    -- With no health left too: it can be locked onto until it is gone
+    if(GetEntity(Character) == nil) return nil
+    return Character
+}
+
+-- Send comes from Main.client, the only script holding it, and must stay in these
+-- locals. Everything stops once Pro is gone
+export function Runtime(Send: ServerSend, Pro: Instance) {
+    if(RunService:IsServer()) throw "This Module Is For Client"
+    -- The state for this Pro's character, not the last one's (StateFor)
+    while(not StateFor(Pro) and Pro.Parent ~= nil) StateChanged:Wait()
+    const Own = StateFor(Pro)
+    if(not Own) return
+    -- The phase this Pro is for: a change of phase comes with a new Pro (server/Core/Ingame's
+    -- ChangePhase), which starts all of this over
+    const Config = GetConfig(Own.Class, Own.Phase) as ClassConfig | nil
+    if(not Config) return
+    const Player = Players.LocalPlayer
+
+    let CurrentHumanoid: Humanoid | nil = nil
+    let RunTrack: AnimationTrack | nil = nil
+    let IdleTrack: AnimationTrack | nil = nil
+    let WalkTrack: AnimationTrack | nil = nil
+    -- Whichever of Idle and Walk is playing
+    let BaseTrack: AnimationTrack | nil = nil
+    let SpeedTween: Tween | nil = nil
+    let TargetSpeed: number | nil = nil
+
+    let Running = false
+    let ShiftHeld = false
+    let Dashing = false
+    -- When the next dash is allowed, by tick(). Set when one starts, without waiting on the server
+    let DashReadyAt = 0
+    let DashStart = 0
+    -- Like DashReadyAt, for the teleport
+    let TeleportReadyAt = 0
+    -- Like DashReadyAt, for a jump: set as the Humanoid starts one (Config.JumpCooldown)
+    let JumpReadyAt = 0
+    let LastTeleportAt = 0
+    let LastMove = 0
+    let LastLockPress = 0
+
+    -- The character's Animator, which every swing loads a track of its own from
+    let MeleeAnimator: Animator | nil = nil
+    let SwingTrack: AnimationTrack | nil = nil
+    let DashTracks: { [string]: AnimationTrack } = {}
+    let DashTrack: AnimationTrack | nil = nil
+    let LungePos: BodyPosition | nil = nil
+    let LungeGyro: BodyGyro | nil = nil
+    -- Bumped to cancel the lunge it was taken at
+    let LungeId = 0
+    -- Where the combo is, 0 when it is to start over
+    let Combo = 0
+    let LastAttack = 0
+    let ComboEndedAt = 0
+    -- Held as a stun holds it until then: the server is pushing this character (PushedByServer),
+    -- and its stun may not have come yet. No dash, run or swing adds to the push meanwhile
+    let PushedUntil = 0
+    -- Whether OnMelee last got true, the Bone being out
+    let MeleeActive = false
+
+    let BlockTrack: AnimationTrack | nil = nil
+    let BlockStartTrack: AnimationTrack | nil = nil
+    let Blocking = false
+    let BlockEndedAt = 0
+
+    const LastTap: { [string]: number } = {}
+    -- What was sent as pressed, so each gets its release
+    const Pressed: { [string]: boolean } = {}
+    -- Holdable skills whose key is down, by key: where the skill is, for the release
+    const HeldSkills: { [ActionType]: { Page: string, Index: number } | nil } = {}
+    -- Skills used with an AimTime, still following the mouse until Until (tick())
+    let AimedSkills: { Page: string, Index: number, Until: number }[] = []
+    -- A skill the server has waiting on a key: the first of Keys pressed before Until (tick())
+    -- is sent, once
+    let KeyWait: { Page: string, Index: number, Keys: SkillKeyType[], Until: number } | nil = nil
+    -- Keys a skill took (a KeyWait's answer): they do nothing of their own (moving, jumping)
+    -- until let go, so one still held as the skill lets the caster go doesn't move or jump it
+    const Swallowed: { [Enum.KeyCode]: boolean } = {}
+    -- A skill's card pressed picks its skill, which the next click or touch in the world uses,
+    -- aimed there: used at once, it would aim at the card itself, under the pointer. Nil when
+    -- none is picked. A locked target is aimed at anyway, so then the card uses it at once
+    let ArmedSkill: ActionType | nil = nil
+    -- The click or touch that used it, for a Holdable one to be let go with
+    let SkillInput: { Input: InputObject, Action: ActionType } | nil = nil
+    -- The latest touch in the world used a skill: its tap, when it comes, isn't a swing too
+    let TapTaken = false
+    -- When their aim was last sent, and what it was
+    let AimSentAt = 0
+    let LastSentAim: Vector3 | nil = nil
+
+    const SetSpeed = (Speed: number, Info: TweenInfo) => {
+        if(not CurrentHumanoid or Speed == TargetSpeed) return
+        TargetSpeed = Speed
+        SpeedTween?:Cancel()
+        const Next = TweenService:Create(CurrentHumanoid, Info, { WalkSpeed: Speed })
+        SpeedTween = Next
+        Next:Play()
+    }
+
+    const SetBaseTrack = (Track: AnimationTrack | nil) => {
+        if(Track == BaseTrack) return
+        BaseTrack?:Stop(ANIM_FADE_TIME)
+        Track?:Play(ANIM_FADE_TIME)
+        BaseTrack = Track
+    }
+
+    const SetRunning = (Active: boolean, FadeTime?: number) => {
+        if(Running == Active) return
+        Running = Active
+        Send("Run", Active)
+        if(Active) {
+            RunTrack?:Play(FadeTime)
+        } else {
+            RunTrack?:Stop()
+        }
+    }
+
+    -- A DashPush dash's force, on the root it was made for
+    let DashPush: BodyVelocity | nil = nil
+    const StopDashPush = () => {
+        if(DashPush) DashPush.MaxForce = Vector3.zero
+    }
+
+    -- A dash into a run drops straight to this, for Heartbeat to ease down to Run from.
+    -- Set directly: Heartbeat's tween the same frame would cancel an instant one. A DashPush
+    -- dash's force goes, and its run goes on at Run as it was
+    const EndDash = () => {
+        Dashing = false
+        SetDashing(false)
+        StopDashPush()
+        if((Config as ClassConfig).DashPush or not Running or not CurrentHumanoid) return
+        SpeedTween?:Cancel()
+        CurrentHumanoid.WalkSpeed = DASH_END_SPEED
+        TargetSpeed = DASH_END_SPEED
+    }
+
+    -- Bumped by each dash and each swing that carries one, so a carry's end only stops its own push
+    let DashCarryId = 0
+
+    -- Also stops a push a swing carried on past its dash (Melee): a block, a skill, a stun or a
+    -- teleport stops it at once, as the original's dash loop does
+    const StopDash = () => {
+        if(not Dashing) {
+            DashCarryId += 1
+            StopDashPush()
+            return
+        }
+        DashTrack?:Stop(MELEE_FADE_TIME)
+        EndDash()
+        Send("DashStop")
+    }
+
+    const CanAct = () => {
+        return CurrentHumanoid ~= nil and State ~= nil and HasHealth(State.Stats)
+    }
+
+    -- The server's stun (server/Combat/Stun): no walking, running, jumping, dashing or teleporting.
+    -- A cutscene (server/Core/Cutscene) holds the character just the same, and so does a push
+    -- of the server's (PushedUntil)
+    const IsStunned = () => {
+        return (State ~= nil and (State.Stats.Stunned or State.Stats.Cutscene)) or tick() < PushedUntil
+    }
+    -- The blue soul's gravity (server/Combat/Heavy, Asgore's Integrity): no jumping, dashing,
+    -- running or teleporting, only walking. The server refuses them as well
+    const IsHeavy = () => {
+        return State ~= nil and State.Stats.Heavy
+    }
+    -- Left hanging in the air: under a hit's stun, or in a cutscene. A caster's own stun holds
+    -- it still all the same, but it falls as ever
+    const IsHanging = () => {
+        return State ~= nil and (State.Stats.HitStunned or State.Stats.Hanging or State.Stats.Cutscene)
+    }
+    -- What the Humanoid's jumping was last set to, so it is set only when the stun or the block
+    -- changes, and whether the character was last left hanging (IsHanging)
+    let JumpLocked = false
+    -- Its facing held (HoldFacing) for a stun
+    let FacingHeld = false
+    let GravityLocked = false
+
+    -- Whether a run can start now (Shift, or the mobile Run button)
+    const CanRun = () => {
+        if(not CurrentHumanoid) return false
+        if(Blocking or IsStunned() or IsHeavy() or CurrentHumanoid.MoveDirection.Magnitude <= 0) return false
+        if(tick() - LastAttack < MELEE_MOVE_GAP) return false
+        return not (State and (State.Stats.Stamina as number) <= 0)
+    }
+
+    -- What is left of the cooldown by the time the request would arrive (a ping each way) has
+    -- to be none. The server refuses one much earlier, and the dash's speed goes with it
+    const CanDash = () => {
+        if(tick() - LastAttack < MELEE_MOVE_GAP) return false
+        return DashReadyAt - tick() - Player:GetNetworkPing() * 2 <= 0
+    }
+
+    const SetMeleeActive = (Active: boolean) => {
+        if(MeleeActive == Active) return
+        MeleeActive = Active
+        if(CurrentHumanoid) Config.OnMelee(CurrentHumanoid.Parent as Model, Active)
+        Send("Melee", Active)
+    }
+
+    const StopLunge = () => {
+        LungeId += 1
+        if(LungePos) LungePos.MaxForce = Vector3.zero
+        if(LungeGyro) LungeGyro.MaxTorque = Vector3.zero
+    }
+
+    -- Carries the character a few studs forward through the swing, stopping short of
+    -- whoever is in the way
+    const Lunge = (Character: Model, Root: BasePart) => {
+        LungeId += 1
+        const Id = LungeId
+
+        if(not LungePos or LungePos.Parent ~= Root) {
+            LungePos?:Destroy()
+            LungeGyro?:Destroy()
+            LungePos = Instance.new("BodyPosition")
+            LungePos.Name = "Pos"
+            LungePos.P = 150000
+            LungePos.D = 2000
+            LungePos.MaxForce = Vector3.zero
+            LungePos.Parent = Root
+            LungeGyro = Instance.new("BodyGyro")
+            LungeGyro.Name = "Gyro"
+            LungeGyro.P = 30000
+            LungeGyro.D = 2000
+            LungeGyro.MaxTorque = Vector3.zero
+            LungeGyro.Parent = Root
+        }
+        const Pos = LungePos as BodyPosition
+        const Gyro = LungeGyro as BodyGyro
+
+        const Facing = Root.CFrame
+        -- The goal is set once from where the swing began, and only moves on to whoever is
+        -- in the way, so the lunge never goes past LUNGE_DISTANCE
+        const Aim = () => {
+            const Look = Root.CFrame.LookVector
+            const Params = RaycastParams.new()
+            Params.FilterType = Enum.RaycastFilterType.Include
+            Params.FilterDescendantsInstances = GetLockable(Player)
+            const Hit = workspace:Raycast(Root.Position, Look * LUNGE_DISTANCE, Params)
+            if(Hit) Pos.Position = Hit.Position - Look / 2
+        }
+
+        Gyro.CFrame = Facing
+        Pos.Position = (Facing * CFrame.new(0, 0, -LUNGE_DISTANCE)).Position
+        Aim()
+        -- Y is left to gravity and the jump
+        Pos.MaxForce = Vector3.new(LUNGE_FORCE, 0, LUNGE_FORCE)
+        Gyro.MaxTorque = Vector3.new(0, LUNGE_FORCE, 0)
+
+        task.spawn(function() {
+            const Start = tick()
+            while(tick() - Start < LUNGE_AIM_TIME) {
+                task.wait(1 / 30)
+                if(Id ~= LungeId) return
+                Aim()
+            }
+        })
+        task.delay(Config.Combo.SwingTime, function() {
+            if(Id == LungeId) StopLunge()
+        })
+    }
+
+    -- A swing of the combo: the next one's animation, the Bone out, a lunge, and what it hits
+    const Melee = () => {
+        if(not CurrentHumanoid or IsStunned()) return
+        const Now = tick()
+        const Settings = Config.Combo
+        if(Blocking
+            or Now - LastAttack < Settings.AttackDebounce
+            or Now - ComboEndedAt < Settings.Debounce
+            or Now - LastTeleportAt < MELEE_TELEPORT_GAP) return
+
+        if(Now - LastAttack >= Settings.Reset) Combo = 0
+        Combo += 1
+        if(Combo > Settings.Amount) return
+        LastAttack = Now
+
+        -- A swing takes over from a run or a dash, at any point of it. A DashPush dash's push is
+        -- not stopped, as the original's onMelee never ends its dash (FrameStats.Dashing stays
+        -- set, Vel keeps its force): it goes on to the dash's own end (DashTime from its start),
+        -- fighting the lunge's weaker BodyPosition (LUNGE_FORCE against DASH_PUSH_FORCE), so the
+        -- swing slides on the way it dashed and is only pulled to its lunge goal once the push
+        -- is gone. Any other dash stops dead where it is and swings there
+        if(Running or Dashing) {
+            const WasDashing = Dashing
+            const Carry = WasDashing and (Config as ClassConfig).DashPush == true and DashPush ~= nil
+            ShiftHeld = false
+            SetRunning(false)
+            if(Carry) {
+                const CarryLeft = DashStart + Config.Cooldown.DashTime - tick()
+                DashTrack?:Stop(MELEE_FADE_TIME)
+                Dashing = false
+                SetDashing(false)
+                Send("DashStop")
+                SetSpeed(Config.Speed.Walk, InstantSpeed)
+                DashCarryId += 1
+                const CarryId = DashCarryId
+                const Push = DashPush
+                task.delay(math.max(CarryLeft, 0), function() {
+                    if(CarryId == DashCarryId and Push == DashPush) StopDashPush()
+                })
+            } else {
+                StopDash()
+            }
+            if(WasDashing and not Carry) {
+                SetSpeed(Config.Speed.Walk, InstantSpeed)
+                const DashRoot = CurrentHumanoid.Parent?:FindFirstChild("HumanoidRootPart")
+                if(DashRoot and DashRoot:IsA("BasePart")) {
+                    const Velocity = DashRoot.AssemblyLinearVelocity
+                    DashRoot.AssemblyLinearVelocity = Vector3.new(0, Velocity.Y, 0)
+                }
+            }
+        }
+
+        SetMeleeActive(true)
+
+        -- As the original (Animator.PlayAnimation): every swing loads a track of its own and plays
+        -- it at the priority the animation was made with. The previous swing is never stopped:
+        -- it plays out to its end under this one, and so does the same swing still playing from
+        -- the combo before (a new track, not that one started over), unseen under this one as
+        -- the original's blending has it (PlayOver)
+        const Anim = Config.Anims.Melee[Combo]
+        SwingTrack = MeleeAnimator and Anim ? MeleeAnimator:LoadAnimation(Anim) : nil
+        if(MeleeAnimator and SwingTrack) PlayOver(MeleeAnimator, SwingTrack, MELEE_FADE_TIME)
+
+        const Character = CurrentHumanoid.Parent as Model
+        PlaySound(Config.Sounds.Lmb, Character)
+        PlayMeleeSlash(Character, (Config as ClassConfig).MeleeSlashes, Combo)
+        Send("Swing")
+        -- Hit here, on this client, Delay into the swing, and told to the server. Not if the character went, died or started blocking in the meantime
+        const Swinger = CurrentHumanoid
+        -- Who is hit is found Delay in; the finisher's is told ExtraDelay after that, as the
+        -- original: found later, the one the last swing pushed has got away by then
+        const SendDelay = Combo >= Settings.Amount ? Settings.Finisher.ExtraDelay : 0
+        const CanHit = () => CurrentHumanoid == Swinger and CanAct() and not Blocking
+        task.delay(Settings.Hitbox.Delay, function() {
+            if(not CanHit()) return
+            const Own = Character:FindFirstChild("HumanoidRootPart")
+            if(not Own or not Own:IsA("BasePart")) return
+            -- One a swing, as the server takes only one, not one sent flying: the locked target
+            -- if the hitbox has it, else the one nearest its middle (Hitbox's PickOne). Sent as
+            -- the part of it that was hit, which the server checks the swing's reach against
+            const Center = (Own.CFrame * CFrame.new(0, 0, -Settings.Hitbox.Offset)).Position
+            const Picked = PickOne(Cast(Settings.Hitbox.Shape, Own, Settings.Hitbox.Offset, Character), Center, GetTarget(), (Victim) => {
+                const Entity = GetEntity(Victim)
+                return not (Entity and Entity.Stats.Knockbacked)
+            })
+            if(not Picked) return
+            const Found = Picked.Part
+            -- What it comes to (a clash, a block) is the server's to decide and show
+            const Hit = () => {
+                Send("Lmb", Found)
+            }
+            if(SendDelay <= 0) {
+                Hit()
+                return
+            }
+            task.delay(SendDelay, function() {
+                if(CanHit()) Hit()
+            })
+        })
+        const Root = Character:FindFirstChild("HumanoidRootPart")
+        if(Root and Root:IsA("BasePart")) Lunge(Character, Root)
+
+        if(Combo >= Settings.Amount) {
+            ComboEndedAt = Now
+            Combo = 0
+        }
+    }
+
+    -- Held for as long as the key is. Starting one takes over from a run, a dash and the Bone
+    const SetBlocking = (Active: boolean) => {
+        if(Active == Blocking) return
+        if(not Active) {
+            Blocking = false
+            BlockEndedAt = tick()
+            BlockTrack?:Stop(BLOCK_FADE_TIME)
+            BlockStartTrack?:Stop(BLOCK_FADE_TIME)
+            Send("Input", "Block", false)
+            return
+        }
+
+        const Now = tick()
+        if(not CanAct() or IsStunned() or Now - BlockEndedAt < BLOCK_GAP or Now - LastAttack < BLOCK_ATTACK_GAP) return
+        Blocking = true
+
+        ShiftHeld = false
+        SetRunning(false)
+        StopDash()
+        SetMeleeActive(false)
+        -- Planted where it stands: whatever it was moving with (a run, a dash, a push) is
+        -- dropped at once, rather than carried on as it blocks
+        StopLunge()
+        if(CurrentHumanoid) {
+            const Character = CurrentHumanoid.Parent as Model
+            StopPush(Character)
+            SpeedTween?:Cancel()
+            CurrentHumanoid.WalkSpeed = 0
+            TargetSpeed = 0
+            const Root = Character:FindFirstChild("HumanoidRootPart")
+            if(Root and Root:IsA("BasePart")) {
+                const Velocity = Root.AssemblyLinearVelocity
+                Root.AssemblyLinearVelocity = Vector3.new(0, Velocity.Y, 0)
+            }
+        }
+
+        BlockStartTrack?:Play(0)
+        BlockTrack?:Play()
+        Send("Input", "Block", true)
+    }
+
+    const Dash = (Direction: DashDirectionType) => {
+        if(not State or IsStunned() or IsHeavy() or Blocking or (State.Stats.Stamina as number) < Config.Stamina.DashCost) return
+        StopLunge()
+        -- A push a swing carried on is now this dash's
+        DashCarryId += 1
+        Dashing = true
+        SetDashing(true)
+        DashStart = tick()
+        DashReadyAt = DashStart + Config.DefaultCooldown.Dash
+
+        Send("Dash", Direction)
+        -- On top of what the speed widens it by: a dash snaps it out, whether it is long or short
+        PunchFov(DASH_FOV_PUNCH, DASH_FOV_TIME)
+        -- The server plays it for everyone else, so this one is the dasher's own
+        if(CurrentHumanoid) {
+            Config.OnDash(CurrentHumanoid.Parent as Model, Config.Cooldown.DashTime)
+            const DashSound = (Config as ClassConfig).Sounds.Dash
+            if(DashSound) PlaySound(DashSound, CurrentHumanoid.Parent as Model)
+        }
+        DashTrack?:Stop(0)
+        DashTrack = DashTracks[Direction]
+        if(MeleeAnimator and DashTrack) PlayOver(MeleeAnimator, DashTrack, 0, 1, DASH_ANIM_SPEED)
+        SetRunning(true, 0)
+        const Root = CurrentHumanoid?.Parent?:FindFirstChild("HumanoidRootPart")
+        if((Config as ClassConfig).DashPush and Root and Root:IsA("BasePart")) {
+            if(not DashPush or DashPush.Parent ~= Root) {
+                DashPush?:Destroy()
+                DashPush = Instance.new("BodyVelocity")
+                DashPush.Name = "DashPush"
+                DashPush.MaxForce = Vector3.zero
+                DashPush.Parent = Root
+            }
+            -- The way the key goes, from how the root faces now, flat: Y is left to gravity
+            -- and the jump
+            const Ways: { [DashDirectionType]: Vector3 } = {
+                W: Root.CFrame.LookVector,
+                A: -Root.CFrame.RightVector,
+                S: -Root.CFrame.LookVector,
+                D: Root.CFrame.RightVector,
+            }
+            DashPush.Velocity = Ways[Direction] * Config.Speed.Dash
+            DashPush.MaxForce = Vector3.new(DASH_PUSH_FORCE, 0, DASH_PUSH_FORCE)
+            SetSpeed(Config.Speed.Run, InstantSpeed)
+        } else {
+            SetSpeed(Config.Speed.Dash, InstantSpeed)
+        }
+
+        task.delay(Config.DefaultCooldown.Dash, function() {
+            Config.Cooldown.Callback()
+        })
+    }
+
+    -- Where the mouse points, or in front of the locked target, however far: the server pulls it
+    -- back to the class's range. Characters aren't cast against
+    const GetTeleportGoal = (Character: Model): Vector3 => {
+        const Locked = GetTarget()
+        const LockedRoot = (Locked?.PrimaryPart ?? Locked?:FindFirstChild("HumanoidRootPart")) as BasePart | nil
+        if(LockedRoot) return (LockedRoot.CFrame * CFrame.new(0, 0, -TELEPORT_TARGET_GAP)).Position
+
+        return GetMouseAim() + Vector3.new(0, TELEPORT_HEIGHT, 0)
+    }
+
+    -- The server moves the character and keeps the cooldown; this only asks, so it only
+    -- asks when it isn't swinging, blocking or cooling down
+    const Teleport = () => {
+        const Optional = Config as ClassConfig
+        const TeleportMana = Optional.TeleportMana
+        if(Optional.TeleportRange == nil or TeleportMana == nil) return
+        if(not CurrentHumanoid or not CanAct() or Blocking or IsStunned()) return
+        const Now = tick()
+        if(Now - LastAttack < Config.Combo.SwingTime) return
+        if(TeleportReadyAt - Now - Player:GetNetworkPing() * 2 > 0) return
+        -- As the server asks, so the effect isn't played for a teleport it refuses
+        if(not State or (State.Stats.Mana as number) < TeleportMana) return
+        -- Tied to a ball (Asgore's Perseverance), the server refuses it
+        if(IsTethered(CurrentHumanoid.Parent as Model)) return
+        if(IsHeavy()) return
+
+        const Character = CurrentHumanoid.Parent as Model
+        -- A run or a dash stops where it is
+        ShiftHeld = false
+        StopDash()
+        if(Running) {
+            SetRunning(false)
+            SetSpeed(Config.Speed.Walk, SmoothSpeed)
+        }
+        StopLunge()
+
+        LastTeleportAt = Now
+        TeleportReadyAt = Now + Config.DefaultCooldown.Teleport
+        const Goal = GetTeleportGoal(Character)
+        -- Made first, where the character still stands
+        TeleportEffect(Character)
+        if(Optional.Sounds.Teleport) PlaySound(Optional.Sounds.Teleport, Character)
+        Send("Teleport", Goal)
+        Config.OnTeleport()
+    }
+
+    -- Lets go of the current target, or else locks onto Preferred or what the mouse is over. Not while
+    -- a cutscene has the camera: nothing would show of it until the cutscene is over, the lock gone
+    const ToggleLock = (Preferred?: Model) => {
+        if(IsCameraSuspended()) return
+        if(GetTarget() ~= nil) {
+            SetTarget(nil)
+            return
+        }
+        const Next = Preferred ?? GetMouseTarget(Player)
+        if(Next ~= nil) SetTarget(Next)
+    }
+
+    -- What an action's key does as it goes down, and what a button standing for it does (a skill's
+    -- card, a mobile button)
+    const PressAction = (Action: ActionType) => {
+        if(Action == "Block") {
+            SetBlocking(true)
+            return
+        }
+        if(Action == "Teleport") {
+            Teleport()
+            return
+        }
+        const Slot = SkillSlots[Action]
+        if(Slot ~= nil) {
+            -- Not while blocking: the block holds, and the key does nothing
+            if(Blocking) return
+            -- Sent whatever this client has: Mana and the cooldown are the server's to check
+            const Page = Config.Pages[PageIndex]
+            if(not Page) return
+            const Skill = Page.Skills[Slot] as SkillConfig | nil
+            -- Not sent without a target when it needs one: the server would refuse it anyway
+            -- Sent with the locked target, so the server knows who it is
+            const Locked = GetTarget()
+            if(Skill?.NeedsTarget and not Locked) return
+            -- Nor with the target out of its range: the server checks it again
+            const Range = Skill?.TargetRange
+            const OwnRoot = Players.LocalPlayer.Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+            const LockedRoot = Locked?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+            if(Range ~= nil and LockedRoot and OwnRoot and (LockedRoot.Position - OwnRoot.Position).Magnitude > Range) return
+            Send("Skill", Page.Name, Slot, GetSkillAim(), Locked)
+            -- The release goes to the skill pressed, even if the page turns meanwhile
+            if(Skill?.Holdable) {
+                HeldSkills[Action] = { Page: Page.Name, Index: Slot }
+                LastSentAim = nil
+            }
+            const AimTime = Skill?.AimTime
+            if(AimTime ~= nil) {
+                -- Once each, however often its key is pressed: each entry sends its own aims, and
+                -- several would go past SkillAim's rate limit, the later ones dropped
+                AimedSkills = AimedSkills:filter((Aimed) => Aimed.Page ~= Page.Name or Aimed.Index ~= Slot)
+                AimedSkills:push({ Page: Page.Name, Index: Slot, Until: tick() + AimTime })
+                LastSentAim = nil
+            }
+            return
+        }
+        -- In a cutscene, E is the skip prompt's (client/CutsceneSkip): no page turns then
+        if((Action == "PageLeft" or Action == "PageRight") and State ~= nil and State.Stats.Cutscene) return
+        Pressed[Action] = true
+        Send("Input", Action, true)
+        if(Action == "PageLeft") PageTurned:Fire(-1)
+        if(Action == "PageRight") PageTurned:Fire(1)
+    }
+
+    -- And as it comes up
+    const ReleaseAction = (Action: ActionType) => {
+        const Held = HeldSkills[Action]
+        if(Held) {
+            HeldSkills[Action] = nil
+            Send("SkillRelease", Held.Page, Held.Index)
+            return
+        }
+        if(Action == "Block") {
+            SetBlocking(false)
+            return
+        }
+        if(not Pressed[Action]) return
+        Pressed[Action] = nil
+        Send("Input", Action, false)
+    }
+
+    -- Sends Key to the skill waiting on one (KeyWait), if it is one of the keys it waits on: true
+    -- when it was taken
+    const AnswerKey = (Key: SkillKeyType): boolean => {
+        const Waiting = KeyWait
+        if(not Waiting) return false
+        if(tick() > Waiting.Until) {
+            KeyWait = nil
+            return false
+        }
+        if(Waiting.Keys:indexOf(Key) == nil) return false
+        KeyWait = nil
+        Send("SkillKey", Waiting.Page, Waiting.Index, Key)
+        if(IsSoulKey(Key)) SoulPicked(Key)
+        return true
+    }
+
+    const SetArmedSkill = (Action: ActionType | nil) => {
+        if(ArmedSkill == Action) return
+        ArmedSkill = Action
+        SkillArmed:Fire(Action)
+    }
+
+    -- A click or a touch, which a skill picked waits on
+    const IsPointerPress = (Input: InputObject) => {
+        return Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch
+    }
+
+    -- The press using the skill picked, aimed where it is
+    const UseArmedSkill = (Input: InputObject) => {
+        const Action = ArmedSkill as ActionType
+        SetArmedSkill(nil)
+        if(Input.UserInputType == Enum.UserInputType.Touch) {
+            TapTaken = true
+            -- Aimed at this touch, and following it while it is down
+            TouchAimInput = Input
+            TouchAim = Vector2.new(Input.Position.X, Input.Position.Y)
+        }
+        if(not CurrentHumanoid or not CanAct()) return
+        SkillInput = { Input: Input, Action: Action }
+        PressAction(Action)
+    }
+
+    -- Whether Input coming up is the press that used the skill: the mouse's button by its type,
+    -- as its InputObject needn't be the same
+    const IsSkillInput = (Input: InputObject) => {
+        if(not SkillInput) return false
+        if(Input == SkillInput.Input) return true
+        return Input.UserInputType == Enum.UserInputType.MouseButton1
+            and SkillInput.Input.UserInputType == Enum.UserInputType.MouseButton1
+    }
+
+    const Bind = (Character: Model) => {
+        const NextHumanoid = Character:WaitForChild<Humanoid>("Humanoid")
+        const NextAnimator = NextHumanoid:WaitForChild<Animator>("Animator")
+        -- Health is the stats' alone; this client simulates its character, so its Humanoid is
+        -- kept from dying on its own here (the server does the same on its side, Entity)
+        NextHumanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+
+        -- A death can skip Heartbeat's own stop, so the server still needs to hear it
+        SetRunning(false)
+        StopDash()
+        ShiftHeld = false
+        -- The Bone went with the old character; the server only needs to hear it let go
+        if(MeleeActive) {
+            MeleeActive = false
+            Send("Melee", false)
+        }
+        if(Blocking) {
+            Blocking = false
+            Send("Input", "Block", false)
+        }
+        SetArmedSkill(nil)
+        LungeId += 1
+        LungePos = nil
+        -- Made again on the new root as it next dashes
+        DashPush = nil
+        LungeGyro = nil
+        Combo = 0
+        SwingTrack = nil
+
+        CurrentHumanoid = NextHumanoid
+        -- A new Humanoid can jump; Heartbeat locks it again if the stun is still on
+        JumpLocked = false
+        -- A new character jumps at once, as the original's starts its cooldown afresh
+        JumpReadyAt = 0
+        -- Each jump starts the cooldown; Heartbeat keeps the next from starting until it is over.
+        -- Goes with the Humanoid
+        NextHumanoid.StateChanged:Connect(function(_Old: Enum.HumanoidStateType, New: Enum.HumanoidStateType) {
+            if(New == Enum.HumanoidStateType.Jumping and CurrentHumanoid == NextHumanoid) {
+                JumpReadyAt = tick() + Config.JumpCooldown
+            }
+        })
+        -- Not hanging until Heartbeat says so: a lock left on the character (by the Pro before
+        -- this one, a change of phase coming out of its cutscene) goes, or it would hold it
+        -- level for good, as nothing here would know to take it off
+        GravityLocked = false
+        SetGravityLock(Character, false)
+        MeleeAnimator = NextAnimator
+        -- A class with no block animation (GTGaster) plays none
+        const BlockAnim = Config.Anims.Block
+        const BlockStartAnim = Config.Anims.BlockStart
+        BlockTrack = BlockAnim ? NextAnimator:LoadAnimation(BlockAnim) : nil
+        if(BlockTrack) BlockTrack.Priority = Enum.AnimationPriority.Action
+        BlockStartTrack = BlockStartAnim ? NextAnimator:LoadAnimation(BlockStartAnim) : nil
+        if(BlockStartTrack) BlockStartTrack.Priority = Enum.AnimationPriority.Action
+        DashTracks = {}
+        DashTrack = nil
+        for(const [Direction, Anim] of pairs((Config as ClassConfig).Anims.Dash)) {
+            const Track = NextAnimator:LoadAnimation(Anim)
+            Track.Priority = Enum.AnimationPriority.Action
+            DashTracks[Direction] = Track
+        }
+        RunTrack = LoadLoop(NextAnimator, Config.Anims.Run)
+        IdleTrack = LoadLoop(NextAnimator, Config.Anims.Idle, Enum.AnimationPriority.Idle)
+        WalkTrack = LoadLoop(NextAnimator, Config.Anims.Walk)
+        BaseTrack = nil
+        SpeedTween = nil
+        TargetSpeed = nil
+    }
+
+    const Connections = Trove.new()
+
+    Connections:Add(Player.CharacterAdded:Connect(Bind))
+
+    Connections:Add(SkillKeysOpened:Connect(function(Opened) {
+        KeyWait = { Page: Opened.Page, Index: Opened.Index, Keys: Opened.Keys, Until: tick() + Opened.Duration }
+        -- The Soul Ult's pick has its own buttons, a key's answer each
+        if(Opened.Keys:includes("Soul1")) OpenSoulChoice(Opened.Duration, AnswerKey)
+    }))
+
+    -- The server pushes this character: held as a stun holds it from now (IsStunned), and
+    -- whatever it was moving with dropped at once, so nothing is added to the push. The lunge
+    -- would pull it back to the swing's goal; a dash or a run, carried on, took it along the
+    -- push's way (a clash met mid-dash)
+    Connections:Add(PushedByServer:Connect(function(Time: number) {
+        PushedUntil = math.max(PushedUntil, tick() + Time)
+        StopLunge()
+        ShiftHeld = false
+        SetRunning(false)
+        StopDash()
+        SetSpeed(0, InstantSpeed)
+        const Root = CurrentHumanoid?.Parent?:FindFirstChild("HumanoidRootPart")
+        if(Root and Root:IsA("BasePart")) {
+            const Velocity = Root.AssemblyLinearVelocity
+            Root.AssemblyLinearVelocity = Vector3.new(0, Velocity.Y, 0)
+        }
+    }))
+
+    -- The server didn't take the block: let go of it, which it hears as any letting go
+    Connections:Add(BlockRefused:Connect(function() {
+        SetBlocking(false)
+    }))
+
+    -- On a phone or a tablet without a keyboard, the original's touch buttons (MobileControls).
+    -- Each goes through here, as its key would
+    const Mobile: MobileControls | nil = IsMobile() ? StartMobileControls(Pro, {
+        -- As Shift, but not held: the run stops as the character does (Heartbeat)
+        Run: () => {
+            if(CanRun()) SetRunning(true, 0.3)
+        },
+        SetJump: (Down: boolean) => {
+            if(not CurrentHumanoid) return
+            CurrentHumanoid.Jump = Down and not JumpLocked
+        },
+        SpecialTitle: Config.SpecialKey ~= nil ? ((Config as ClassConfig).SpecialLabel ?? "Special") : nil,
+        CanAct: () => CurrentHumanoid ~= nil and CanAct(),
+        Press: PressAction,
+        Release: ReleaseAction,
+        DropSkill: () => SetArmedSkill(nil),
+        Melee: Melee,
+        Dash: (Direction: DashDirectionType) => {
+            if(CanDash() and not Blocking) Dash(Direction)
+        },
+        GetMoveDirection: () => CurrentHumanoid?.MoveDirection ?? Vector3.zero,
+        LockAtPointer: () => {
+            if(IsCameraSuspended()) return false
+            const Next = GetMouseTarget(Player)
+            if(Next) SetTarget(Next)
+            return Next ~= nil
+        },
+        AnswerKey: AnswerKey,
+        CanTeleport: (Config as ClassConfig).TeleportRange ~= nil,
+    }) : nil
+
+    -- A button standing for an action's key (a skill's card): taken as the key, letting go always
+    -- counting. A skill's card picks the skill instead (ArmedSkill), unless a target is locked
+    -- or the skill has no aim (NoAim): again puts it down, another card picks that one
+    Connections:Add(ActionPressed:Connect(function(Pressed) {
+        const { Action, Down } = Pressed
+        if(not Down) {
+            ReleaseAction(Action)
+            return
+        }
+        if(not CurrentHumanoid or not CanAct()) return
+        const Slot = SkillSlots[Action]
+        const Skill = Slot ~= nil ? Config.Pages[PageIndex]?.Skills[Slot] as SkillConfig | nil : nil
+        if(Slot ~= nil and GetTarget() == nil and not Skill?.NoAim) {
+            SetArmedSkill(ArmedSkill == Action ? nil : Action)
+            return
+        }
+        SetArmedSkill(nil)
+        PressAction(Action)
+    }))
+
+    -- A turned page puts down the skill picked: its card is gone
+    Connections:Add(PageTurned:Connect(function() {
+        SetArmedSkill(nil)
+    }))
+
+    -- The server is told each page shown, for what it shows of it (server/Handler's Page:
+    -- XTFrisk's OVERWRITE button)
+    Connections:Add(PageChanged:Connect(function(Index: number) {
+        const Page = Config.Pages[Index]
+        if(Page) Send("Page", Page.Name)
+    }))
+    const Shown = Config.Pages[PageIndex]
+    if(Shown) Send("Page", Shown.Name)
+
+    -- The page E holds (ClassConfig's HeldPage), by its place: nil for a class with none
+    let HeldPageAt: number | nil = nil
+    for(const [i, Page] of ipairs(Config.Pages)) {
+        if(Page.Name == (Config as ClassConfig).HeldPage) HeldPageAt = i
+    }
+    -- Q and E with a held page: E down turns to it, as the original's, not while stunned, held,
+    -- knocked back or blocking (nor in a cutscene, where E skips it); Q does nothing. True when
+    -- the key was one of them
+    const PressPageKey = (Key: Enum.KeyCode): boolean => {
+        if(HeldPageAt == nil or (Key ~= Enum.KeyCode.Q and Key ~= Enum.KeyCode.E)) return false
+        if(Key == Enum.KeyCode.E and not IsStunned() and not Blocking and not State?.Stats.Knockbacked) TurnToPage(HeldPageAt)
+        return true
+    }
+    -- E let go is back to the first page, whatever holds it
+    const ReleasePageKey = (Key: Enum.KeyCode): boolean => {
+        if(HeldPageAt == nil or (Key ~= Enum.KeyCode.Q and Key ~= Enum.KeyCode.E)) return false
+        if(Key == Enum.KeyCode.E) TurnToPage(1)
+        return true
+    }
+
+    Connections:Add(UserInputService.InputBegan:Connect(function(Input: InputObject, Processed: boolean) {
+        if(Processed) return
+        if(Input.UserInputType == Enum.UserInputType.Touch) TapTaken = false
+        -- A skill picked by its card is used by this click or touch, before it swings
+        if(ArmedSkill ~= nil and IsPointerPress(Input)) {
+            UseArmedSkill(Input)
+            return
+        }
+        -- Before anything else, and even when it can't act: the skill is already going
+        const SkillKey = SkillKeyCodes[Input.KeyCode]
+        if(SkillKey ~= nil and AnswerKey(SkillKey)) {
+            Swallowed[Input.KeyCode] = true
+            return
+        }
+        if(not CurrentHumanoid or not CanAct()) return
+
+        if(IsLockInput(Input)) {
+            const LastTarget = GetLastTarget()
+            if(tick() - LastLockPress <= LOCK_TAP_WINDOW and LastTarget) {
+                ToggleLock(LastTarget)
+                return
+            }
+            LastLockPress = tick()
+            ToggleLock()
+            return
+        }
+
+        if(Input.KeyCode == Enum.KeyCode.X) {
+            ToggleLock(GetLastTarget())
+            return
+        }
+
+        if(IsMeleeInput(Input)) {
+            Melee()
+            return
+        }
+
+        if(PressPageKey(Input.KeyCode)) return
+        const Action = GetAction(Input) ?? (Config.SpecialKey ~= nil and Input.KeyCode == Config.SpecialKey ? "Special" : nil)
+        if(Action ~= nil) {
+            PressAction(Action)
+            return
+        }
+
+        if(Input.KeyCode == Enum.KeyCode.LeftShift) {
+            if(not CanRun()) return
+            ShiftHeld = true
+            SetRunning(true, 0.3)
+            return
+        }
+
+        const Direction = DashKeys[Input.KeyCode]
+        if(Direction == nil) return
+        if(tick() - (LastTap[Direction] ?? 0) <= DASH_TAP_WINDOW and CanDash() and not Blocking) {
+            Dash(Direction)
+            return
+        }
+        LastTap[Direction] = tick()
+    }))
+
+    -- A tap on the screen is a melee on touch devices: a tap, not a touch, so dragging the camera
+    -- never swings. On mobile, the controls take it first (a lock or a teleport waiting on a spot)
+    Connections:Add(UserInputService.TouchTapInWorld:Connect(function(_Position: Vector2, Processed: boolean) {
+        if(Processed) return
+        if(TapTaken) {
+            TapTaken = false
+            return
+        }
+        if(Mobile and Mobile.TakeTap()) return
+        if(not CurrentHumanoid or not CanAct()) return
+        Melee()
+    }))
+
+    Connections:Add(UserInputService.InputEnded:Connect(function(Input: InputObject) {
+        -- Let go: the key does its own again from the next press
+        Swallowed[Input.KeyCode] = nil
+        if(SkillInput and IsSkillInput(Input)) {
+            const Action = SkillInput.Action
+            SkillInput = nil
+            ReleaseAction(Action)
+            return
+        }
+        if(ReleasePageKey(Input.KeyCode)) return
+        const Action = GetAction(Input) ?? (Config.SpecialKey ~= nil and Input.KeyCode == Config.SpecialKey ? "Special" : nil)
+        if(Action ~= nil) {
+            ReleaseAction(Action)
+            return
+        }
+
+        -- A dash still runs out its time, only easing down from here
+        if(Input.KeyCode == Enum.KeyCode.LeftShift and Running) {
+            ShiftHeld = false
+            SetRunning(false)
+            SetSpeed(Config.Speed.Walk, SmoothSpeed)
+        } else if(Input.KeyCode == Enum.KeyCode.LeftShift) {
+            ShiftHeld = false
+        }
+    }))
+
+    -- Held in a cutscene, the dash's, the teleport's and the jump's cooldowns stand still, as the
+    -- server holds its own (server/Handler's DelayCooldowns): each one still running is put later
+    -- by every frame of it
+    Connections:Add(RunService.Heartbeat:Connect(function(Delta: number) {
+        if(not State or not State.Stats.Cutscene) return
+        const Now = tick()
+        if(DashReadyAt > Now) DashReadyAt += Delta
+        if(TeleportReadyAt > Now) TeleportReadyAt += Delta
+        if(JumpReadyAt > Now) JumpReadyAt += Delta
+    }))
+    Connections:Add(CooldownsEnded:Connect(() => {
+        DashReadyAt = 0
+        TeleportReadyAt = 0
+        JumpReadyAt = 0
+    }))
+
+    Connections:Add(RunService.Heartbeat:Connect(function() {
+        if(Pro.Parent == nil) {
+            Connections:Clean()
+            -- A new phase's Pro (server/Core/Ingame's ApplyPhase, after its cutscene) keeps the
+            -- same character on: what it had locked stays locked. Anything else lets go
+            const Staying = CurrentHumanoid ~= nil and CurrentHumanoid.Parent ~= nil and CurrentHumanoid.Parent == Player.Character
+            if(not Staying) SetTarget(nil)
+            DestroyHint()
+            Mobile?.Stop()
+            -- The character can stay on (a change of phase): what this Pro played on it stops,
+            -- for the next one's own
+            for(const Track of [RunTrack, IdleTrack, WalkTrack, BlockTrack, BlockStartTrack, DashTrack, SwingTrack]) {
+                Track?:Stop(0)
+            }
+            if(MeleeActive and CurrentHumanoid) Config.OnMelee(CurrentHumanoid.Parent as Model, false)
+            -- And what this Pro put on it goes too: its lunge, dash push and gravity lock, which
+            -- the next Pro neither knows of nor takes off
+            LungeId += 1
+            LungePos?:Destroy()
+            LungeGyro?:Destroy()
+            DashPush?:Destroy()
+            LungePos = nil
+            LungeGyro = nil
+            DashPush = nil
+            if(GravityLocked and CurrentHumanoid) SetGravityLock(CurrentHumanoid.Parent as Model, false)
+            if(FacingHeld and CurrentHumanoid) HoldFacing(CurrentHumanoid.Parent as Model, false)
+            FacingHeld = false
+            GravityLocked = false
+            CurrentHumanoid = nil
+            return
+        }
+        Mobile?.Update()
+        if(not CurrentHumanoid) return
+
+        if(MeleeActive and tick() - LastAttack >= Config.Combo.BoneTime) SetMeleeActive(false)
+
+        -- Every skill still held, or still within its AimTime, is told where it aims now, so it
+        -- follows the mouse
+        if(AimedSkills.length > 0) {
+            const Now = tick()
+            const Left: typeof AimedSkills = []
+            for(const Aimed of AimedSkills) {
+                if(Aimed.Until > Now) Left:push(Aimed)
+            }
+            AimedSkills = Left
+        }
+        if(tick() - AimSentAt >= AIM_SEND_INTERVAL and (next(HeldSkills) ~= nil or AimedSkills.length > 0)) {
+            AimSentAt = tick()
+            const Aim = GetSkillAim()
+            if(LastSentAim == nil or (Aim - LastSentAim).Magnitude > AIM_SEND_MIN_MOVE) {
+                LastSentAim = Aim
+                for(const [_, Held] of pairs(HeldSkills)) {
+                    if(Held) Send("SkillAim", Held.Page, Held.Index, Aim)
+                }
+                for(const Aimed of AimedSkills) {
+                    Send("SkillAim", Aimed.Page, Aimed.Index, Aim)
+                }
+            }
+        }
+
+        if(not CanAct()) {
+            SetBlocking(false)
+            StopLunge()
+            SetRunning(false)
+            StopDash()
+            -- Dead, it stands there idle as the original leaves it (only stood up out of a
+            -- knockback, server/Core/Death), not dropped to no pose at all
+            SetBaseTrack(CurrentHumanoid ? IdleTrack : nil)
+            ShowHint(nil)
+            return
+        }
+
+        const CanHint = UserInputService.MouseEnabled and GetTarget() == nil
+        ShowHint(CanHint and GetMouseTarget(Player) or nil)
+
+        -- A swallowed key let go while its release was missed (the window lost focus) is free
+        let SwallowedMove = false
+        for(const [Key] of pairs(Swallowed)) {
+            if(not UserInputService:IsKeyDown(Key)) Swallowed[Key] = nil
+            else if(Key ~= Enum.KeyCode.Space) SwallowedMove = true
+        }
+        const SwallowedJump = Swallowed[Enum.KeyCode.Space] == true
+        if(SwallowedJump) CurrentHumanoid.Jump = false
+
+        const Stunned = IsStunned()
+        -- A block holds the character as a stun does, without leaving it hanging
+        const Frozen = Stunned or Blocking
+        const NoJump = Frozen or SwallowedJump or IsHeavy() or tick() < JumpReadyAt
+        if(NoJump ~= JumpLocked) {
+            JumpLocked = NoJump
+            CurrentHumanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, not NoJump)
+        }
+        const Hanging = IsHanging()
+        if(Hanging ~= GravityLocked) {
+            GravityLocked = Hanging
+            -- Hangs where it is while hit, as this client simulates it
+            SetGravityLock(CurrentHumanoid.Parent as Model, Hanging)
+        }
+        -- Under a stun put on it from outside (a hit's, or the server's push), it faces where it
+        -- was (shared/Knockback's HoldFacing): only a swing's hit turns it. Under its own stun
+        -- alone, the one a skill holds it in while it casts, it still turns (its lock, its
+        -- controls), standing where it is. Not while the server has it (a knockback, a
+        -- cutscene): that turns it as it moves it
+        const Body = CurrentHumanoid.Parent as Model
+        const BodyRoot = Body:WaitForChild("HumanoidRootPart", 0.5) as BasePart | nil
+        const HoldTurn = State ~= nil and (State.Stats.HitStunned or tick() < PushedUntil)
+            and not State.Stats.Knockbacked and not State.Stats.Cutscene
+            and BodyRoot ~= nil and not BodyRoot.Anchored
+        if(HoldTurn) {
+            FacingHeld = true
+            HoldFacing(Body, true)
+            CurrentHumanoid.AutoRotate = false
+            KeepFacing(Body)
+        } else if(FacingHeld) {
+            FacingHeld = false
+            HoldFacing(Body, false)
+            if(GetTarget() == nil) CurrentHumanoid.AutoRotate = true
+        }
+        if(Stunned) {
+            -- Nor blocking: one held when the stun lands is let go
+            SetBlocking(false)
+            ShiftHeld = false
+            StopLunge()
+            SetRunning(false)
+            StopDash()
+            SetSpeed(0, InstantSpeed)
+            SetBaseTrack(IdleTrack)
+            return
+        }
+        -- Held still while blocking, the block itself kept: nothing else can be used meanwhile
+        if(Blocking) {
+            ShiftHeld = false
+            StopLunge()
+            SetRunning(false)
+            StopDash()
+            SetSpeed(0, InstantSpeed)
+            SetBaseTrack(IdleTrack)
+            return
+        }
+        -- A movement key a skill took, still held: it doesn't walk the character until let go
+        if(SwallowedMove) {
+            ShiftHeld = false
+            SetRunning(false)
+            SetSpeed(0, InstantSpeed)
+            SetBaseTrack(IdleTrack)
+            return
+        }
+
+        if(Dashing and tick() - DashStart >= Config.Cooldown.DashTime) EndDash()
+
+        const Moving = CurrentHumanoid.MoveDirection.Magnitude > 0
+        if(Moving) {
+            LastMove = tick()
+        } else if(Running and tick() - DashStart > 0.2 and (not ShiftHeld or tick() - LastMove < 1)) {
+            ShiftHeld = false
+            SetRunning(false)
+            StopDash()
+        }
+
+        if(Running and State and ((State.Stats.Stamina as number) <= 0 or IsHeavy())) {
+            ShiftHeld = false
+            SetRunning(false)
+        }
+
+        if(not Dashing) {
+            SetSpeed(Running and Config.Speed.Run or Config.Speed.Walk, SmoothSpeed)
+        }
+
+        if(Running or CurrentHumanoid.FloorMaterial == Enum.Material.Air) {
+            SetBaseTrack(nil)
+        } else {
+            SetBaseTrack(Moving and WalkTrack or IdleTrack)
+        }
+    }))
+
+    -- Parented to the Pro, so it stops with it. Loops by its template's own Looped
+    const Music = Config.Music:Clone()
+    Music.Parent = Pro
+    Music:Play()
+
+    Bind(Player.Character ?? Player.CharacterAdded:Wait())
+}

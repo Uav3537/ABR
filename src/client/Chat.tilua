@@ -1,0 +1,246 @@
+import { bridge } from "bridge"
+import { ChatMessages, ChatReceived, MAX_CHAT_LENGTH, MAX_CHAT_MESSAGES } from "../shared/State/ChatState"
+import type { ChatMessage } from "../shared/State/ChatState"
+import { IsMobile } from "../shared/Classes/MobileControls"
+import { FindPart, FindTemplate, GetHud, HasParts } from "./Hud"
+import type { ClassConfig } from "../shared/Classes/ClassConfig"
+import { SayOver } from "../shared/Effects/Speech"
+import { GetConfig } from "../shared/Classes/ClassConfig"
+
+-- The game's own chat window, in place of TextChatService's (turned off): in the HUD
+-- (client/Hud), the messages over an input box, under the Bar's Chat button, which opens and
+-- closes it (on a phone too, where it starts closed).
+--
+-- What is typed goes to the server by the bridge (server/Handler's Chat), which sends it on to
+-- every player (server/Core/Chat); what arrives is kept in shared/State/ChatState and shown
+-- here, the player's own included once it has come back. It is said over the speaker's head as
+-- well (shared/Effects/Speech), in their class's chat colour and sound.
+--
+-- Built as this module is first required (client/Main imports it for that), in the background
+
+const Players = game:GetService("Players")
+const UserInputService = game:GetService("UserInputService")
+const StarterGui = game:GetService("StarterGui")
+
+-- How near the bottom (in pixels) still counts as at the bottom: a new message scrolls down to
+-- itself only then, so reading back is not pulled away
+const BOTTOM_SLACK = 4
+-- How long (in seconds) after / is pressed the / it types into the box is still taken out
+const SLASH_WINDOW = 0.5
+-- What is said from the menu, as no class
+const DEFAULT_COLOR = Color3.new(1, 1, 1)
+
+-- Toggle's text, and with how many came while the window was closed
+const TOGGLE_TEXT = "Chat"
+const UNREAD_MAX = 99
+
+-- Roblox's own name colours, picked the same way from the name, so a player keeps theirs
+const NAME_COLORS = [
+    Color3.fromRGB(253, 41, 67),
+    Color3.fromRGB(1, 162, 255),
+    Color3.fromRGB(2, 184, 87),
+    BrickColor.new("Bright violet").Color,
+    BrickColor.new("Bright orange").Color,
+    BrickColor.new("Bright yellow").Color,
+    BrickColor.new("Light reddish violet").Color,
+    BrickColor.new("Brick yellow").Color,
+]
+
+function NameColor(Name: string): Color3 {
+    let Value = 0
+    const Length = Name.length
+    for(i = 1, Length) {
+        let Code = string.byte(Name, i)
+        let Reverse = Length - i + 1
+        if(Length % 2 == 1) Reverse -= 1
+        if(Reverse % 4 >= 2) Code = -Code
+        Value += Code
+    }
+    return NAME_COLORS[Value % NAME_COLORS.length + 1]
+}
+
+-- Plain text made safe for a RichText label
+function Escape(Text: string): string {
+    const Escaped = Text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub("\"", "&quot;"):gsub("'", "&apos;")
+    return Escaped
+}
+
+-- The Config of the class it was said as, nil from the menu (or a class with none)
+function ClassOf(Message: ChatMessage): ClassConfig | nil {
+    if(Message.Class == nil) return nil
+    return GetConfig(Message.Class, Message.Phase ?? 1)
+}
+
+-- "Name: text", the name in its colour
+function Format(Message: ChatMessage): string {
+    return `<font color="#${NameColor(Message.Name):ToHex()}"><b>${Escape(Message.DisplayName)}:</b></font> ${Escape(Message.Text)}`
+}
+
+-- Says Message over the speaker's head (shared/Effects/Speech), in its class's chat colour and
+-- sound. Nothing without a character
+function Speak(Message: ChatMessage) {
+    const Character = Players:GetPlayerByUserId(Message.UserId)?.Character
+    if(not Character) return
+    const Config = ClassOf(Message)
+    SayOver(Character, Message.Text, Config?.Chat.Color ?? DEFAULT_COLOR, Config?.Chat.Sound)
+}
+
+-- The parts the chat fills in, found once
+type ChatParts = {
+    Gui: ScreenGui,
+    Toggle: TextButton,
+    Window: GuiObject,
+    Messages: ScrollingFrame,
+    Box: TextBox,
+    Send: GuiButton,
+    Message: TextLabel,
+}
+
+const PART_NAMES = ["Toggle", "Window", "Messages", "Box", "Send", "Message"]
+
+function LoadChat(): ChatParts | nil {
+    const Gui = GetHud()
+    if(not Gui) return nil
+    const Parts = {
+        Gui: Gui,
+        Toggle: FindPart<TextButton>(Gui, ["Bar", "Chat"], "TextButton"),
+        Window: FindPart<GuiObject>(Gui, ["Chat"], "GuiObject"),
+        Messages: FindPart<ScrollingFrame>(Gui, ["Chat", "Messages"], "ScrollingFrame"),
+        Box: FindPart<TextBox>(Gui, ["Chat", "Input", "Box"], "TextBox"),
+        Send: FindPart<GuiButton>(Gui, ["Chat", "Input", "Send"], "GuiButton"),
+        Message: FindTemplate<TextLabel>(["Message"], "TextLabel"),
+    }
+    return HasParts("Chat", Parts, PART_NAMES) ? Parts as ChatParts : nil
+}
+
+-- Fills in the HUD's chat, for as long as the client runs
+function Start() {
+    -- Roblox's own chat, and its button at the top left that opens and closes it: this replaces
+    -- them. SetCore-like: it fails until the CoreScripts are in
+    task.spawn(function() {
+        while(not pcall(function() {
+            StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, false)
+        }).success) {
+            task.wait(0.1)
+        }
+    })
+
+    const Parts = LoadChat()
+    if(not Parts) return
+    -- What the setup script left in it as a sample
+    for(const [_, Child] of ipairs(Parts.Messages:GetChildren())) {
+        if(Child:IsA("GuiObject")) Child:Destroy()
+    }
+
+    const Messages = Parts.Messages
+    const Box = Parts.Box
+
+    -- Shown lines, oldest first
+    const Shown: TextLabel[] = []
+    let Order = 0
+    -- On a phone it starts closed (it covers the screen): Toggle opens it
+    let Open = not IsMobile()
+    -- Came while it was closed
+    let Unread = 0
+
+    const DrawToggle = () => {
+        Parts.Toggle.Text = Unread > 0 ? `${TOGGLE_TEXT} (${math.min(Unread, UNREAD_MAX)}${Unread > UNREAD_MAX ? "+" : ""})` : TOGGLE_TEXT
+    }
+
+    const AtBottom = (): boolean => {
+        const Bottom = Messages.AbsoluteCanvasSize.Y - Messages.AbsoluteWindowSize.Y
+        return Messages.CanvasPosition.Y >= Bottom - BOTTOM_SLACK
+    }
+    const ScrollToBottom = () => {
+        Messages.CanvasPosition = Vector2.new(0, math.max(Messages.AbsoluteCanvasSize.Y - Messages.AbsoluteWindowSize.Y, 0))
+    }
+
+    -- A new line at the bottom, the oldest going past MAX_CHAT_MESSAGES
+    const AddLine = (Message: ChatMessage) => {
+        const Follow = AtBottom()
+        const Line = Parts.Message:Clone()
+        Order++
+        Line.LayoutOrder = Order
+        Line.Text = Format(Message)
+        Line.Parent = Messages
+        Shown:push(Line)
+        while(Shown.length > MAX_CHAT_MESSAGES) table.remove(Shown, 1)?:Destroy()
+        -- Once the canvas has grown with it
+        if(Follow) task.defer(ScrollToBottom)
+    }
+
+    -- Closing lets go of the box; opening shows the newest
+    const SetOpen = (Wanted: boolean) => {
+        Open = Wanted
+        Parts.Window.Visible = Open
+        if(Open) {
+            Unread = 0
+            task.defer(ScrollToBottom)
+        } else if(Box:IsFocused()) {
+            Box:ReleaseFocus()
+        }
+        DrawToggle()
+    }
+    SetOpen(Open)
+    Parts.Toggle.Activated:Connect(() => SetOpen(not Open))
+
+    -- What came before the window was built, then each as it comes
+    for(const Message of ChatMessages) AddLine(Message)
+    ChatReceived:Connect((Message: ChatMessage) => {
+        AddLine(Message)
+        Speak(Message)
+        if(Open) return
+        Unread++
+        DrawToggle()
+    })
+    task.defer(ScrollToBottom)
+
+    -- Sends what is typed, and clears the box. The server cuts it to MAX_CHAT_LENGTH as well
+    const SendTyped = () => {
+        const Text = Box.Text:gsub("^%s+", ""):gsub("%s+$", "")
+        Box.Text = ""
+        if(Text == "") return
+        bridge.send("Chat", Text)
+    }
+
+    Box.FocusLost:Connect(function(EnterPressed: boolean) {
+        if(EnterPressed) SendTyped()
+    })
+    Parts.Send.Activated:Connect(SendTyped)
+    -- Kept to MAX_CHAT_LENGTH characters as it is typed, never cutting one in half
+    Box:GetPropertyChangedSignal("Text"):Connect(() => {
+        const Cut = utf8.offset(Box.Text, MAX_CHAT_LENGTH + 1)
+        if(Cut ~= nil and Cut <= Box.Text.length) Box.Text = string.sub(Box.Text, 1, Cut - 1)
+    })
+
+    -- / focuses the box, as Roblox's own chat, opening the window if it is closed. The / that
+    -- the same key press types into the box arrives some frames later, so the first change of
+    -- the text right after is watched, and undone when it is just that / (or ?, with Shift) put
+    -- in at the cursor
+    let SlashPress = 0
+    UserInputService.InputBegan:Connect(function(Input: InputObject, Processed: boolean) {
+        if(Processed or Input.KeyCode ~= Enum.KeyCode.Slash or not Parts.Gui.Enabled) return
+        if(not Open) SetOpen(true)
+        SlashPress++
+        const Press = SlashPress
+        const Pressed = os.clock()
+        const Before = Box.Text
+        Box:GetPropertyChangedSignal("Text"):Once(() => {
+            if(Press ~= SlashPress or os.clock() - Pressed > SLASH_WINDOW) return
+            const Text = Box.Text
+            const Cursor = Box.CursorPosition
+            if(Text.length ~= Before.length + 1 or Cursor < 2) return
+            -- With Shift held the same key types ? instead of /
+            const Typed = string.sub(Text, Cursor - 1, Cursor - 1)
+            if(Typed ~= "/" and Typed ~= "?") return
+            if(string.sub(Text, 1, Cursor - 2) ~= string.sub(Before, 1, Cursor - 2)) return
+            if(string.sub(Text, Cursor) ~= string.sub(Before, Cursor - 1)) return
+            Box.Text = Before
+            Box.CursorPosition = Cursor - 1
+        })
+        task.defer(() => Box:CaptureFocus())
+    })
+}
+
+-- In the background: it waits for its assets, and requiring this module must not
+task.spawn(Start)

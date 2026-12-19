@@ -1,0 +1,23 @@
+import type { SkillContext } from "../Skills"
+import { IsDead } from "../../Core/Entity"
+
+-- Where Sans's skills aim, shared by its pages
+
+-- The point on the flat circle of Radius round Center nearest Aim. Straight above or below
+-- the center every point is as near, so Forward picks the way
+export function NearestOnCircle(Center: Vector3, Aim: Vector3, Radius: number, Forward: Vector3): Vector3 {
+    const Flat = Vector3.new(Aim.X - Center.X, 0, Aim.Z - Center.Z)
+    const Way = Flat.Magnitude > 1e-3 ? Flat.Unit : Vector3.new(Forward.X, 0, Forward.Z).Unit
+    return Center + Way * Radius
+}
+
+-- Where a skill aims right now: the locked target's root while it is there and alive, so
+-- it is followed as it goes, else where the client's mouse points now (GetAim)
+export function LiveAim(Context: SkillContext): Vector3 {
+    const Target = Context.Target
+    if(Target and Target.Parent ~= nil and not IsDead(Target)) {
+        const Root = Target:FindFirstChild("HumanoidRootPart")
+        if(Root and Root:IsA("BasePart")) return Root.Position
+    }
+    return Context.GetAim()
+}

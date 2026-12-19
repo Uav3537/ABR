@@ -1,0 +1,126 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { InstanceMap } from "../../../shared/Common/InstanceMap"
+import { FireAll } from "../../Core/ClientSend"
+import { HAND_COUNT, HANDS_OUT_ATTRIBUTE, HandAttachmentName, HandRest } from "../../../shared/SkillEffects/GTGaster/Hands"
+
+-- GTGaster's seven hands, as the original's (seen live, 2026-12-11): models of their own in the
+-- character's GasterHands folder (Assets.Models.GTGaster.GasterHands), each held by its
+-- AlignPosition and AlignOrientation to an attachment on his root (HandAttachmentName), which his
+-- own client moves about behind him (shared/SkillEffects/GTGaster/Hands). Each hand's physics is
+-- his client's, so it follows those moves.
+--   Summon  his Z: one by one, SUMMON_GAP apart, each in a burst with the Boom
+--   Dismiss a block, a teleport, being knocked back, his swing perfectly blocked or a clash:
+--           every hand in a burst at once, gone a moment later. Anyone without hands out is
+--           left alone, so the combat files call it for whoever it happens to
+-- He spawns with them out
+
+const FOLDER_NAME = "GasterHands"
+-- Between two hands coming out: the original's, seen live
+const SUMMON_GAP = 0.065
+-- A hand going is kept this long, for every client to draw its burst
+const DISMISS_TIME = 0.25
+
+-- Bumped by every summon and dismissal: a summon still bringing hands out stops once it changes.
+-- Each goes once its character is destroyed (InstanceMap)
+const Generations: { [Model]: number } = InstanceMap()
+-- When each character's hands are all out (os.clock), set by every summon. Each goes once its
+-- character is destroyed (InstanceMap)
+const ReadyAt: { [Model]: number } = InstanceMap()
+
+function Templates(): Instance | nil {
+    return AssetModels:FindFirstChild("GTGaster")?:FindFirstChild(FOLDER_NAME)
+}
+
+function GetRoot(Character: Model): BasePart | nil {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}
+
+-- Puts the attachments the hands hold to on Character's root, at rest (HandRest): a client
+-- moves its own about, any other stays there. Before it is scaled, so they scale with it
+export function SetupHands(Character: Model) {
+    const Root = GetRoot(Character)
+    if(not Root) return
+    for(i = 1, HAND_COUNT) {
+        const Name = HandAttachmentName(i)
+        if(Root:FindFirstChild(Name)) continue
+        const Attachment = Instance.new("Attachment")
+        Attachment.Name = Name
+        Attachment.CFrame = HandRest(i)
+        Attachment.Parent = Root
+    }
+}
+
+-- Whether Character's hands are out
+export function HandsOut(Character: Model): boolean {
+    return Character:GetAttribute(HANDS_OUT_ATTRIBUTE) == true
+}
+
+-- One hand put out, held to its attachment on Root, its physics Owner's
+function AddHand(Character: Model, Root: BasePart, Folder: Instance, Index: number, Owner: Player | nil): Model | nil {
+    const Template = Templates()?:FindFirstChild(`Hand${Index}`)
+    const Attachment = Root:FindFirstChild(HandAttachmentName(Index))
+    if(not Template or not Template:IsA("Model") or not Attachment or not Attachment:IsA("Attachment")) return nil
+    const Hand = Template:Clone()
+    for(const [_, Child] of ipairs(Hand:GetDescendants())) {
+        if(Child:IsA("AlignPosition") or Child:IsA("AlignOrientation")) Child.Attachment1 = Attachment
+    }
+    Hand:PivotTo(Attachment.WorldCFrame)
+    Hand.Parent = Folder
+    const HandRoot = Hand.PrimaryPart
+    if(Owner and HandRoot) pcall(() => HandRoot:SetNetworkOwner(Owner))
+    return Hand
+}
+
+-- Brings Character's hands out, if they aren't: each in a burst with the Boom for everyone when
+-- Effect, else at once (as it spawns). Owner, the player whose client moves them
+export function SummonHands(Character: Model, Owner: Player | nil, Effect: boolean = true) {
+    if(HandsOut(Character)) return
+    const Root = GetRoot(Character)
+    if(not Root or not Templates()) return
+    Character:SetAttribute(HANDS_OUT_ATTRIBUTE, true)
+    const Generation = (Generations[Character] ?? 0) + 1
+    Generations[Character] = Generation
+    Character:FindFirstChild(FOLDER_NAME)?:Destroy()
+    const Folder = Instance.new("Folder")
+    Folder.Name = FOLDER_NAME
+    Folder.Parent = Character
+    if(not Effect) {
+        for(i = 1, HAND_COUNT) AddHand(Character, Root, Folder, i, Owner)
+        ReadyAt[Character] = os.clock()
+        return
+    }
+    -- The last one comes out a SUMMON_GAP before they are all ready, as the original's skills wait
+    ReadyAt[Character] = os.clock() + HAND_COUNT * SUMMON_GAP
+    task.spawn(() => {
+        for(i = 1, HAND_COUNT) {
+            if(Generations[Character] ~= Generation or Folder.Parent ~= Character) return
+            const Hand = AddHand(Character, Root, Folder, i, Owner)
+            if(Hand) FireAll("SpawnBurst", Hand, true, true)
+            task.wait(SUMMON_GAP)
+        }
+    })
+}
+
+-- For a skill that needs his hands (Determination's blasts): brings them out first if they
+-- aren't, as the original does, and gives back how long until they are all out, 0 if they are
+export function BringHandsOut(Character: Model, Owner: Player | nil): number {
+    SummonHands(Character, Owner)
+    if(not HandsOut(Character)) return 0
+    return math.max((ReadyAt[Character] ?? 0) - os.clock(), 0)
+}
+
+-- Puts Character's hands away, if they are out: every one in a burst for everyone, gone a
+-- moment later
+export function DismissHands(Character: Model) {
+    if(not HandsOut(Character)) return
+    Character:SetAttribute(HANDS_OUT_ATTRIBUTE, false)
+    Generations[Character] = (Generations[Character] ?? 0) + 1
+    const Folder = Character:FindFirstChild(FOLDER_NAME)
+    if(not Folder) return
+    Folder.Name = `${FOLDER_NAME}Going`
+    for(const [_, Hand] of ipairs(Folder:GetChildren())) {
+        if(Hand:IsA("Model")) FireAll("SpawnBurst", Hand, true, false)
+    }
+    task.delay(DISMISS_TIME, () => Folder:Destroy())
+}

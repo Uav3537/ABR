@@ -1,0 +1,165 @@
+import { EFFECT_RANGE, InRange } from "./EffectParts"
+import { AssetUIs as UIs } from "../Common/AssetFolders"
+
+-- Damage as numbers, as the original game shows it, each client drawing its own when the
+-- server says (client/Handler):
+--   ShowDamage: over whoever took it, in the Damage BillboardGui on their root (the original's
+--     EffectsModule.healthmessage)
+--   AddDealt: on the attacker's own screen, all they have dealt until they stop for a while
+--     (the original's StarterGui.DamageIndicator)
+-- Both from their templates under Assets.UIs
+
+const Players = game:GetService("Players")
+const TweenService = game:GetService("TweenService")
+
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- The original's StarterGui.DamageIndicator and ReplicatedStorage.DamageLabel, as they were
+-- saved from the game
+const IndicatorTemplate = UIs:WaitForChild("DamageIndicator") as typeof ReplicatedStorage.Assets.UIs.DamageIndicator
+const LabelTemplate = UIs:WaitForChild<TextLabel>("DamageLabel")
+
+-- What a red label stands for: earlier hits still showing are added into the next one
+const REAL_VALUE = "RealVal"
+
+function Tenths(Value: number): number {
+    return math.floor(Value * 10) / 10
+}
+
+-- What a number over a character is for:
+--   Hit: a hit taken, KR or not: red, the hits still showing added in and taken over
+--   KR: KR draining away on its own: purple, shown on its own
+--   Burn: a fire's hit (server/Combat/Burn): orange, shown on its own as KR is
+--   Miss: a hit dodged: grey "Miss!", taking over the hits still showing
+--   Blocked, PerfectBlocked: a hit blocked: grey "Blocked!" or "Perfect Blocked!", as Miss
+--   Heal: health a skill healed (GTGaster's Kindness): green "+N", taking over the hits showing
+export type DamageKind = "Hit" | "KR" | "Burn" | "Miss" | "Blocked" | "PerfectBlocked" | "Heal"
+
+const GREY_TEXT: { [DamageKind]: string | nil } = {
+    Miss: "Miss!",
+    Blocked: "Blocked!",
+    PerfectBlocked: "Perfect Blocked!",
+}
+
+-- Amount taken by Character (none for a Miss), as Kind says. Each label floats up and fades
+-- over 2 s
+export function ShowDamage(Character: Model, Amount: number, Kind: DamageKind) {
+    -- Shown on its own: neither added into the red hits nor taking them over
+    const Apart = Kind == "KR" or Kind == "Burn"
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    const Gui = Root?:FindFirstChild("Damage")
+    if(not Root or not Root:IsA("BasePart") or not Gui or not InRange(Root.Position, EFFECT_RANGE)) return
+
+    let Before = 0
+    for(const [_, Child] of ipairs(Gui:GetChildren())) {
+        if(not Child:IsA("TextLabel")) continue
+        TweenService:Create(Child, TweenInfo.new(0.3), { TextTransparency: 1, TextStrokeTransparency: 1 }):Play()
+        const Real = Child:GetAttribute(REAL_VALUE)
+        if(typeof Real ~= "number") continue
+        Before += Real as number
+        if(not Apart) Child:Destroy()
+    }
+
+    const Label = LabelTemplate:Clone()
+    const Grey = GREY_TEXT[Kind]
+    if(Grey ~= nil) {
+        Label.Text = Grey
+        Label.TextColor3 = Color3.fromRGB(86, 86, 86)
+        Label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    } else if(Kind == "KR") {
+        Label.Text = `-${Tenths(Amount)}`
+        Label.TextColor3 = Color3.fromRGB(155, 0, 255)
+        Label.TextStrokeColor3 = Color3.fromRGB(81, 0, 103)
+    } else if(Kind == "Heal") {
+        Label.Text = `+${Tenths(Amount)}`
+        Label.TextColor3 = Color3.fromRGB(0, 255, 0)
+        Label.TextStrokeColor3 = Color3.fromRGB(0, 158, 0)
+    } else if(Kind == "Burn") {
+        Label.Text = `-${Tenths(Amount)}`
+        Label.TextColor3 = Color3.fromRGB(255, 140, 0)
+        Label.TextStrokeColor3 = Color3.fromRGB(110, 45, 0)
+    } else {
+        const Total = Amount + Before
+        Label.Text = `-${Tenths(Total)}`
+        Label:SetAttribute(REAL_VALUE, Total)
+    }
+    Label.Position = UDim2.fromScale(0.5, 0.8)
+    Label.Parent = Gui
+
+    const Float = TweenService:Create(Label, TweenInfo.new(2), {
+        TextTransparency: 1,
+        TextStrokeTransparency: 1,
+        Position: UDim2.fromScale(math.random(1, 8) / 10, 0.2)
+    })
+    Float.Completed:Connect(() => Label:Destroy())
+    Float:Play()
+}
+
+-- The attacker's running total: gone once nothing has been dealt for this long
+const DEALT_HOLD = 5
+
+let Indicator: { Gui: ScreenGui, Damage: TextLabel, Ext: TextLabel } | nil = nil
+let Dealt = 0
+let DealtUntil = 0
+let Showing = false
+
+-- Made once from the template, kept through respawns. The original's own script is left
+-- out: this module does what it did
+function GetIndicator() {
+    if(Indicator and Indicator.Gui.Parent ~= nil) return Indicator
+    const Gui = IndicatorTemplate:Clone()
+    Gui.ResetOnSpawn = false
+    for(const [_, Child] of ipairs(Gui:GetChildren())) {
+        if(Child:IsA("BaseScript")) Child:Destroy()
+    }
+    const Damage = Gui.Damage
+    const Ext = Damage.EXT
+    Damage.TextTransparency = 1
+    Damage.TextStrokeTransparency = 1
+    Ext.TextTransparency = 1
+    Ext.TextStrokeTransparency = 1
+    Gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+    Indicator = { Gui: Gui, Damage: Damage, Ext: Ext }
+    return Indicator
+}
+
+function SetColor(Shown: { Damage: TextLabel, Ext: TextLabel }, Color: Color3) {
+    Shown.Damage.TextColor3 = Color
+    Shown.Ext.TextColor3 = Color
+}
+
+-- Amount more dealt by this client's own character: the total pops up, and is let go once
+-- nothing more comes for DEALT_HOLD
+export function AddDealt(Amount: number) {
+    const Shown = GetIndicator()
+    Dealt += Amount
+    const Total = math.round(Dealt * 10) / 10
+    Shown.Damage.Text = `${Total} Damage!`
+    if(Total >= 500) {
+        SetColor(Shown, Color3.fromRGB(255, 0, 0))
+        Shown.Ext.Text = "Dasalota damage"
+    } else if(Total >= 100) {
+        SetColor(Shown, Color3.fromRGB(255, 255, 0))
+    } else {
+        SetColor(Shown, Color3.new(1, 1, 1))
+        Shown.Ext.Text = (Total == 69 or Total == 420) ? "nice." : ""
+    }
+    DealtUntil = os.clock() + DEALT_HOLD
+    Showing = true
+
+    const Pop = TweenInfo.new(0.1)
+    TweenService:Create(Shown.Damage, Pop, { TextTransparency: 0, TextStrokeTransparency: 0, Size: UDim2.fromScale(0.3, 0.2) }):Play()
+    TweenService:Create(Shown.Ext, Pop, { TextTransparency: 0, TextStrokeTransparency: 0 }):Play()
+    task.delay(0.1, () => {
+        TweenService:Create(Shown.Damage, Pop, { Size: UDim2.fromScale(0.15, 0.1) }):Play()
+    })
+
+    task.delay(DEALT_HOLD, () => {
+        if(not Showing or os.clock() < DealtUntil) return
+        Showing = false
+        Dealt = 0
+        const Fade = TweenInfo.new(1)
+        TweenService:Create(Shown.Ext, Fade, { TextTransparency: 1, TextStrokeTransparency: 1 }):Play()
+        TweenService:Create(Shown.Damage, Fade, { TextTransparency: 1, TextStrokeTransparency: 1 }):Play()
+    })
+}

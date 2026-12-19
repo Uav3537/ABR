@@ -1,0 +1,28 @@
+import { FindClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
+
+-- Asgore's skill animations and sounds, decided by the server and played by every client
+-- (server/Core/Animation's PlaySkillAnimation, server/Core/Sound's PlaySound). Each is looked
+-- up in Studio's Assets as it is needed (shared/Common/AssetFolders): one Studio doesn't have
+-- yet is nil, and that part of the skill goes on without it. Page is a page's folder, or a
+-- folder in it ("Fire/Ult": the Soul Ults of the Souls page, kept where they were when the Ult
+-- was the Fire page's last skill)
+
+-- Assets.<Kind>.Classes.Asgore.Default.<Page>.<Name>, if Studio has it
+function Find(Kind: "Animations" | "Sounds", Page: string, Name: string): Instance | nil {
+    return FindPath(FindClassFolder(Kind, "Asgore"), `${Page}/${Name}`)
+}
+
+-- Assets.Animations.Classes.Asgore.Default.<Page>.<Name>
+export function AsgoreAnimation(Page: string, Name: string): Animation | nil {
+    const Found = Find("Animations", Page, Name)
+    if(Found and Found:IsA("Animation")) return Found
+    return nil
+}
+
+-- Assets.Sounds.Classes.Asgore.Default.<Page>.<Name>, or one beside the pages (<Name>), which
+-- more than one page uses
+export function AsgoreSound(Page: string, Name: string): Sound | nil {
+    const Found = Find("Sounds", Page, Name) ?? FindClassFolder("Sounds", "Asgore")?:FindFirstChild(Name)
+    if(Found and Found:IsA("Sound")) return Found
+    return nil
+}

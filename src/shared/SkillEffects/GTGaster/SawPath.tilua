@@ -1,0 +1,16 @@
+-- Where one of GTGaster's Integrity saws is, for the server (its hits, server/Skills/GTGaster/
+-- Souls) and every client (drawing it, IntegrityEffect) alike: from where it starts, it flies
+-- across the ground Speed studs a second, its way turning Turn radians a second about the up
+-- axis (0: straight on; a positive Turn turns +Z toward +X, as the original's Saws do)
+
+-- Where the saw is Time seconds in, and the way it flies then (a unit). Heading is its way as
+-- it starts, across the ground
+export function SawAt(Start: Vector3, Heading: Vector3, Speed: number, Turn: number, Time: number): [Vector3, Vector3] {
+    if(math.abs(Turn) < 1e-6) return [Start + Heading * Speed * Time, Heading]
+    -- Its way a quarter turn on, the way it starts turning
+    const Side = Vector3.new(Heading.Z, 0, -Heading.X)
+    const Angle = Turn * Time
+    const Radius = Speed / Turn
+    const Position = Start + (Heading * math.sin(Angle) + Side * (1 - math.cos(Angle))) * Radius
+    return [Position, Heading * math.cos(Angle) + Side * math.sin(Angle)]
+}

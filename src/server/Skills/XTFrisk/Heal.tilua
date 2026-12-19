@@ -1,0 +1,54 @@
+import type { SkillContext } from "../Skills"
+import { HEAL_AT, LIFE } from "../../../shared/SkillEffects/XTFrisk/OverwriteHealTimeline"
+import { HealBy } from "../../Combat/Heal"
+import { Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GetFriendStandIn } from "../../Core/StandIn"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { XTFriskSound } from "./Animations"
+
+-- XTFrisk's Overwrite1, the original's Overwrite page's Heal (live ABL, 2026-12-18), on the server.
+-- His friend stand-in (server/Core/StandIn: the friend in his settings, or one of his at random)
+-- comes in on him and plays the original's heal there, fading out (shared/SkillEffects/XTFrisk/
+-- OverwriteHealEffect), him held still for its LIFE (Stunned 1.63 s, seen live). HEAL_AT in he is
+-- healed HEAL (25 seen; its green glow every heal's, server/Combat/Heal), with its own "+N" over
+-- him and its sound (Overwrite/Heal, the original's 1655262564) heard from him. A stun from
+-- anyone else meanwhile calls it all off there and then, healed or not yet: the Mana and the
+-- cooldown stay taken
+
+const HEAL = 25
+
+export function Heal(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, LIFE, true)
+    const Scale = Character:GetScale()
+    const StandIn = GetFriendStandIn(Context.Player, Scale)
+    if(Watch.Interrupted() or Character.Parent == nil or IsDead(Character)) {
+        Watch.Stop()
+        return
+    }
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("XTFriskOverwriteHeal", Id, Character, StartedAt, StandIn ? StandIn.Name : "", Scale, Context.Phase)
+    Watch.OnInterrupt(() => CancelEffect(Id))
+
+    const Came = WaitUnlessInterrupted(HEAL_AT, Watch)
+    if(not Came or Character.Parent == nil or IsDead(Character)) {
+        -- An interruption has called it off already
+        if(not Watch.Interrupted()) CancelEffect(Id)
+        Watch.Stop()
+        return
+    }
+    const Gained = HealBy(Character, HEAL)
+    if(Gained > 0) FireAll("DamageNumber", Character.Name, Gained, "Heal")
+    const Sound = XTFriskSound(Context.Phase, "Overwrite", "Heal")
+    if(Sound) PlaySound(Sound, Root)
+    -- Still called off by a stun until he is let go
+    WaitUnlessInterrupted(LIFE - HEAL_AT, Watch)
+    Watch.Stop()
+}

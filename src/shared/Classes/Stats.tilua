@@ -1,0 +1,227 @@
+import { z } from "zod"
+import { GetPhases, PhaseOf } from "./ClassConfig"
+import { PlayerSchema } from "../State/CombatState"
+import { ClassConfigs, Configs } from "./ClassConfig"
+
+export type ConfigsType = typeof Configs
+export type ConfiguredClass = keyof ConfigsType
+
+-- A full Ult bar, as in the original game
+export const MAX_ULT = 100
+
+-- How full a bar is, 0 to 1
+export function Ratio(Value: number, Max: number): number {
+    if(Max <= 0) return 0
+    return math.clamp(Value / Max, 0, 1)
+}
+
+-- When a skill was last put on cooldown and when it is ready again, in GetServerTimeNow, which
+-- the server and every client share. Both are kept, as a cooldown can be other than the
+-- Config's (a Holdable skill's can depend on how long it was held)
+export type SkillCooldown = {
+    Start: number,
+    Value: number
+}
+
+-- Walk the tuples one by one, so each page keeps its own place and Name, and each skill its place
+type CooldownSkills<Skills> = Skills extends readonly [infer _Skill, ...infer RestSkills]
+    ? [SkillCooldown, ...CooldownSkills<RestSkills>]
+    : []
+
+type CooldownPages<Pages> = Pages extends readonly [infer Page, ...infer RestPages]
+    ? [{ Name: Page["Name"], Skills: CooldownSkills<Page["Skills"]> }, ...CooldownPages<RestPages>]
+    : []
+
+const DefaultCooldownsSchema = z.object({
+    Dash: z.number(),
+    Teleport: z.number()
+})
+-- What is not a skill, by name
+export type DefaultCooldowns = z.infer<typeof DefaultCooldownsSchema>
+
+const BaseStatsSchema = z.object({
+    Health: z.number(),
+    MaxHealth: z.number(),
+    Mana: z.number(),
+    MaxMana: z.number(),
+    Stamina: z.number(),
+    MaxStamina: z.number(),
+    Ult: z.number(),
+    MaxUlt: z.number(),
+    -- What a hit goes by (server/Combat/Damage): the class's Real stats (shared/Classes/ClassConfig)
+    Attack: z.number(),
+    Defense: z.number(),
+    -- What the HUD shows instead: the class's Shown stats
+    ShownAttack: z.number(),
+    ShownDefense: z.number(),
+    -- Karma: health a KR hit took that is still on its way out (server/Combat/Damage). It drains on
+    -- its own, and the entity lives while Health and KR together are above 0
+    KR: z.number(),
+    -- Taken by hits before Health: while it is above 0 a hit takes all it deals from here
+    -- instead, and none from Health (server/Combat/Damage). Never comes back on its own
+    Dodge: z.number(),
+    -- What Dodge starts at, for its bar (the miss bar): 0 for one that never dodges
+    MaxDodge: z.number(),
+    -- Under any stun (server/Combat/Stun): the owner's client stops moving while it is
+    Stunned: z.boolean(),
+    -- Under a hit's stun, not just a caster's own (server/Combat/Stun): it hangs in the air while
+    -- it is, rather than falling
+    HitStunned: z.boolean(),
+    -- Held in the air by a skill it casts (server/Combat/Stun's SetHanging): it hangs there as a
+    -- hit's stun leaves it, rather than falling
+    Hanging: z.boolean(),
+    -- Sent flying, from launch until it has got up (server/Combat/Knockback): a swing can't hit it
+    Knockbacked: z.boolean(),
+    -- Fully invulnerable (server/Combat/Invulnerable): every hit is taken as blocked, and nothing at
+    -- all is shown for it, not even Blocked. Shows nothing of its own either
+    Invulnerable: z.boolean(),
+    -- In a cutscene (server/Core/Cutscene): the owner's client neither moves nor acts, and hides its
+    -- own UI (shared/UIs/CutsceneUI), while it is
+    Cutscene: z.boolean(),
+    -- Under the blue soul's gravity (server/Combat/Heavy, Asgore's Integrity): it can't jump,
+    -- dash, run or teleport, only walk, while it is
+    Heavy: z.boolean(),
+    -- The player this one is in a 1v1 with (server/Combat/Duel), nil in none. Two in a 1v1 can
+    -- hit only each other, and the rest only one another (CanHit)
+    DuelWith: z.optional(PlayerSchema),
+})
+-- What every entity has, a dummy as well as a class. Health here is the only health: the
+-- Humanoid's is never used
+export type BaseStats = z.infer<typeof BaseStatsSchema>
+
+-- Whether Attacker can hit Victim at all, by who each is in a 1v1 with: two in one, only each
+-- other; two in none, each other; one in a 1v1 and one not, never. What can't be hit isn't hit at
+-- all: no damage, no stun, no knockback (each skill leaves it out of its targets)
+export function CanHit(Attacker: Model, From: BaseStats, Victim: Model, To: BaseStats): boolean {
+    if(From.DuelWith == nil and To.DuelWith == nil) return true
+    if(From.DuelWith == nil or To.DuelWith == nil) return false
+    return From.DuelWith.Character == Victim and To.DuelWith.Character == Attacker
+}
+
+-- What a hit deals: Damage is the skill's own, before the attacker's Attack and the victim's
+-- Defense (server/Combat/Damage). TrueDamage ignores Defense. A KR hit goes through Karma and is
+-- always TrueDamage; any other may be, or not. A blocking victim takes none of a hit, unless
+-- it is BreakBlock: that one breaks the block instead (server/Combat/Block). No hit goes
+-- past Dodge: while the victim has any left, it comes off that (server/Combat/Damage). Only a Melee hit (a swing's) can
+-- be perfectly blocked. An IgnoreInvulnerable hit lands on a victim held invulnerable too: for a
+-- cutscene that makes both sides invulnerable to everyone else and deals its own damage. A NoUlt hit
+-- fills neither side's Ult (an Ult's own damage). A Burn hit is a fire's
+-- (server/Combat/Burn): Damage is what it takes, flat, whatever the attacker's Attack and the
+-- victim's Defense; no block meets it, and it is shown on its own, in orange. An IgnoreBlock
+-- hit goes past a block as a fire's does: the block neither takes it nor pays for it, and stays
+-- up; only an unbreakable one (Asgore's SpearBlock) takes it. One that dodges takes a KR hit as a plain one, at once: off its Dodge
+-- while any is left, then off Health, never drained over time. Burn hits
+-- come off Dodge as any other, but show no miss. A NonLethal hit leaves the health it takes at
+-- 1 at least: for a cutscene's own hits (GTGaster's Ult). A FreeBlock hit costs a block that takes it no Mana: for
+-- one of many that come together (XTFrisk's KnifeRun)
+export type DamageInfo = {
+    Damage: number,
+    KR: true,
+    TrueDamage: true,
+    BreakBlock: boolean,
+    IgnoreInvulnerable?: boolean,
+    NoUlt?: boolean,
+    Melee?: boolean,
+    Burn?: boolean,
+    IgnoreBlock?: boolean,
+    NonLethal?: boolean,
+    FreeBlock?: boolean
+} | {
+    Damage: number,
+    KR: false,
+    TrueDamage?: boolean,
+    BreakBlock: boolean,
+    IgnoreInvulnerable?: boolean,
+    NoUlt?: boolean,
+    Melee?: boolean,
+    Burn?: boolean,
+    IgnoreBlock?: boolean,
+    NonLethal?: boolean,
+    FreeBlock?: boolean
+}
+
+-- How a knockback flies (server/Combat/Knockback), all given by whoever knocks back: there are no
+-- defaults. Getting up afterwards is the same for every knockback
+export type KnockbackInfo = {
+    -- Studs a second, the way it is sent: the original's Vel attribute (studs a 1/60 s) * 60
+    Strength: number,
+    -- Seconds it flies straight before it starts to fall, as the original's "time in the sky"
+    -- (its State "Linear" until "Fall")
+    AirTime: number,
+    -- Sliding along the ground, as the original's State number N: every 1/60 s its speed is
+    -- divided by N (1 never slows it). It stops below 9 studs a second, but not before 1.5 s
+    -- from launch, as the original does for every knockback
+    SlideDivide: number,
+    -- The colour of the burst where it launches (the original's KB effect): white when left out
+    Color?: Color3,
+    -- The way (across the ground) it is carried as it gets up, in place of the way it was
+    -- knocked: one knocked straight down, which has no way across the ground, gets up this way
+    GetupWay?: Vector3,
+}
+
+-- Cooldowns are any one phase's: CooldownPages goes over each phase's pages on its own
+export type StatsType<Config extends ClassConfigs> = BaseStats & {
+    Cooldowns: CooldownPages<PhaseOf<Config>["Pages"]>,
+    DefaultCooldowns: DefaultCooldowns
+}
+
+-- One member per class: checking Class narrows Stats to that class's Cooldowns. Phase is which
+-- of its Config's phases it is in, from 1 (shared/Classes/ClassConfig's GetConfig), whose pages
+-- the Cooldowns are
+export type ClassStats = { [C in ConfiguredClass]: {
+    Class: C,
+    Phase: number,
+    Stats: StatsType<ConfigsType[C]>
+} }[ConfiguredClass]
+
+-- A dummy has no class, so none of a class's cooldowns
+export const DUMMY_CLASS = "Dummy"
+export type DummyStats = {
+    Class: typeof DUMMY_CLASS,
+    Stats: BaseStats
+}
+
+-- What the server keeps, and sends everyone, of each entity
+export type EntityStats = ClassStats | DummyStats
+
+-- The same shape as CooldownPages, built from the Config as the program runs
+function CooldownsSchema(Pages: readonly any[]): z.ZodTypeAny {
+    const PageSchemas: z.ZodTypeAny[] = []
+    for(const Page of Pages) {
+        const SkillSchemas: z.ZodTypeAny[] = []
+        for(const _ of Page.Skills) {
+            SkillSchemas:push(z.object({ Start: z.number(), Value: z.number() }))
+        }
+        PageSchemas:push(z.object({ Name: z.literal(Page.Name), Skills: z.tuple(SkillSchemas) }))
+    }
+    return z.tuple(PageSchemas)
+}
+
+function BuildClassStatsSchema(): z.ZodType<ClassStats> {
+    const Options: z.ZodTypeAny[] = []
+    for(const [Class] of pairs(Configs)) {
+        -- Each phase's pages: the Cooldowns are any one phase's
+        const Phases: z.ZodTypeAny[] = []
+        for(const Phase of GetPhases(Class)) {
+            Phases:push(CooldownsSchema(Phase.Pages))
+        }
+        Options:push(z.object({
+            Class: z.literal(Class),
+            Phase: z.number(),
+            Stats: BaseStatsSchema:extend({
+                Cooldowns: Phases.length == 1 ? Phases[1] : z.union(Phases as any),
+                DefaultCooldowns: DefaultCooldownsSchema
+            }),
+        }))
+    }
+    return z.union(Options) as any
+}
+
+export const ClassStatsSchema = BuildClassStatsSchema()
+
+const DummyStatsSchema = z.object({
+    Class: z.literal(DUMMY_CLASS),
+    Stats: BaseStatsSchema,
+})
+
+export const EntityStatsSchema: z.ZodType<EntityStats> = z.union([ClassStatsSchema, DummyStatsSchema]) as any

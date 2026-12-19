@@ -1,0 +1,11 @@
+import { z } from "zod"
+-- Schemas for Roblox values the bridge carries (shared/Network/Handler's entries)
+
+-- The bridge makes a Vector3 again on arrival, or nil when what came isn't one. NaN still can
+export const Vector3Schema = z.custom<Vector3>((Value) => typeof Value == "Vector3")
+export const BasePartSchema = z.custom<BasePart>((Value) => typeof Value == "Instance" and (Value as Instance):IsA("BasePart"))
+export const CFrameSchema = z.custom<CFrame>((Value) => typeof Value == "CFrame")
+export const Color3Schema = z.custom<Color3>((Value) => typeof Value == "Color3")
+export const SoundSchema = z.custom<Sound>((Value) => typeof Value == "Instance" and (Value as Instance):IsA("Sound"))
+export const ModelSchema = z.custom<Model>((Value) => typeof Value == "Instance" and (Value as Instance):IsA("Model"))
+export const AnimationSchema = z.custom<Animation>((Value) => typeof Value == "Instance" and (Value as Instance):IsA("Animation"))

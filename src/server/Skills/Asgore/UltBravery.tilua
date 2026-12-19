@@ -1,0 +1,197 @@
+import type { KnockbackInfo } from "../../../shared/Classes/Stats"
+import type { UltScene } from "./Ult"
+import { BIG_SPEAR_UP, BRAVERY_TIMES, LAUNCH_FORWARD, LAUNCH_HEIGHT, SpearTip, DETERMINATION_TIMES } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FootDepth, Knockback } from "../../Combat/Knockback"
+import { BoostStats } from "../../Combat/StatBoost"
+import { IsDead } from "../../Core/Entity"
+import { AsgoreInfo } from "../../../shared/Classes/Configs/Asgore"
+import { AsgoreAnimation, AsgoreSound } from "./Animations"
+import { GroundUnder } from "./Geyser"
+import { ClearAhead, PitchFromGround, PlaceCaster } from "./UltDetermination"
+import { FireAll } from "../../Core/ClientSend"
+import { Smooth } from "../../../shared/Common/Math"
+
+-- The Soul Ult's Bravery (AsgoreUlt.txt, 3-2), on the server: gloves on (its clients'), the one
+-- pinned is picked up and pitched as Determination's, but short: where it lands the big spear
+-- comes up out of the ground and throws it up high. Up there it is hit HITS times (by copies of
+-- the caster its clients draw round it, the caster itself gone from sight), then the caster shows
+-- over it, hands raised together, and drives it down into the ground with them. It lies there in
+-- the hole until the cutscene is over, then is knocked away from the caster, so no combo goes on
+-- from it. The caster's Attack and Defense are up by BOOST (as the HUD shows them) for BOOST_TIME
+-- from the start
+
+-- Each of the many hits, and the last one, as they come out (UltScene.Hit), TrueDamage: 24 in
+-- all (60 hits and the smash)
+const JUGGLE_DAMAGE = 0.24
+const SMASH_DAMAGE = 9.6
+-- The caster's boost, as the HUD shows it, and how long it lasts (seconds)
+const BOOST = { Attack: 60, Defense: 60 }
+const BOOST_TIME = 30
+-- Thrown: the way to the ground bulges up this high
+const THROW_ARC = 5
+-- Up there, each hit jolts it this far about where it hangs (studs), and turns it up to this much
+-- (radians)
+const JOLT = 0.35
+const JOLT_TURN = 0.25
+-- The caster shows this far up over it and this far back (toward where it came from), and comes
+-- down to stand this far back from where it lies
+const HOVER_UP = 4.5
+const HOVER_BACK = 1.5
+const STAND_BACK = 2.8
+-- Driven into the ground: lying on its back, its root this high over the ground
+const LIE_HEIGHT = 0.35
+-- Let go, knocked away from the caster
+const KNOCKBACK: KnockbackInfo = { Strength: 110, AirTime: 0.5, SlideDivide: 1.03 }
+const KNOCKBACK_UP = 0.3
+
+export function PlayBravery(Scene: UltScene) {
+    const From = Scene.Now()
+    const At = (Time: number) => From + Time
+    const Forward = Scene.Forward
+    const Character = Scene.Character
+    const Target = Scene.Target
+    const TargetRoot = Scene.Held.Root
+    const CasterRoot = Scene.Caster.Root
+    BoostStats(Character, BOOST, AsgoreInfo.Scale, BOOST_TIME)
+
+    -- Where it lands is known from the start (the pitch is always the same), so its clients get
+    -- it with the stage: the big spear comes up there
+    const Pinned = Scene.PinnedAt.Position
+    const Foot = FootDepth(Target, TargetRoot)
+    const Ahead = ClearAhead(Vector3.new(Pinned.X, Scene.Ground + 1.5, Pinned.Z), Forward, LAUNCH_FORWARD)
+    const LandSpot = Pinned + Forward * Ahead
+    const LandFloor = Vector3.new(LandSpot.X, GroundUnder(LandSpot).Y, LandSpot.Z)
+    const Landed = LandFloor + Vector3.new(0, Foot, 0)
+    -- How high it can go (a roof over it, the caster over that)
+    const Room = ClearAhead(Landed, Vector3.yAxis, LAUNCH_HEIGHT + HOVER_UP + 2)
+    const Height = math.max(Room - HOVER_UP - 2, 6)
+    const Top = Landed + Vector3.new(0, Height, 0)
+    Scene.Stage("Bravery", CFrame.lookAt(LandFloor, LandFloor + Forward), Height)
+
+    const GrabAnim = AsgoreAnimation("Fire/Ult", "Grab")
+    const ThrowAnim = AsgoreAnimation("Fire/Ult", "Throw")
+    const HeldAnim = AsgoreAnimation("Fire/Ult", "Held")
+    const HammerAnim = AsgoreAnimation("Fire/Ult", "HammerFist")
+    -- On the one hit: flailing up there, then lying in the hole
+    const JuggledAnim = AsgoreAnimation("Fire/Ult", "Juggled")
+    const BuriedAnim = AsgoreAnimation("Fire/Ult", "Buried")
+    Scene.Cleanup = () => {
+        for(const Anim of [GrabAnim, ThrowAnim, HammerAnim]) {
+            if(Anim) StopAnimations(Character, [Anim], 0.2)
+        }
+        for(const Anim of [HeldAnim, JuggledAnim, BuriedAnim]) {
+            if(Anim) StopAnimations(Target, [Anim], 0.1)
+        }
+    }
+
+    -- Facing the caster (toward where it came from)
+    const Facing = (Position: Vector3) => CFrame.lookAt(Position, Position - Forward)
+    const ReleaseAt = PitchFromGround(Scene, From)
+    if(not ReleaseAt) return
+
+    -- Let go: an arc down to the ground ahead
+    if(JuggledAnim) PlayAnimation(Target, JuggledAnim, Enum.AnimationPriority.Action4, 0.1, "None", "Restart")
+    const FlightTime = BRAVERY_TIMES.Land - DETERMINATION_TIMES.Throw
+    Scene.Held.Path = (Now: number) => {
+        const Alpha = math.clamp((Now - At(DETERMINATION_TIMES.Throw)) / FlightTime, 0, 1)
+        return Facing(ReleaseAt:Lerp(Landed, Alpha) + Vector3.new(0, THROW_ARC * math.sin(Alpha * math.pi), 0))
+    }
+
+    -- On the ground (it lies there a moment), then the big spear comes up under it (its
+    -- clients') and throws it up, slowing
+    if(not Scene.WaitUntil(At(BRAVERY_TIMES.Spear))) return
+    if(not Scene.Skipped()) FireAll("Counter", LandFloor, 2)
+    const Burst = AsgoreSound("Fire", "GroundHitHard")
+    if(Burst and not Scene.Skipped()) PlaySound(Burst, LandFloor)
+    -- Carried up on its tip as it comes up (faster and faster, as its clients draw it), then
+    -- thrown off it, slowing to the top
+    const RiseTime = BRAVERY_TIMES.Top - BRAVERY_TIMES.Spear
+    const FlyTime = RiseTime - BRAVERY_TIMES.SpearRise
+    Scene.Held.Path = (Now: number) => {
+        const Since = Now - At(BRAVERY_TIMES.Spear)
+        let Up = 0
+        if(Since < BRAVERY_TIMES.SpearRise) {
+            Up = math.max(SpearTip(Since + BRAVERY_TIMES.Spear), 0)
+        } else {
+            const Off = math.clamp((Since - BRAVERY_TIMES.SpearRise) / FlyTime, 0, 1)
+            Up = BIG_SPEAR_UP + (Height - BIG_SPEAR_UP) * (1 - (1 - Off) * (1 - Off))
+        }
+        const Alpha = math.clamp(Since / RiseTime, 0, 1)
+        return Facing(Landed + Vector3.new(0, math.min(Up, Height), 0)) * CFrame.Angles(-0.6 * (1 - Alpha), 0, 0)
+    }
+
+    -- The caster is gone (its clients hide it), waiting over the one up there
+    if(not Scene.WaitUntil(At(BRAVERY_TIMES.Hide))) return
+    if(ThrowAnim) StopAnimations(Character, [ThrowAnim], 0.1)
+    const Hover = Top + Vector3.new(0, HOVER_UP, 0) - Forward * HOVER_BACK
+    const HoverAt = CFrame.lookAt(Hover, Hover + Forward)
+    Scene.Caster.Path = nil
+    CasterRoot.CFrame = HoverAt
+
+    -- Hit from all round, over and over: each jolts it about where it hangs
+    if(not Scene.WaitUntil(At(BRAVERY_TIMES.Juggle))) return
+    let Jolt = CFrame.identity
+    const Random_ = Random.new()
+    let HitAt = Scene.Now()
+    Scene.Held.Path = (Now: number) => {
+        -- Pushed out by the hit, eased back to the middle before the next
+        const Back = 1 - Smooth((Now - HitAt) / BRAVERY_TIMES.HitEvery)
+        return CFrame.new(Top + Jolt.Position * Back) * Facing(Vector3.zero) * Jolt.Rotation:Lerp(CFrame.identity, 1 - Back)
+    }
+    for(i = 1, BRAVERY_TIMES.Hits) {
+        if(not Scene.WaitUntil(At(BRAVERY_TIMES.Juggle + (i - 1) * BRAVERY_TIMES.HitEvery))) return
+        Jolt = (CFrame.new(Random_:NextUnitVector() * JOLT) * CFrame.Angles(Random_:NextNumber(-JOLT_TURN, JOLT_TURN), Random_:NextNumber(-JOLT_TURN, JOLT_TURN), Random_:NextNumber(-JOLT_TURN, JOLT_TURN)))
+        HitAt = Scene.Now()
+        Scene.Hit(JUGGLE_DAMAGE)
+    }
+
+    -- The caster over it again, both hands raised together
+    if(not Scene.WaitUntil(At(BRAVERY_TIMES.Appear))) return
+    Scene.Held.Path = (Now: number) => Facing(Top)
+    if(HammerAnim) PlayAnimation(Character, HammerAnim, Enum.AnimationPriority.Action2, 0.05, "None", "Restart")
+
+    -- Brought down: driven into the ground, the caster left up there until it hits
+    if(not Scene.WaitUntil(At(BRAVERY_TIMES.Smash))) return
+    Scene.Hit(SMASH_DAMAGE)
+    const Lying = CFrame.new(LandFloor + Vector3.new(0, LIE_HEIGHT, 0)) * Facing(Vector3.zero) * CFrame.Angles(math.pi / 2, 0, 0)
+    const StandSpot = LandFloor - Forward * STAND_BACK
+    const Stand = Vector3.new(StandSpot.X, GroundUnder(StandSpot).Y + FootDepth(Character, CasterRoot), StandSpot.Z)
+    const StandAt = CFrame.lookAt(Stand, Stand + Forward)
+    -- Falling faster and faster from From, over the time from Start to Until
+    const Fall = (Now: number, Start: number, Until: number) => {
+        const Alpha = math.clamp((Now - At(Start)) / (Until - Start), 0, 1)
+        return Alpha * Alpha
+    }
+    const Falling = Facing(Top)
+    Scene.Held.Path = (Now: number) => Falling:Lerp(Lying, Fall(Now, BRAVERY_TIMES.Smash, BRAVERY_TIMES.Landed))
+
+    -- In the ground: a crater and the shock, lying in it on its back
+    if(not Scene.WaitUntil(At(BRAVERY_TIMES.Landed))) return
+    Scene.Held.Path = nil
+    TargetRoot.CFrame = Lying
+    if(not Scene.Skipped()) FireAll("Counter", LandFloor, 2)
+    const Crash = AsgoreSound("Fire", "GroundHitHard")
+    if(Crash and not Scene.Skipped()) PlaySound(Crash, LandFloor)
+    if(JuggledAnim) StopAnimations(Target, [JuggledAnim], 0.05)
+    if(BuriedAnim) PlayAnimation(Target, BuriedAnim, Enum.AnimationPriority.Action4, 0.05, "None", "Restart")
+    -- Then the caster comes down after it, beside the hole
+    Scene.Caster.Path = (Now: number) => HoverAt:Lerp(StandAt, Fall(Now, BRAVERY_TIMES.Landed, BRAVERY_TIMES.CasterLand))
+
+    if(not Scene.WaitUntil(At(BRAVERY_TIMES.CasterLand))) return
+    Scene.Caster.Path = nil
+    CasterRoot.CFrame = StandAt
+
+    if(not Scene.WaitUntil(At(BRAVERY_TIMES.End))) return
+    -- Where it came down, told to its movement check as a teleport
+    PlaceCaster(Scene, StandAt)
+    -- Up out of the hole where it lies, facing the caster, still held (After skips the stand-up
+    -- the Ult does by itself, which goes by the ground where it was pinned, not here)
+    const Up = Vector3.new(LandFloor.X, LandFloor.Y + Foot, LandFloor.Z)
+    TargetRoot.CFrame = Facing(Up)
+    -- Let go, knocked away from the caster
+    Scene.After = () => {
+        if(not IsDead(Target)) Knockback(Target, Forward.X, KNOCKBACK_UP, Forward.Z, KNOCKBACK)
+    }
+}

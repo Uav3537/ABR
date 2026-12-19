@@ -1,0 +1,461 @@
+import { z } from "zod"
+import type { SkillKeyType } from "../../Classes/ClassConfig"
+
+-- Asgore's Soul Ult (AsgoreUlt.txt), what the server (server/Skills/Asgore/Ult) and each
+-- client (shared/SkillEffects/Asgore/UltCutscene, shared/UIs/SoulChoice) both go by: the seven
+-- souls, where their jars stand, and when each part of it comes. Times are seconds
+
+-- The seven souls, in their keys' order (1 to 7)
+export const SOULS = [
+    { Name: "Determination", Color: Color3.fromRGB(255, 0, 0) },
+    { Name: "Bravery", Color: Color3.fromRGB(252, 166, 0) },
+    { Name: "Justice", Color: Color3.fromRGB(255, 255, 0) },
+    { Name: "Patience", Color: Color3.fromRGB(66, 252, 255) },
+    { Name: "Kindness", Color: Color3.fromRGB(0, 192, 0) },
+    { Name: "Integrity", Color: Color3.fromRGB(0, 60, 255) },
+    { Name: "Perseverance", Color: Color3.fromRGB(213, 53, 217) },
+] as const
+
+-- The keys that pick them: Soul1 is the first (the number keys 1 to 7, or the GUI's buttons)
+export const SOUL_KEYS: SkillKeyType[] = ["Soul1", "Soul2", "Soul3", "Soul4", "Soul5", "Soul6", "Soul7"]
+
+-- Which soul Key picks (1 to 7), or nil for one that isn't a soul's
+export function SoulOfKey(Key: SkillKeyType): number | nil {
+    return SOUL_KEYS:indexOf(Key)
+}
+
+-- Where each soul's jar stands on the ground, from the caster's feet (X right, Z back), in its
+-- order: Determination in front, the rest in a row through the caster, three each side. Seen from
+-- in front, 2 3 4 are on the left (outside in), 5 6 7 on the right (inside out)
+const ROW_GAP = 4.5
+export const JAR_SPOTS: Vector3[] = [
+    Vector3.new(0, 0, -3.5),
+    Vector3.new(ROW_GAP * 3, 0, 0),
+    Vector3.new(ROW_GAP * 2, 0, 0),
+    Vector3.new(ROW_GAP, 0, 0),
+    Vector3.new(-ROW_GAP, 0, 0),
+    Vector3.new(-ROW_GAP * 2, 0, 0),
+    Vector3.new(-ROW_GAP * 3, 0, 0),
+]
+-- How deep under the ground a jar starts, and how long it takes to come up (or go back down)
+export const JAR_DEPTH = 5
+export const JAR_RISE_TIME = 1
+-- How long a soul takes from its broken jar to the caster's raised hand
+export const SOUL_FLY_TIME = 0.8
+
+-- From the press
+export const ULT_TIMES = {
+    -- Ult.Slam from the press: crouched, the caster leaves the ground (its 0.34), flips forward,
+    -- and drives the spear into the ground (its 0.98), which is the hit: whoever is round it is
+    -- pinned there and the cutscene starts. Missed, the slam plays out and nothing else happens
+    Jump: 0.34,
+    Slam: 0.98,
+    -- The jars come up while the caster raises the spear (and steps back, StepBack)
+    Souls: 1.48,
+    StepBack: 0.5,
+    -- The pick is waited on from here, for ChooseTime
+    Choose: 2.48,
+    ChooseTime: 5,
+}
+
+-- From the pick ("Choose"): its soul's jar breaks, the rest go down, the soul goes to the hand;
+-- what the soul does starts at Start
+export const PICK_TIMES = {
+    Start: 1,
+}
+
+-- From the start of Determination
+export const DETERMINATION_TIMES = {
+    -- The caster steps up to the one pinned, bending down (until Lift), and pulls it up out of
+    -- the ground by the hand (until Held)
+    Lift: 0.25,
+    Held: 0.55,
+    -- Pitched as a baseball: cocked up behind the shoulder (until WindBack), brought over the
+    -- top and let go at Throw
+    WindBack: 0.7,
+    Throw: 0.85,
+    -- Thrown straight ahead: on the ground LandTime later, then rolling along it on its side,
+    -- slowing, for SlideTime from the throw
+    LandTime: 0.12,
+    SlideTime: 1.1,
+    -- The camera watches it go from behind the caster, then rushes to its face, slowing as it
+    -- gets there (CloseUp, for CloseTime); the dark comes in round the face as it slows (Blind,
+    -- for BlindTime)
+    CloseUp: 1.5,
+    CloseTime: 0.6,
+    Blind: 1.75,
+    BlindTime: 0.5,
+    -- Stopped, it comes up onto its knees (over KneelTime), facing the caster
+    Kneel: 1.95,
+    KneelTime: 0.35,
+    -- Then the eyes in the dark behind it, flashing as the Bling rings (Tridents' wind-up: one
+    -- every FlashEvery, for FlashTime); then the screen goes all black, the slash plays out in
+    -- the middle of it (for SlashTime) and hits; the black and the dark go
+    Eyes: 2.7,
+    Flash: 3.0,
+    FlashEvery: 0.066,
+    FlashTime: 0.67,
+    Black: 3.8,
+    Slash: 3.95,
+    SlashTime: 0.6,
+    Hit: 4.25,
+    Unblind: 4.75,
+    UnblindTime: 0.3,
+    End: 5.05,
+}
+
+-- Determination's eyes show this far behind the one thrown (on the way the caster faces), and
+-- there the caster stands once it is over, knocking it back the way from there to it
+export const EYES_BEHIND = 9
+
+-- From the start of Bravery ("Bravery"): picked up and pitched as Determination is (DETERMINATION_TIMES'
+-- Lift, Held, WindBack, Throw), with the gloves on from the start
+export const BRAVERY_TIMES = {
+    -- Let go of at Throw, it lands LAUNCH_FORWARD ahead at Land and lies there until Spear, when
+    -- the big spear comes up out of the ground under it, faster and faster (over SpearRise),
+    -- carrying it up on its tip, and throws it off up to LAUNCH_HEIGHT, slowing to Top
+    Throw: 0.85,
+    Land: 1.15,
+    Spear: 1.65,
+    SpearRise: 0.5,
+    Top: 3.15,
+    -- The caster is gone from where it stood (it is too fast to see)
+    Hide: 3.0,
+    -- HITS hits, one every HitEvery from Juggle, each by a copy of the caster round the one up there
+    Juggle: 3.2,
+    HitEvery: 0.05,
+    Hits: 60,
+    -- Once the camera is up there, the big spear goes back down into the ground (over SpearSinkTime)
+    SpearSink: 3.35,
+    SpearSinkTime: 1,
+    -- The hits over, the camera pulls back and down (over PullTime) until all of it shows
+    PullBack: 6.2,
+    PullTime: 0.6,
+    -- The caster shows over it, both hands raised together, and brings them down at Smash: the
+    -- one hit is driven into the ground (on it at Landed); only then does the caster come down
+    -- after it, standing beside the hole at CasterLand
+    Appear: 6.3,
+    Smash: 6.6,
+    Landed: 7.1,
+    CasterLand: 7.7,
+    End: 8.15,
+}
+-- How far ahead the one thrown lands, and how high the big spear throws it (both less if
+-- something is in the way)
+export const LAUNCH_FORWARD = 30
+export const LAUNCH_HEIGHT = 100
+-- The big spear: Assets.Models.Asgore.Spear this many times its size, its tip coming up this high
+-- over the ground
+export const BIG_SPEAR_SCALE = 4
+export const BIG_SPEAR_UP = 12
+
+-- The big spear's tip, how high over the ground Since into Bravery: up from under it, faster and
+-- faster, then, once the camera has gone up, slowly back down
+export function SpearTip(Since: number): number {
+    const Rise = math.clamp((Since - BRAVERY_TIMES.Spear) / BRAVERY_TIMES.SpearRise, 0, 1)
+    const Sink = math.clamp((Since - BRAVERY_TIMES.SpearSink) / BRAVERY_TIMES.SpearSinkTime, 0, 1)
+    return -1 + (BIG_SPEAR_UP + 1) * Rise * Rise * (1 - Sink * Sink * (3 - 2 * Sink))
+}
+
+-- From the start of Justice ("Justice")
+export const JUSTICE_TIMES = {
+    -- The caster steps up to the one pinned (until Step) and kicks it out of the ground at Kick:
+    -- it flies ahead, slowing, and hangs in the air at Hang (JUSTICE_AHEAD ahead, JUSTICE_HANG up)
+    Step: 0.15,
+    Kick: 0.25,
+    Hang: 1.6,
+    -- The caster dashes after it from Dash, blinking aside at each of Hops (left, right, left:
+    -- JUSTICE_HOP_SIDES), and is on the ring round it at Arrive, the gun out
+    Dash: 0.35,
+    Hops: [0.65, 0.95, 1.25],
+    Arrive: 1.6,
+    -- From Shoot, for ShootTime: SHOTS shots round it, time running slower and slower (JusticeRate)
+    Shoot: 1.65,
+    ShootTime: 3.5,
+    -- Time back as it was: what the shots dealt all at once, thrown off ahead
+    Burst: 5.15,
+    -- Then the charged spear, Tridents' SpearThrow: started at Throw, out of the hand ThrowOut later
+    Throw: 5.25,
+    ThrowOut: 0.333,
+    -- In by HitBy at the latest; over EndAfter after it is
+    HitBy: 6.0,
+    EndAfter: 0.15,
+}
+-- Kicked this far ahead (less with a wall in the way: further than a finisher throws, about 70)
+-- and this high, where it hangs to be shot
+export const JUSTICE_AHEAD = 90
+export const JUSTICE_HANG = 3.5
+-- The ring the caster goes round it on (studs from it), twice while it shoots
+export const JUSTICE_RING = 7
+export const JUSTICE_LAPS = 2
+export const JUSTICE_SHOTS = 12
+-- Each blink of the dash, sideways from its line (studs; + left)
+export const JUSTICE_HOP_SIDES = [2.5, -2.5, 2.5]
+-- How slow time gets: from 1 as the shooting starts down to 1 - JUSTICE_SLOW as it ends, evenly
+const JUSTICE_SLOW = 0.95
+
+-- How fast time runs Since into the shooting (from JUSTICE_TIMES.Shoot): 1 as usual, down to
+-- nearly stopped at its end
+export function JusticeRate(Since: number): number {
+    const A = math.clamp(Since / JUSTICE_TIMES.ShootTime, 0, 1)
+    return 1 - JUSTICE_SLOW * A
+}
+
+-- How much of the shooting has gone by, in its own slowed time (seconds), Since into it
+export function JusticeSlowed(Since: number): number {
+    const T = JUSTICE_TIMES.ShootTime
+    const S = math.clamp(Since, 0, T)
+    return S - JUSTICE_SLOW * S * S / (2 * T)
+}
+
+-- Its share gone by, 0 to 1 (the caster's place on the ring goes by it)
+export function JusticeProgress(Since: number): number {
+    return JusticeSlowed(Since) / JusticeSlowed(JUSTICE_TIMES.ShootTime)
+}
+
+-- When (from Shoot) the Index-th shot goes off: evenly in the slowed time, so further and
+-- further apart
+export function JusticeShotAt(Index: number): number {
+    const T = JUSTICE_TIMES.ShootTime
+    const Slowed = (Index - 0.5) / JUSTICE_SHOTS * JusticeSlowed(T)
+    return (1 - math.sqrt(math.max(1 - 2 * JUSTICE_SLOW * Slowed / T, 0))) * T / JUSTICE_SLOW
+}
+
+-- From the start of Patience ("Patience"), in its own time (PatienceStory): the same as the
+-- server's clock but for SLOW_REAL seconds before the spear goes in, when it runs slow
+export const PATIENCE_TIMES = {
+    -- The kick, as Justice's: stepped up to it (until Step), kicked out of the ground at Kick,
+    -- flying ahead (PATIENCE_FLY), slowing
+    Step: 0.15,
+    Kick: 0.25,
+    -- The rope whirled and thrown with the left hand (Ult.RopeThrow) from Rope: out of the hand at
+    -- RopeOut, round the one flying at Catch, which stops it there
+    Rope: 0.35,
+    RopeOut: 0.5,
+    Catch: 0.75,
+    -- Pulled in hard (Ult.Yank from Yank), the spear cocked behind the head: it comes in faster and
+    -- faster from Pull and runs onto the spear's tip at Impale, the spear brought down ahead
+    Yank: 0.85,
+    Pull: 0.95,
+    Impale: 1.4,
+    -- The rope gone a moment after
+    RopeGone: 1.65,
+    -- On the tip until Spin: the spear drawn out, the caster spins round (Ult.SpinKick) and its
+    -- heel drives it off up and ahead at SpinHit; over at End
+    Spin: 1.75,
+    SpinHit: 1.97,
+    End: 2.07,
+}
+-- How far ahead the kick would throw it (the rope stops it on the way; less with a wall in the
+-- way), and how high its flight bulges up
+export const PATIENCE_FLY = 30
+export const PATIENCE_ARC = 3
+-- The slow time: SLOW_REAL seconds (the server's clock) up to the spear going in, time slowing
+-- from 1 to PATIENCE_SLOWEST over the first PATIENCE_RAMP of them and staying there
+export const PATIENCE_SLOW_REAL = 1.5
+const PATIENCE_RAMP = 0.3
+export const PATIENCE_SLOWEST = 0.1
+
+-- How much of its own time goes by in the first Real seconds of the slow time
+function PatienceSlowed(Real: number): number {
+    const S = math.clamp(Real, 0, PATIENCE_SLOW_REAL)
+    if(S < PATIENCE_RAMP) return S - (1 - PATIENCE_SLOWEST) * S * S / (2 * PATIENCE_RAMP)
+    return PATIENCE_RAMP * (1 + PATIENCE_SLOWEST) / 2 + (S - PATIENCE_RAMP) * PATIENCE_SLOWEST
+}
+
+-- Where in its own time the slow time starts (it ends as the spear goes in)
+export const PATIENCE_SLOW_FROM = PATIENCE_TIMES.Impale - PatienceSlowed(PATIENCE_SLOW_REAL)
+
+-- Its own time (PATIENCE_TIMES'), Real seconds (the server's clock) into Patience
+export function PatienceStory(Real: number): number {
+    if(Real <= PATIENCE_SLOW_FROM) return Real
+    if(Real >= PATIENCE_SLOW_FROM + PATIENCE_SLOW_REAL) return Real - PATIENCE_SLOW_REAL + PatienceSlowed(PATIENCE_SLOW_REAL)
+    return PATIENCE_SLOW_FROM + PatienceSlowed(Real - PATIENCE_SLOW_FROM)
+}
+
+-- How fast its time runs Real seconds into Patience: 1 but in the slow time
+export function PatienceRate(Real: number): number {
+    const S = Real - PATIENCE_SLOW_FROM
+    if(S < 0 or S >= PATIENCE_SLOW_REAL) return 1
+    if(S < PATIENCE_RAMP) return 1 - (1 - PATIENCE_SLOWEST) * S / PATIENCE_RAMP
+    return PATIENCE_SLOWEST
+}
+
+-- The server's clock (seconds into Patience) at Story, its own time: outside the slow time only
+export function PatienceReal(Story: number): number {
+    if(Story <= PATIENCE_SLOW_FROM) return Story
+    return Story + PATIENCE_SLOW_REAL - PatienceSlowed(PATIENCE_SLOW_REAL)
+}
+
+-- How slow it is (0 not at all, 1 at its slowest), Real seconds into Patience
+export function PatienceSlowness(Real: number): number {
+    return (1 - PatienceRate(Real)) / (1 - PATIENCE_SLOWEST)
+}
+
+-- From the start of Kindness ("Kindness")
+export const KINDNESS_TIMES = {
+    -- The caster kneels, the spear planted in front of it, both hands on it (Ult.Pray, down by
+    -- Kneel), and green light gathers into it from all round (from Kneel to Heal), glowing more and more
+    Kneel: 0.4,
+    -- Healed (KINDNESS_HEAL) all at once as the light is all in
+    Heal: 1.6,
+    -- Up again, arms thrown wide (Ult.Release from Rise), and out goes the shockwave at Wave: a
+    -- green ball in the middle and a ring running out over the ground to KINDNESS_RADIUS by
+    -- WaveTime later, pushing everyone it passes away (no damage)
+    Rise: 1.7,
+    Wave: 1.95,
+    WaveTime: 0.6,
+    -- The one pinned is thrown out of the ground and off by it; over at End
+    End: 2.5,
+}
+-- How much the caster is healed, and how far out the shockwave goes (studs)
+export const KINDNESS_HEAL = 50
+export const KINDNESS_RADIUS = 50
+
+-- When (from Wave) the ring gets Distance studs out: fast at first, slowing
+export function KindnessReach(Since: number): number {
+    const A = math.clamp(Since / KINDNESS_TIMES.WaveTime, 0, 1)
+    return KINDNESS_RADIUS * (1 - (1 - A) * (1 - A))
+}
+
+-- How long after Wave the ring gets Distance studs out (KindnessReach turned round)
+export function KindnessReachAt(Distance: number): number {
+    const Share = math.clamp(Distance / KINDNESS_RADIUS, 0, 1)
+    return (1 - math.sqrt(1 - Share)) * KINDNESS_TIMES.WaveTime
+}
+
+-- From the start of Integrity ("Integrity")
+export const INTEGRITY_TIMES = {
+    -- The chain comes out of the caster's right hand (the spear gone), drawn back to the right
+    -- (Ult.ChainSwing) and swung across, right to left: it hits the one pinned at Swing, which is
+    -- torn out of the ground and thrown far off to the caster's left, up, slowing until Flown
+    Swing: 0.5,
+    Flown: 1.3,
+    -- The caster, turned after it, is gone at Vanish (a flash of the soul's colour) and shows again
+    -- at Appear high over and behind it, coming down on it flipping forward (INTEGRITY_FLIPS turns,
+    -- FlipTime each, Ult.ChainFlip): each turn the chain comes down on it once, HitInFlip into the
+    -- turn. The last drives it down into the ground (on it at Landed)
+    Vanish: 0.75,
+    Appear: 1.15,
+    FlipTime: 0.3,
+    HitInFlip: 0.15,
+    Landed: 2.7,
+    -- The flips over, the caster comes down behind it (on the ground at CasterLand, Ult.ChainLand)
+    CasterLand: 3.0,
+    -- The chain fades out (over ChainFade), the spear back in the hand; over at End
+    ChainGone: 3.1,
+    ChainFade: 0.3,
+    End: 3.5,
+}
+export const INTEGRITY_FLIPS = 5
+
+-- When (from the start of Integrity) the Index-th hit of the flips comes (1 to INTEGRITY_FLIPS)
+export function IntegrityFlipHit(Index: number): number {
+    return INTEGRITY_TIMES.Appear + (Index - 1) * INTEGRITY_TIMES.FlipTime + INTEGRITY_TIMES.HitInFlip
+}
+
+-- When the flips are over (the caster upright again)
+export const INTEGRITY_FLIPS_END = INTEGRITY_TIMES.Appear + INTEGRITY_FLIPS * INTEGRITY_TIMES.FlipTime
+
+-- Each hit stops everything of it (the two, their animations, the chain) for this long as it lands
+-- (the hit stop); only then is the one hit knocked on. INTEGRITY_TIMES are its own time, which
+-- does not run while it is stopped (IntegrityStory)
+export const INTEGRITY_HITSTOP = 0.3
+
+-- Its hits in order, in its own time: the swing, then each flip's
+export function IntegrityHits(): number[] {
+    const Hits = [INTEGRITY_TIMES.Swing]
+    for(i = 1, INTEGRITY_FLIPS) Hits:push(IntegrityFlipHit(i))
+    return Hits
+}
+
+-- Its own time (INTEGRITY_TIMES'), Real seconds (the server's clock) into Integrity: held at each
+-- hit for INTEGRITY_HITSTOP
+export function IntegrityStory(Real: number): number {
+    let Stopped = 0
+    for(const Hit of IntegrityHits()) {
+        if(Real < Hit + Stopped) return Real - Stopped
+        if(Real < Hit + Stopped + INTEGRITY_HITSTOP) return Hit
+        Stopped += INTEGRITY_HITSTOP
+    }
+    return Real - Stopped
+}
+
+-- The server's clock (seconds into Integrity) at Story, its own time: a hit's time is when it
+-- lands (its stop starting)
+export function IntegrityReal(Story: number): number {
+    let Stopped = 0
+    for(const Hit of IntegrityHits()) {
+        if(Hit < Story) Stopped += INTEGRITY_HITSTOP
+    }
+    return Story + Stopped
+}
+
+-- How far the caster has turned forward (radians) Since into Integrity: evenly over the flips
+export function IntegrityTurn(Since: number): number {
+    const Alpha = math.clamp((Since - INTEGRITY_TIMES.Appear) / (INTEGRITY_FLIPS_END - INTEGRITY_TIMES.Appear), 0, 1)
+    return Alpha * INTEGRITY_FLIPS * math.pi * 2
+}
+
+-- From the start of Perseverance ("Perseverance")
+export const PERSEVERANCE_TIMES = {
+    -- Chains whirled over the head in the left hand (Ult.ChainThrow), out of the hand at Throw,
+    -- round both wrists and both ankles of the one pinned at Bind
+    Throw: 0.35,
+    Bind: 0.55,
+    -- Pulled out of the ground and laid down on its back by them at Lay
+    Lay: 0.75,
+    -- The four nails pitched with the left hand (Ult.Throw, from NailThrow), out of it at NailOut,
+    -- flying out to NAIL_SPOTS and stuck in the ground there at NailLand, each chain's end with them
+    NailThrow: 0.85,
+    NailOut: 1.15,
+    NailLand: 1.5,
+    -- Crouched (Ult.HammerToss, from Crouch), off the ground at Jump, at the top of the leap at Apex
+    Crouch: 1.55,
+    Jump: 1.85,
+    Apex: 2.1,
+    -- A hammer hurled down at each nail, one at each of Hammers (right hand, left, right, left),
+    -- each in HAMMER_FLY later, driving its nail in; the last one hurts
+    Hammers: [2.15, 2.2, 2.25, 2.3],
+    -- Back on the ground behind its feet at Land; over at End
+    Land: 2.75,
+    End: 3.2,
+}
+-- How long a hammer flies from the hand to its nail
+export const HAMMER_FLY = 0.2
+-- When (from the start of Perseverance) the Index-th hammer drives its nail in
+export function HammerHit(Index: number): number {
+    return PERSEVERANCE_TIMES.Hammers[Index] + HAMMER_FLY
+}
+-- Where each nail goes into the ground, in the space of the root of the one laid down (X its right,
+-- Z its back: the Lay pose puts its head behind its root, its feet ahead): wide apart, two by its
+-- head and two by its feet, clear of it. In the order its chains are: left arm, right arm, left leg,
+-- right leg
+export const NAIL_SPOTS: Vector3[] = [
+    Vector3.new(-5.5, 0, 4),
+    Vector3.new(5.5, 0, 4),
+    Vector3.new(-5.5, 0, -4.5),
+    Vector3.new(5.5, 0, -4.5),
+]
+-- How much of a nail is out of the ground: stuck where it lands, and once the hammer has driven it in
+export const NAIL_STUCK = 1.4
+export const NAIL_DRIVEN = 0.35
+-- Nailed down: from the end of the cutscene it lies there this long (seconds), stunned, still hit
+-- by everything but moved by nothing (server/Combat/KnockbackImmune)
+export const BIND_TIME = 8
+-- The ball tether's (server/Combat/Tether, shared/SkillEffects/Asgore/PerseveranceTether), which
+-- Perseverance no longer ties: its chain's length and its ball's radius
+export const TETHER_LENGTH = 20
+export const BALL_RADIUS = 1.3
+
+-- From the start of the kick (nothing picked, or a soul not made yet)
+export const KICK_TIMES = {
+    -- Steps up to the one pinned, kicks it at Hit, and it is over at End
+    Step: 0.15,
+    Hit: 0.25,
+    End: 0.5,
+}
+
+-- What the server tells every client as it goes (ClientHandler's AsgoreUlt)
+export const AsgoreUltStageSchema = z.enum(["Start", "Slam", "Souls", "Choose", "Determination", "Bravery", "Justice", "Patience", "Kindness", "Integrity", "Perseverance", "Kick", "End"])
+export type AsgoreUltStage = z.infer<typeof AsgoreUltStageSchema>

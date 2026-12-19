@@ -1,0 +1,42 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- The two knives XTFrisk holds, as the original's: Models LKnife and RKnife
+-- (Assets.Models.XTFrisk, at scale 1), each an invisible handle welded to its blade, with the
+-- Motor6D AttachKnife from the arm to the handle in it: his animations move the handles by name
+-- (Handle, Handle2). Put in before the character is scaled, so they scale with him
+
+-- Each knife's Model name and the arm it is jointed to, as the original's
+const KNIVES: { Name: string, Arm: string }[] = [
+    { Name: "LKnife", Arm: "Left Arm" },
+    { Name: "RKnife", Arm: "Right Arm" },
+]
+
+-- Puts both knives in Character, jointed to its arms, once. Until Studio has the models, it
+-- holds none
+export function AttachKnives(Character: Model) {
+    const Folder = AssetModels:FindFirstChild("XTFrisk")
+    if(not Folder) return
+    for(const [_, Each] of ipairs(KNIVES)) {
+        if(Character:FindFirstChild(Each.Name)) continue
+        const Template = Folder:FindFirstChild(Each.Name)
+        const Arm = Character:FindFirstChild(Each.Arm)
+        if(not Template or not Template:IsA("Model") or not Arm or not Arm:IsA("BasePart")) continue
+        const Knife = Template:Clone()
+        const Joint = Knife:FindFirstChild("AttachKnife")
+        if(not Joint or not Joint:IsA("Motor6D") or not Joint.Part1) {
+            Knife:Destroy()
+            continue
+        }
+        for(const [_, Part] of ipairs(Knife:GetDescendants())) {
+            if(not Part:IsA("BasePart")) continue
+            Part.Anchored = false
+            Part.Massless = true
+            Part.CanCollide = false
+            Part.CanQuery = false
+            Part.CanTouch = false
+        }
+        Knife:PivotTo(Arm.CFrame)
+        Joint.Part0 = Arm
+        Knife.Parent = Character
+    }
+}

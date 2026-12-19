@@ -1,0 +1,79 @@
+-- A knockback's flight, worked out whole by the server as it starts (server/Combat/Knockback): where
+-- the root is every KNOCKBACK_SAMPLE_TIME from launch, and which way is up for it there. The
+-- server and every client play the same path by GetServerTimeNow, so all of them have it in the
+-- same place, turned the same way, at the same time
+
+export const KNOCKBACK_SAMPLE_TIME = 1 / 30
+
+-- A surface this upright or more (its normal's Y) is ground: landed on and slid over. Less, it
+-- is a wall. An up this far over is a root laid against a wall
+export const GROUND_NORMAL_Y = 0.5
+
+-- Against a wall, the lying pose's head goes up the wall (true) or down it (false). The Lay
+-- pose lies back the way it was knocked, its head the way it was going, so up the wall is
+-- its head toward -LookVector being up
+const WALL_HEAD_UP = true
+
+const DOWN = Vector3.new(0, -1, 0)
+
+-- How long the path takes, from launch to where it stops
+export function PathLength(Samples: readonly Vector3[]): number {
+    return math.max(Samples.length - 1, 0) * KNOCKBACK_SAMPLE_TIME
+}
+
+-- V with its part along Up taken out
+function Across(V: Vector3, Up: Vector3): Vector3 {
+    return V - Up * V:Dot(Up)
+}
+
+-- The root at Position with Up its up: laid against a wall, head along it; on the ground or
+-- in the air, facing back the way Step goes across it. Rotation's facing is kept where Step
+-- goes nowhere across it (straight up or down, or not at all)
+function Oriented(Position: Vector3, Up: Vector3, Step: Vector3, Rotation: CFrame): CFrame {
+    let Look: Vector3
+    if(Up.Y < GROUND_NORMAL_Y) {
+        Look = Across(WALL_HEAD_UP ? DOWN : -DOWN, Up)
+        if(Look.Magnitude < 1e-3) Look = Across(Rotation.LookVector, Up)
+    } else {
+        const Moved = Across(Step, Up)
+        if(Moved.Magnitude >= 1e-3) {
+            Look = -Moved
+        } else {
+            -- Upright, exactly as it was turned: nothing to tilt it onto
+            if(Up.Y > 0.999) return CFrame.new(Position) * Rotation.Rotation
+            Look = Across(Rotation.LookVector, Up)
+        }
+    }
+    if(Look.Magnitude < 1e-3) return CFrame.new(Position) * Rotation.Rotation
+    Look = Look.Unit
+    return CFrame.fromMatrix(Position, Look:Cross(Up).Unit, Up)
+}
+
+-- Where the root is Time into the path, between the samples either side of it, and how it is
+-- turned: its up as Ups has it there (straight up when there are none, or for a path that
+-- gives none), facing back the way it moves. Rotation's facing is kept while it moves
+-- nowhere across the ground
+export function PathCFrame(Samples: readonly Vector3[], Time: number, Rotation: CFrame, Ups?: readonly Vector3[]): CFrame {
+    const Count = Samples.length
+    if(Count == 0) return Rotation
+    const UpAt = (Index: number) => Ups?.[Index] ?? Vector3.yAxis
+    if(Count == 1) return Oriented(Samples[1], UpAt(1), Vector3.zero, Rotation)
+    const At = math.clamp(Time / KNOCKBACK_SAMPLE_TIME, 0, Count - 1)
+    const Index = math.min(math.floor(At) + 1, Count - 1)
+    const From = Samples[Index]
+    const To = Samples[Index + 1]
+    const Share = At - (Index - 1)
+    const Position = From:Lerp(To, Share)
+    let Up = UpAt(Index):Lerp(UpAt(Index + 1), Share)
+    Up = Up.Magnitude > 1e-3 ? Up.Unit : Vector3.yAxis
+    return Oriented(Position, Up, To - From, Rotation)
+}
+
+-- CF stood up straight where it is, facing the way it did across the ground. Laid against a
+-- wall (its look straight down it), the way its up points, out of the wall
+export function Upright(CF: CFrame): CFrame {
+    let Look = Vector3.new(CF.LookVector.X, 0, CF.LookVector.Z)
+    if(Look.Magnitude < 0.1) Look = Vector3.new(CF.UpVector.X, 0, CF.UpVector.Z)
+    if(Look.Magnitude < 1e-3) return CFrame.new(CF.Position)
+    return CFrame.lookAt(CF.Position, CF.Position + Look)
+}

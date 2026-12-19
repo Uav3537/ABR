@@ -1,0 +1,178 @@
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { Damage } from "../../Combat/Damage"
+import { PlayDodge, PlayHurtSound } from "../../Combat/Knockback"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { Stun } from "../../Combat/Stun"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FireballAt } from "../../../shared/SkillEffects/Asgore/FireballPath"
+import { FireAll } from "../../Core/ClientSend"
+
+-- Asgore's Fireball, for any skill that throws one (Fire's FireGroup): it appears where it is
+-- thrown from, waits there a moment hitting no one, then flies straight toward where it aims as
+-- it sets off, through everyone it meets, as far as the first solid thing in its way (cast once
+-- as it sets off, as Sans's Bone is), where it is gone at once. Every client clones and moves
+-- its own from what is sent here (shared/SkillEffects/Asgore/FireballEffect); the hits are the server's,
+-- swept along its path each frame so a fast one can't pass through anyone unhit.
+-- Measured on the original (2026-12-05, ABL)
+
+const RunService = game:GetService("RunService")
+
+-- Everything a Fireball is: none has a default, so each skill says all of it
+export type FireballSettings = {
+    -- How long it waits where it appeared before it sets off, hitting no one
+    HoldTime: number,
+    -- Studs a second, and seconds it flies at most once it moves, before it is gone
+    Speed: number,
+    Lifetime: number,
+    -- How it turns right as it flies (shared/SkillEffects/Asgore/FireballPath): Spin * (SpinUntil - t)
+    -- radians a second until SpinUntil, then straight on. 0 for one that flies straight. One that
+    -- turns goes through walls, as the original's does; a straight one stops at the first
+    Spin: number,
+    SpinUntil: number,
+    -- Its hitbox, centred on it: Z along the way it flies
+    Size: Vector3,
+    -- What it deals each one it passes through, once each. It does nothing else: no stun, no
+    -- knockback, no hurt animation, only the hurt sound
+    Damage: DamageInfo,
+    -- One who dodges it (shown a miss) is shoved: moved to the side and stunned, as Sans's
+    -- Bones 3 (server/Combat/Knockback's PlayDodge)
+    ShoveDodger: boolean,
+    -- One who dodges it is stunned this long as well (0: not), with no getup forced
+    DodgedStun: number,
+    -- Whether it is gone at once on the first one it hits (not dodged), as on a block
+    StopOnHit: boolean,
+}
+
+type Fireball = {
+    Id: number,
+    Attacker: Model,
+    -- Where it appeared, then, once it has set off, facing the way it flies
+    Start: CFrame,
+    -- How far it flies before the map stops it, set as it sets off
+    Reach: number,
+    StartedAt: number,
+    Settings: FireballSettings,
+    -- Where it was at the last step: the next sweep starts here
+    At: Vector3,
+    -- Who it has hit, each once
+    Hit: { [Model]: boolean },
+    -- Where it aims, asked as it sets off, and whether it has
+    Toward: () => Vector3,
+    Aimed: boolean,
+}
+
+const Active: Fireball[] = []
+
+-- Which way a Fireball at From flies toward Toward: the caster's facing when Toward is on it
+function Aim(Attacker: Model, From: Vector3, Toward: Vector3): Vector3 {
+    const Way = Toward - From
+    if(Way.Magnitude >= 1e-3) return Way.Unit
+    const Root = Attacker:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root.CFrame.LookVector : Vector3.new(0, 0, -1)
+}
+
+-- Throws a Fireball for Attacker, whose hits it deals and who it never hits: it appears at From
+-- and, HoldTime on, flies toward where Toward says it aims then. Returns its id, for
+-- CancelFireball
+export function ThrowFireball(Attacker: Model, From: Vector3, Toward: () => Vector3, Settings: FireballSettings): number {
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("Fireball", Id, From, StartedAt, Settings.HoldTime)
+    Active:push({
+        Id: Id,
+        Attacker: Attacker,
+        Start: CFrame.new(From),
+        Reach: 0,
+        StartedAt: StartedAt,
+        Settings: Settings,
+        At: From,
+        Hit: {},
+        Toward: Toward,
+        Aimed: false,
+    })
+    return Id
+}
+
+-- Calls the Fireball off where it is: it hits no one more, and is gone on every client. Nothing
+-- for one already gone
+export function CancelFireball(Id: number) {
+    for(i = Active.length, 1, -1) {
+        if(Active[i].Id == Id) table.remove(Active, i)
+    }
+    CancelEffect(Id)
+}
+
+-- What the Fireball does to Victim: true once it is stopped there (a block took it, or a hit
+-- with StopOnHit)
+function Strike(Ball: Fireball, Victim: Model): boolean {
+    Ball.Hit[Victim] = true
+    const Result = Damage(Ball.Attacker, Victim, Ball.Settings.Damage)
+    if(Result.Blocked) return true
+    if(Result.Dodged) {
+        PlayDodge(Victim, Ball.Settings.ShoveDodger)
+        if(Ball.Settings.DodgedStun > 0) Stun(Victim, Ball.Settings.DodgedStun)
+        return false
+    }
+    PlayHurtSound(Victim)
+    return Ball.Settings.StopOnHit
+}
+
+RunService.Heartbeat:Connect(function() {
+    if(Active.length == 0) return
+    const Now = workspace:GetServerTimeNow()
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+
+    for(i = Active.length, 1, -1) {
+        const Ball = Active[i]
+        -- How long it has flown: nothing while it still waits
+        const Time = Now - Ball.StartedAt - Ball.Settings.HoldTime
+        if(Time <= 0) continue
+        if(not Ball.Aimed) {
+            -- It sets off toward where it aims now, and every client is told
+            Ball.Aimed = true
+            const From = Ball.Start.Position
+            const Way = Aim(Ball.Attacker, From, Ball.Toward())
+            Ball.Start = CFrame.lookAt(From, From + Way)
+            Ball.Reach = Ball.Settings.Spin ~= 0 ? math.huge : BeamLength(From, Way, Ball.Settings.Speed * Ball.Settings.Lifetime)
+            FireAll("FireballAim", Ball.Id, Ball.Start, Ball.Settings.Speed, Ball.Settings.Lifetime, Ball.Reach, Ball.Settings.Spin, Ball.Settings.SpinUntil)
+        }
+        const Flown = math.min(Ball.Settings.Speed * math.min(Time, Ball.Settings.Lifetime), Ball.Reach)
+        const To = FireballAt(Ball.Start, Flown / Ball.Settings.Speed, Ball.Settings.Speed, Ball.Settings.Spin, Ball.Settings.SpinUntil).Position
+        const Path = To - Ball.At
+        -- The way it went since the last step: its hitbox lies along it
+        const Heading = Path.Magnitude > 1e-3 ? Path.Unit : Ball.Start.LookVector
+        let Done = Time >= Ball.Settings.Lifetime or Ball.Attacker.Parent == nil
+
+        if(not Done) {
+            -- Everyone it can still hit: not its own, not one it has hit, not one with no health
+            -- left, not one a 1v1 keeps apart from its thrower
+            const Targets = GetTargets(Ball.Attacker, (Owner) => not Ball.Hit[Owner] and not IsDead(Owner) and CanHit(Ball.Attacker, Owner))
+            if(Targets.length > 0) {
+                -- Its hitbox swept from where it was to where it is: everyone in it, nearest first
+                Params.FilterDescendantsInstances = Targets
+                const Middle = Ball.At + Path / 2
+                const Box = CFrame.lookAt(Middle, Middle + Heading)
+                const Size = Ball.Settings.Size + Vector3.new(0, 0, Path.Magnitude)
+                const Found = workspace:GetPartBoundsInBox(Box, Size, Params)
+                table.sort(Found, (A, B) => (A.Position - Ball.At):Dot(Heading) < (B.Position - Ball.At):Dot(Heading))
+                for(const [_, Part] of ipairs(Found)) {
+                    const Victim = GetEntityOf(Part)
+                    if(not Victim or Ball.Hit[Victim]) continue
+                    if(Strike(Ball, Victim)) {
+                        Done = true
+                        CancelEffect(Ball.Id)
+                        break
+                    }
+                }
+            }
+        }
+
+        Ball.At = To
+        -- Stopped by the map, or run out: gone on every client by itself
+        if(Flown >= Ball.Reach) Done = true
+        if(Done) table.remove(Active, i)
+    }
+})

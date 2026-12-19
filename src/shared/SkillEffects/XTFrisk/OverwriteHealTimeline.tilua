@@ -1,0 +1,14 @@
+-- XTFrisk's Overwrite1 (the original's Overwrite Heal) on one clock, for the server (server/Skills/
+-- XTFrisk/Heal) and each client (OverwriteHealEffect), in seconds from its start. All seen live
+-- (ABL, 2026-12-18): the friend's track (the original's 11230979181, 1.8 s long) played at SPEED,
+-- its Snap keyframe (1.59 s in) the moment of the heal, the friend gone with the stun
+
+-- The friend's track's speed: the original's 1 / 0.65
+export const SPEED = 1 / 0.65
+-- He is healed (Snap, plus the server's step after it)
+export const HEAL_AT = 1.12
+-- Its end: he is let go and the friend is gone
+export const LIFE = 1.63
+-- The friend fading: from clear to half-seen by FADE_HALF, held so until FADE_ON, then gone by LIFE
+export const FADE_HALF = 1.0
+export const FADE_ON = 1.1

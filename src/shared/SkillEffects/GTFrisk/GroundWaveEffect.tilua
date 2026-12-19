@@ -1,0 +1,48 @@
+import { GetTemplate, InRange, Spawn, Tween } from "../../Effects/EffectParts"
+
+-- GTFrisk's GroundFunny wave as each client sees it (server/Skills/GTFrisk/GroundFunny): a
+-- red ball swelling up on the ground every step it runs, as the original's (its CircleEffect2,
+-- EffectsModule.positionalcircleeffect, with Effects.dt4's Attachment in each). The server only
+-- says where it sets off, how far a step and how often; its hits are the server's
+
+const RED = Color3.fromRGB(255, 0, 0)
+-- Each ball: from 0.8 studs it swells to a size between these over SWELL_TIME, stays HOLD_TIME,
+-- then fades over FADE_TIME, as the original's (0.5, 1 and 0.35 s, 12.4 to 19.8 studs seen)
+const SIZE_MIN = 12.5
+const SIZE_MAX = 20
+const SWELL_TIME = 0.5
+const HOLD_TIME = 1
+const FADE_TIME = 0.35
+
+function Ball(At: Vector3, Rng: Random) {
+    if(not InRange(At)) return
+    const Template = GetTemplate(["Combat", "Ball"])
+    if(not Template) return
+    const Part = Spawn(Template, SWELL_TIME + HOLD_TIME + FADE_TIME)
+    Part.Material = Enum.Material.Neon
+    Part.Size = Vector3.new(0.8, 0.8, 0.8)
+    Part.Transparency = 0
+    Part.Color = RED
+    Part.CFrame = CFrame.new(At)
+    const Fire = GetTemplate(["dt4"])?:FindFirstChild("Attachment")
+    if(Fire) Fire:Clone().Parent = Part
+    const Size = Rng:NextNumber(SIZE_MIN, SIZE_MAX)
+    Tween(Part, SWELL_TIME, { Size: Vector3.new(Size, Size, Size) }, Enum.EasingStyle.Quint)
+    task.delay(SWELL_TIME + HOLD_TIME, () => {
+        if(Part.Parent) Tween(Part, FADE_TIME, { Transparency: 1 }, Enum.EasingStyle.Quint)
+    })
+}
+
+-- A wave the server sent off at StartedAt (in GetServerTimeNow) from Start, the way it faces:
+-- Count balls, the Nth Step * N studs ahead of it, Every * N seconds after. A late packet puts
+-- the ones it missed down at once
+export function PlayGroundWave(Start: CFrame, Step: number, Every: number, Count: number, StartedAt: number) {
+    const Rng = Random.new()
+    task.spawn(() => {
+        for(N = 1, Count) {
+            const Wait = StartedAt + Every * N - workspace:GetServerTimeNow()
+            if(Wait > 0) task.wait(Wait)
+            Ball(Start.Position + Start.LookVector * Step * N, Rng)
+        }
+    })
+}

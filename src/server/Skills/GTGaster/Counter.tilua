@@ -1,0 +1,178 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { GTGasterInfo } from "../../../shared/Classes/Configs/GTGaster"
+import { RealStat } from "../../../shared/Classes/ClassConfig"
+import { GTGasterCounterTimes as Times, SWINGER_AT } from "../../../shared/SkillEffects/GTGaster/CounterTimeline"
+import { FindClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { FlatUnit } from "../../../shared/Common/Math"
+import { ArmCounter } from "../../Combat/Counter"
+import { HoldInvulnerable } from "../../Combat/Invulnerable"
+import { Damage } from "../../Combat/Damage"
+import { FootDepth, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GroundHeight, HoldBody, HoldScene } from "../../Core/Cutscene"
+import { GetStandInOf, HideCharacter, RootHeight } from "../../Core/StandIn"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { DismissHands, SummonHands } from "./Hands"
+
+-- GTGaster's counter (Normal's fifth skill), on the server, after Glitchtale's Gaster against
+-- Betty Noire. Used, his hands go, and he is seen turning his back, his legs a little apart
+-- and his hands behind him (the Counter animation: his root, and the way it faces, stay as they
+-- were), armed for COUNTER_WINDOW: the first swing to hit him then, a plain one or the finisher
+-- (server/Combat/Counter), is caught and does nothing. Caught nothing, he is stuck so until his
+-- stun is over. Caught something, then, on SkillEffects/GTGaster/CounterTimeline's clock, all of
+-- it shown by each client (CounterEffect) with both R15 stand-ins: the swinger flies in from
+-- behind his back and strikes a shield two green hands hold up; he looks back at them, five red
+-- hands come out, and their beams run together into one: one hit, past any block, on the
+-- swinger alone, and one knockback the way he faced before he turned. Both are in a cutscene
+-- (server/Core/Cutscene), the swinger until the hit. He ends with his hands out
+
+const RunService = game:GetService("RunService")
+
+-- How long after it is used a swing is caught, as every counter
+const COUNTER_WINDOW = 1
+-- How long he is stunned from when it is used, caught anything or not
+const CASTER_STUN = 2
+-- The animation fading out, as he turns back round
+const TURN_FADE = 0.2
+-- Both are themselves again this long before each client takes the stand-ins away (each hides
+-- them itself until then), so they are never seen gone
+const SHOW_EARLY = 0.3
+-- As it is dealt, whatever his Attack
+const HIT_DEALS = 6
+const HIT: DamageInfo = { Damage: HIT_DEALS * 100 / RealStat(GTGasterInfo, 1).Attack, KR: false, TrueDamage: true, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true }
+const THROW: KnockbackInfo = { Strength: 100, AirTime: 0.5, SlideDivide: 1.03, Color: Color3.fromRGB(255, 0, 0) }
+
+function FindCounterAnimation(): Animation | nil {
+    const Found = FindPath(FindClassFolder("Animations", "GTGaster"), "Normal/Counter")
+    return Found and Found:IsA("Animation") ? Found : nil
+}
+
+-- Plays it out on Attacker, whose swing Player's Character caught: returns once it is over, or
+-- once either is gone
+function PlayScene(Player: Player, Character: Model, Attacker: Model, Anim: Animation | nil) {
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    const TargetRoot = Attacker:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart") or not TargetRoot or not TargetRoot:IsA("BasePart")) return
+    if(IsDead(Attacker)) return
+
+    -- Both held, in the cutscene (short, so it can't be skipped), and neither hittable by anyone
+    -- else meanwhile; he, until it is all over
+    const Hold = HoldScene(Character, Attacker, false)
+    const Held = HoldBody(Attacker, TargetRoot)
+    const ReleaseInvulnerable = HoldInvulnerable(Character)
+    let ShowCharacter: (() => void) | nil = nil
+    let ShowAttacker: (() => void) | nil = nil
+    let Id: number | nil = nil
+    let Struck = false
+    let Finished = false
+
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or IsDead(Character) or (not Struck and Hold.Scene.Left())
+    const TargetGone = () => Attacker.Parent == nil or TargetRoot.Parent == nil or IsDead(Attacker)
+    const Result = pcall(() => {
+        -- The way he faced, his back to it now: the swinger is put there, whichever way it came
+        const Forward = FlatUnit(CasterRoot.CFrame.LookVector, Vector3.new(0, 0, -1))
+        const From = CasterRoot.Position
+        const Scale = Character:GetScale()
+        const Floor = GroundHeight(From) ?? From.Y - CasterRoot.Size.Y / 2 - 2 * Scale
+        const Ground = Vector3.new(From.X, Floor, From.Z)
+        const Origin = CFrame.lookAt(Ground, Ground + Forward)
+
+        -- Both stand-ins, a dummy's too
+        const AttackerScale = Attacker:GetScale()
+        const StandIn = GetStandInOf(Character, Scale)
+        const AttackerStandIn = GetStandInOf(Attacker, AttackerScale)
+        if(CasterGone() or TargetGone()) return
+
+        const StartedAt = workspace:GetServerTimeNow()
+        Id = NewEffectId()
+        FireAll("GTGasterCounter", Id, StartedAt, Player.Name, Attacker.Name,
+            StandIn ? StandIn.Name : "", StandIn ? RootHeight(StandIn) : 0, Scale,
+            AttackerStandIn ? AttackerStandIn.Name : "", AttackerScale, Origin)
+        if(StandIn) ShowCharacter = HideCharacter(Character)
+        if(AttackerStandIn) ShowAttacker = HideCharacter(Attacker)
+
+        -- The swinger itself where it is hit from, on the ground, facing him
+        const Spot = Ground + Forward * SWINGER_AT * Scale
+        const SpotFloor = GroundHeight(Spot) ?? Floor
+        const Place = Vector3.new(Spot.X, SpotFloor + FootDepth(Attacker, TargetRoot), Spot.Z)
+        TargetRoot.CFrame = OpenTeleportGoal(Attacker, TargetRoot, CFrame.lookAt(Place, Place - Forward))
+
+        -- Waits until time At: false if either went meanwhile (the swinger only matters until the hit)
+        const WaitFor = (At: number): boolean => {
+            while(workspace:GetServerTimeNow() - StartedAt < At) {
+                if(CasterGone() or (not Struck and TargetGone())) return false
+                RunService.Heartbeat:Wait()
+            }
+            return not CasterGone() and (Struck or not TargetGone())
+        }
+
+        if(not WaitFor(Times.Fire - SHOW_EARLY)) return
+        ShowAttacker?.()
+        ShowAttacker = nil
+
+        -- The beam: let go of, hit once and sent off along it
+        if(not WaitFor(Times.Fire)) return
+        Struck = true
+        const Sound = FindPath(FindClassFolder("Sounds", "GTGaster"), "Normal/BigBlast")
+        if(Sound and Sound:IsA("Sound")) PlaySound(Sound, CasterRoot)
+        Hold.Release()
+        Held.Release()
+        const Dealt = Damage(Character, Attacker, HIT)
+        if(not Dealt.Dodged and not Dealt.Blocked) PlayHurtSound(Attacker)
+        Knockback(Attacker, Forward.X, 0, Forward.Z, THROW)
+
+        -- Turned back round, himself again, with his hands out
+        if(not WaitFor(Times.End - SHOW_EARLY)) return
+        if(Anim) StopAnimations(Character, [Anim], 0)
+        ShowCharacter?.()
+        ShowCharacter = nil
+        SummonHands(Character, Player, false)
+        Finished = WaitFor(Times.End)
+    })
+    if(not Result.success) warn("GTGaster's Counter:", Result.error)
+
+    -- Everything back, however it ended
+    if(not Finished and Id ~= nil) CancelEffect(Id)
+    ShowCharacter?.()
+    ShowAttacker?.()
+    Hold.Release()
+    Held.Release()
+    ReleaseInvulnerable()
+}
+
+-- Armed for COUNTER_WINDOW, held where he stands, his back turned: a swing hitting him then is
+-- caught and played out (PlayScene)
+export function Counter(Context: SkillContext) {
+    const Character = Context.Character
+    const Anim = FindCounterAnimation()
+    const ReleaseCaster = HoldStun(Character, true)
+    Stun(Character, CASTER_STUN, true)
+    DismissHands(Character)
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.05, "Hold", "Restart")
+    const Watch = WatchInterrupt(Character)
+    const Caught: { By: Model | nil } = { By: nil }
+    const Disarm = ArmCounter(Character, (Attacker) => {
+        Caught.By = Attacker
+    })
+    const StartedAt = os.clock()
+    const Standing = () => not Watch.Interrupted() and Character.Parent ~= nil and not IsDead(Character)
+    while(Caught.By == nil and os.clock() < StartedAt + COUNTER_WINDOW and Standing()) RunService.Heartbeat:Wait()
+    Disarm()
+    const Attacker = Caught.By
+    if(Attacker and Character.Parent ~= nil and not IsDead(Character)) {
+        Watch.Stop()
+        PlayScene(Context.Player, Character, Attacker, Anim)
+    } else {
+        -- Caught nothing: his back still turned until he can move again
+        while(os.clock() < StartedAt + CASTER_STUN and Standing()) RunService.Heartbeat:Wait()
+        Watch.Stop()
+    }
+    if(Anim) StopAnimations(Character, [Anim], TURN_FADE)
+    ReleaseCaster()
+}

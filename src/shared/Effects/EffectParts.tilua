@@ -1,0 +1,331 @@
+import { EffectsFolder } from "../Common/Folders"
+import { StartShake, StopShake } from "../Camera/CameraShaker"
+import { AssetModels as Models, CommonFolder } from "../Common/AssetFolders"
+import { PlaySound } from "../Common/Sound"
+
+-- The pieces the original game's effects are made of (its EffectsModule), for every effect
+-- here that copies one: its parts, kept in ReplicatedStorage.Effects there, under
+-- Assets.Models.Effects here, and the bursts made of them. Client only: each client draws its own
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+const Debris = game:GetService("Debris")
+
+-- As the original's _G.EffectRange: nothing is drawn further than this from the camera
+export const EFFECT_RANGE = 350
+
+-- Looked up as each effect plays
+function Find(Names: string[]): BasePart | nil {
+    let At: Instance = Models:WaitForChild("Effects")
+    for(const Name of Names) At = At:WaitForChild(Name)
+    return At:IsA("BasePart") ? At : nil
+}
+
+export function GetTemplate(Names: string[]): BasePart | nil {
+    const Found = Find(Names)
+    return Found
+}
+
+-- A copy of Template in the Effects folder, only for show, gone after Lifetime
+export function Spawn(Template: BasePart, Lifetime: number): BasePart {
+    const Part = Template:Clone()
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.Parent = EffectsFolder
+    Debris:AddItem(Part, Lifetime)
+    return Part
+}
+
+export function Tween(Part: Instance, Time: number, Goal: { [string]: any }, Style?: Enum.EasingStyle) {
+    TweenService:Create(Part, TweenInfo.new(Time, Style ?? Enum.EasingStyle.Quad), Goal):Play()
+}
+
+export function InRange(Position: Vector3, Range: number = EFFECT_RANGE): boolean {
+    return (workspace.CurrentCamera.CFrame.Position - Position).Magnitude <= Range
+}
+
+-- What the bursts come out of: the R6 Torso, or the root when there is none. nil once the
+-- character has nothing to burst from
+function BurstCenter(Character: Model): Vector3 | nil {
+    const Part = Character:FindFirstChild("Torso") ?? Character:FindFirstChild("HumanoidRootPart")
+    return Part and Part:IsA("BasePart") ? Part.Position : nil
+}
+
+function RandomWay(Rng: Random): Vector3 {
+    return Vector3.new(Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1))
+}
+
+-- The original's CameraShakeInPart: felt by a camera within Range of At, Magnitude strong,
+-- fading in over FadeIn and back out over FadeOut
+export function ShakeNear(At: Vector3, Range: number, Magnitude: number, Roughness: number, FadeIn: number, FadeOut: number, PositionInfluence: Vector3, RotationInfluence: Vector3) {
+    if(not InRange(At, Range)) return
+    const Item = StartShake(Magnitude, Roughness, FadeIn, PositionInfluence, RotationInfluence)
+    task.delay(FadeIn, StopShake, Item, FadeOut)
+}
+
+-- EffectsModule.disceffect: discs opening out round At at random angles, turning as they go
+export function Disc(At: CFrame, Color?: Color3) {
+    if(not InRange(At.Position)) return
+    const Template = GetTemplate(["Disc"])
+    if(not Template) return
+    const Rng = Random.new()
+    const Spin = () => CFrame.Angles(Rng:NextNumber(0, math.pi * 2), Rng:NextNumber(0, math.pi * 2), Rng:NextNumber(0, math.pi * 2))
+    for(i = 1, 4, 0.75) {
+        const Part = Spawn(Template, 0.3)
+        Part.Color = Color ?? Color3.new(1, 1, 1)
+        Part.Transparency = 0.5
+        Part.Size = Vector3.new(0.5, i * 2, i * 2)
+        Part.CFrame = At * Spin()
+        Tween(Part, 0.2, { Size: Vector3.new(0.5, i * 25, i * 25), Transparency: 1 })
+        const Until = os.clock() + 0.2
+        const Connection = RunService.RenderStepped:Connect(function() {
+            if(os.clock() >= Until or Part.Parent == nil) {
+                Connection:Disconnect()
+                return
+            }
+            Part.CFrame = At * Spin()
+        })
+    }
+}
+
+-- EffectsModule.smallparticleeffect: Count thin streaks shot out of the character
+export function SmallParticles(Character: Model, Count: number, Color?: Color3) {
+    const From = BurstCenter(Character)
+    if(not From or not InRange(From)) return
+    const Template = GetTemplate(["Combat", "Thing"])
+    if(not Template) return
+    const Rng = Random.new()
+    for(_ = 1, Count) {
+        const Part = Spawn(Template, 1)
+        Part.Transparency = 0
+        Part.Size = Vector3.new(0.5, 0.5, 3)
+        Part.Color = Color ?? Color3.new(1, 1, 1)
+        const Way = RandomWay(Rng)
+        Part.CFrame = CFrame.new(From, From + Way * 1.5)
+        Tween(Part, 0.3, { CFrame: CFrame.new(From, From + Way) * CFrame.new(0, 0, -Rng:NextNumber(6, 7)) }, Enum.EasingStyle.Quint)
+        task.delay(0.1, () => Tween(Part, 0.25, { Transparency: 1, Size: Vector3.new(0.5, 0.5, 5) }))
+    }
+}
+
+-- EffectsModule.curveeffect: Count curved blades (Combat.SlashEffect) flicked out of the
+-- character, see-through
+export function CurveParticles(Character: Model, Count: number, Color?: Color3) {
+    const From = BurstCenter(Character)
+    if(not From or not InRange(From)) return
+    const Template = GetTemplate(["Combat", "SlashEffect"])
+    if(not Template) return
+    const Rng = Random.new()
+    for(_ = 1, Count) {
+        const Part = Spawn(Template, 1.1)
+        Part.Transparency = 0.3
+        Part.Size = Vector3.new(2.615, 0.5485, 0.93)
+        Part.Color = Color ?? Color3.new(1, 1, 1)
+        const Way = RandomWay(Rng)
+        Part.CFrame = CFrame.new(From, From + Way * 1.5)
+        Tween(Part, 0.25, { CFrame: CFrame.new(From, From + Way) * CFrame.new(0, 0, -3) }, Enum.EasingStyle.Quint)
+        task.delay(0.1, () => Tween(Part, 0.15, { Transparency: 1 }))
+    }
+}
+
+-- EffectsModule.bigparticleeffect: Count thick streaks shot further out of the character
+export function BigParticles(Character: Model, Count: number, Color?: Color3) {
+    const From = BurstCenter(Character)
+    if(not From or not InRange(From)) return
+    const Template = GetTemplate(["Combat", "Thing"])
+    if(not Template) return
+    const Rng = Random.new()
+    for(_ = 1, Count) {
+        const Part = Spawn(Template, 1.5)
+        Part.Transparency = 0
+        Part.Size = Vector3.new(1.2, 1.2, 8)
+        Part.Color = Color ?? Color3.new(1, 1, 1)
+        const Way = RandomWay(Rng)
+        Part.CFrame = CFrame.new(From, From + Way * 1.5)
+        Tween(Part, 0.4, { CFrame: CFrame.new(From, From + Way) * CFrame.new(0, 0, -Rng:NextNumber(11, 13)), Size: Vector3.new(0.9, 0.9, 12) }, Enum.EasingStyle.Quint)
+        task.delay(0.1, () => Tween(Part, 0.3, { Transparency: 1 }))
+    }
+}
+
+-- EffectsModule.circleparticleeffect: Count small glowing balls shot out of the character,
+-- fading as they go
+export function CircleParticles(Character: Model, Count: number, Color?: Color3) {
+    const From = BurstCenter(Character)
+    if(not From or not InRange(From)) return
+    const Template = GetTemplate(["Combat", "Ball"])
+    if(not Template) return
+    const Rng = Random.new()
+    for(_ = 1, Count) {
+        const Part = Spawn(Template, 0.5)
+        Part.Material = Enum.Material.Neon
+        Part.Size = Vector3.new(0.8, 0.8, 0.8)
+        Part.Color = Color ?? Color3.fromRGB(163, 162, 165)
+        Part.Transparency = 0
+        const Way = RandomWay(Rng)
+        Part.CFrame = CFrame.new(From, From + Way)
+        Tween(Part, 0.5, { CFrame: CFrame.new(From, From + Way) * CFrame.new(0, 0, -Rng:NextNumber(7, 12)), Transparency: 1 }, Enum.EasingStyle.Quint)
+    }
+}
+
+-- EffectsModule.bigcircleparticleeffect: Count pairs of glowing balls swelling out of the
+-- character as they fade, each pair Size across (7 to 12 at random when left out) and 0.8 of it
+export function BigCircleParticles(Character: Model, Count: number, Color?: Color3, Size?: number, Time: number = 0.3, Transparency: number = 0.2) {
+    const From = BurstCenter(Character)
+    if(not From or not InRange(From)) return
+    const Template = GetTemplate(["Combat", "Ball"])
+    if(not Template) return
+    const Rng = Random.new()
+    const Ball = (To: number) => {
+        const Part = Spawn(Template, Time + 0.5)
+        Part.Material = Enum.Material.Neon
+        Part.Size = Vector3.new(0.8, 0.8, 0.8)
+        Part.Color = Color ?? Color3.fromRGB(163, 162, 165)
+        Part.Transparency = Transparency
+        Part.CFrame = CFrame.new(From, From + RandomWay(Rng))
+        Tween(Part, Time, { Size: Vector3.new(To, To, To), Transparency: 1 }, Enum.EasingStyle.Quint)
+    }
+    for(_ = 1, Count) {
+        const To = Size ?? Rng:NextNumber(7, 12)
+        Ball(To)
+        Ball(To * 0.8)
+    }
+}
+
+-- CharacterEffects.createoverlay: a glowing copy of every part of the character Color, a
+-- little bigger and welded on, held for Hold and then faded out over FadeTime. Only one of
+-- each Name at a time
+export function Overlay(Character: Model, Hold: number, Transparency: number, Color: Color3, Name: string, FadeTime: number = 0) {
+    if(Character:FindFirstChild(Name)) return
+    const Holder = Instance.new("Model")
+    Holder.Name = Name
+    Debris:AddItem(Holder, Hold + FadeTime + 0.5)
+    Holder.Parent = Character
+    for(const [_, Part] of ipairs(Character:GetDescendants())) {
+        if(not Part:IsA("BasePart") or Part:IsDescendantOf(Holder)) continue
+        if(Part:GetAttribute("DontRender") ~= nil or Part.Name == "HumanoidRootPart" or Part.Transparency == 1) continue
+        const Copy = Part:Clone()
+        Copy.Color = Color
+        Copy.Transparency = Transparency
+        Copy.Material = Enum.Material.Neon
+        Copy.Anchored = false
+        Copy.CanCollide = false
+        Copy.CanQuery = false
+        Copy.CanTouch = false
+        Copy.Massless = true
+        const Mesh = Copy:FindFirstChildOfClass("SpecialMesh")
+        if(Mesh) {
+            Mesh.TextureId = ""
+            Mesh.Scale *= 1.025
+        } else {
+            Copy.Size *= 1.025
+        }
+        if(Copy:IsA("MeshPart")) Copy.TextureID = ""
+        for(const [_, Child] of ipairs(Copy:GetDescendants())) {
+            if(not Child:IsA("SpecialMesh")) Child:Destroy()
+        }
+        const Weld = Instance.new("WeldConstraint")
+        Weld.Part0 = Part
+        Weld.Part1 = Copy
+        Weld.Parent = Copy
+        Copy.Parent = Holder
+    }
+    task.delay(Hold, () => {
+        if(Holder.Parent == nil) return
+        if(FadeTime > 0) {
+            for(const [_, Child] of ipairs(Holder:GetChildren())) {
+                TweenService:Create(Child, TweenInfo.new(FadeTime, Enum.EasingStyle.Linear), { Transparency: 1 }):Play()
+            }
+        }
+        task.delay(FadeTime, () => Holder:Destroy())
+    })
+}
+
+-- EffectsModule.spawneffect: Model appears in a black force-field burst over Time: two balls
+-- swelling out of its root, a black copy of each of its parts swelling off it, streaks drawn
+-- out across it, and a shake for a camera close by. Single (its third argument): one long
+-- streak through its root in place of the many. Boom (its fourth): the Boom heard from its root
+-- (Assets.Sounds.Common.Boom), as GTGaster's hands come out
+export function SpawnBurst(Model: Model, Time: number = 0.5, Single: boolean = false, Boom: boolean = false) {
+    const Root = Model.PrimaryPart
+    if(not Root or Model.Parent == nil or not InRange(Root.Position)) return
+    if(Boom) {
+        const Sound = CommonFolder("Sounds"):FindFirstChild("Boom")
+        if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Root)
+    }
+    const Extents = Model:GetExtentsSize()
+    const Black = Color3.fromRGB(0, 0, 0)
+    const Rng = Random.new()
+    ShakeNear(Root.Position, Extents.Magnitude * 10, 8, 18, 0.2, 0.2, Vector3.new(0.1, 0.25, 0.1), Vector3.new(0.25, 0.25, 1))
+
+    const Ball = GetTemplate(["Combat", "Ball"])
+    if(Ball) {
+        for(const To of [Extents.X / 2, Extents.X * 0.8 / 2]) {
+            const Part = Spawn(Ball, Time + 0.3)
+            Part.Size = Vector3.new(0.8, 0.8, 0.8)
+            Part.Transparency = 0
+            Part.Material = Enum.Material.ForceField
+            Part.Color = Black
+            Part.CFrame = CFrame.new(Root.Position)
+            Tween(Part, Time, { Size: Vector3.new(To, To, To), Transparency: 1 }, Enum.EasingStyle.Quint)
+        }
+    }
+
+    for(const [_, Part] of ipairs(Model:GetDescendants())) {
+        if(not Part:IsA("BasePart") or Part.Transparency == 1 or Part:GetAttribute("DontRender") ~= nil) continue
+        const Copy = Part:Clone()
+        for(const [_, Child] of ipairs(Copy:GetChildren())) {
+            if(not Child:IsA("SpecialMesh")) Child:Destroy()
+        }
+        Copy.Anchored = true
+        Copy.CanCollide = false
+        Copy.CanQuery = false
+        Copy.CanTouch = false
+        Copy.Size *= 1.05
+        Copy.Transparency = 0
+        Copy.Material = Enum.Material.ForceField
+        Copy.Color = Black
+        Copy.Parent = EffectsFolder
+        Debris:AddItem(Copy, Time + 0.2)
+        Tween(Copy, Time, { Size: Copy.Size * 1.2, Transparency: 1 })
+    }
+
+    if(Single) {
+        const Streak = Instance.new("Part")
+        Streak.Shape = Enum.PartType.Cylinder
+        Streak.Size = Vector3.new(0, 2, 2)
+        Streak.CFrame = CFrame.new(Root.Position) * CFrame.Angles(0, 0, math.pi / 2)
+        Streak.Anchored = true
+        Streak.CanCollide = false
+        Streak.CanQuery = false
+        Streak.CanTouch = false
+        Streak.Transparency = 0
+        Streak.Material = Enum.Material.ForceField
+        Streak.Color = Black
+        Streak.Parent = EffectsFolder
+        Debris:AddItem(Streak, Time + 0.5)
+        Tween(Streak, Time, { Size: Vector3.new(Rng:NextNumber(Extents.Y * 4, Extents.Y * 6), 0, 0), Transparency: 1 })
+        return
+    }
+    for(_ = 0, (Extents.X + Extents.Y + Extents.Z) / 4) {
+        const Streak = Instance.new("Part")
+        Streak.Shape = Enum.PartType.Cylinder
+        Streak.Size = Vector3.new(0, 1, 1)
+        const Spot = Root.CFrame * CFrame.new(
+            Rng:NextNumber(-Extents.X / 2, Extents.X / 2),
+            Rng:NextNumber(-Extents.Y / 2, Extents.Y / 2),
+            Rng:NextNumber(-Extents.Z / 2, Extents.Z / 2)
+        )
+        Streak.CFrame = CFrame.new(Spot.Position) * CFrame.Angles(0, 0, math.pi / 2)
+        Streak.Anchored = true
+        Streak.CanCollide = false
+        Streak.CanQuery = false
+        Streak.CanTouch = false
+        Streak.Transparency = 0
+        Streak.Material = Enum.Material.ForceField
+        Streak.Color = Black
+        Streak.Parent = EffectsFolder
+        Debris:AddItem(Streak, Time + 0.5)
+        Tween(Streak, Time, { Size: Vector3.new(Rng:NextNumber(Extents.Y * 2, Extents.Y * 3), 0, 0), Transparency: 1 })
+    }
+}

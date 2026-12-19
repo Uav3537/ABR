@@ -1,0 +1,175 @@
+import { SpawnBurst, Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FindSpots } from "./BigBlastEffect"
+import { HAND_COUNT, PlaceHand, QuadOut, UnplaceHand } from "./Hands"
+import { Gather, Lance, Lightning, StabBurst } from "./PerseveranceBurst"
+
+-- GTGaster's Perseverance (his Perseverance page's, the original's Perseverance MultiStab) as
+-- each client sees it (server/Skills/GTGaster/Souls). His seven hands vanish from his back and
+-- appear round where he aimed, each facing it, closing in and lit purple; one by one a purple
+-- spike (each hand's own PerseveranceSpike) shoots out of each toward the middle, where it hits,
+-- and stays out a while; then the hands go back. Over the original's, light gathers in the middle,
+-- bursts as it hits and crackles after (PerseveranceBurst). Moving them is his own client's (their physics
+-- are his, shared/SkillEffects/GTGaster/Hands); the rest every client draws. Its hits are the
+-- server's
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- Its timeline from the press, the server's too, as the original's (seen live, 2026-12-16,
+-- observed/GTGaster/Perseverance1): the hands vanish in a burst at PERS_VANISH_AT, appear at
+-- PERS_APPEAR_AT PERS_START_DISTANCE from the middle, closing in to PERS_HAND_DISTANCE over
+-- PERS_IN_TIME (Quad Out), their ChargeSpots lit over PERS_LIGHT_TIME (Quad Out); spikes out
+-- from PERS_SPIKE_AT, PERS_SPIKE_GAP apart, Hand1 first, each over PERS_SPIKE_TIME; the hit at
+-- PERS_HIT_AT; the spikes in at PERS_SPIKE_IN_AT, the hands back and their lights out over
+-- PERS_DARK_TIME at PERS_BACK_AT
+export const PERS_VANISH_AT = 0.09
+export const PERS_APPEAR_AT = 0.37
+export const PERS_START_DISTANCE = 11
+export const PERS_HAND_DISTANCE = 7
+export const PERS_IN_TIME = 0.35
+const PERS_LIGHT_TIME = 1.25
+export const PERS_SPIKE_AT = 0.728
+export const PERS_SPIKE_GAP = 0.016
+const PERS_SPIKE_TIME = 0.1
+export const PERS_HIT_AT = 0.824
+export const PERS_SPIKE_IN_AT = 1.727
+export const PERS_BACK_AT = 1.85
+const PERS_DARK_TIME = 0.35
+-- Another's hands are seen where they appear once they get within this of it (their moves are
+-- his client's, and reach this one a moment late), or this long after they should have
+const SEEN_NEAR = 4
+const SEEN_LATE = 0.3
+
+const PURPLE = Color3.fromRGB(200, 0, 255)
+
+-- Where the Index-th hand appears and closes in to, Center the middle, Way from it out to the
+-- hand (a unit): facing the middle, so its spike (out along its look) goes through it
+export function PerseveranceHand(Center: Vector3, Way: Vector3, Scale: number, Distance: number): CFrame {
+    const At = Center + Way * (Distance * Scale)
+    return CFrame.lookAt(At, Center)
+}
+
+function FindHand(Character: Model, Index: number): Model | nil {
+    const Hand = Character:FindFirstChild("GasterHands")?:FindFirstChild(`Hand${Index}`)
+    return Hand and Hand:IsA("Model") ? Hand : nil
+}
+
+-- Hand's parts hidden (or shown again) on this client alone
+function Hide(Hand: Model, Hidden: boolean) {
+    for(const [_, Part] of ipairs(Hand:GetDescendants())) {
+        if(Part:IsA("BasePart")) Part.LocalTransparencyModifier = Hidden ? 1 : 0
+    }
+}
+
+-- The spike of Hand, out (Out) or in, over PERS_SPIKE_TIME. UltCutscene's hands' too
+export function SetSpike(Hand: Model, Out: boolean) {
+    const Spike = Hand:FindFirstChild("ChargeSpot")?:FindFirstChild("PerseveranceSpike")
+    if(not Spike or not Spike:IsA("BasePart")) return
+    Tween(Spike, PERS_SPIKE_TIME, { Transparency: Out ? 0 : 1 }, Enum.EasingStyle.Quad)
+    const Beam = Spike:FindFirstChild("Perseverance")
+    if(Beam and Beam:IsA("Beam")) Beam.Enabled = Out
+}
+
+-- At Time from the server's StartedAt, Run, unless it is over (Over()) by then
+function At(StartedAt: number, Time: number, Over: () => boolean, Run: () => void) {
+    task.delay(math.max(StartedAt + Time - workspace:GetServerTimeNow(), 0), () => {
+        if(not Over()) Run()
+    })
+}
+
+-- Character's Perseverance, Id's: started at StartedAt (the server's time), round Center, the
+-- Index-th hand coming from Ways[Index] off it, Scale as big as him. Called off (SkillCancel:
+-- he was interrupted before it hit), the hands go back and the spikes and lights go at once
+export function PlayPerseverance(Id: number, Character: Model, Center: Vector3, Ways: Vector3[], StartedAt: number, Scale: number) {
+    const Own = Character == Players.LocalPlayer.Character
+    if(Own) {
+        for(i = 1, math.min(HAND_COUNT, Ways.length)) {
+            const Start = PerseveranceHand(Center, Ways[i], Scale, PERS_START_DISTANCE)
+            const To = PerseveranceHand(Center, Ways[i], Scale, PERS_HAND_DISTANCE)
+            PlaceHand(i, StartedAt + PERS_APPEAR_AT, PERS_BACK_AT - PERS_APPEAR_AT, Start, To, PERS_IN_TIME, QuadOut)
+        }
+    }
+    const Spots = FindSpots(Character)
+    let Done = false
+    const Over = () => Done
+    -- Where each hand closes in to, for the light drawn from it
+    const Hands: Vector3[] = []
+    for(i = 1, math.min(HAND_COUNT, Ways.length)) Hands:push(PerseveranceHand(Center, Ways[i], Scale, PERS_HAND_DISTANCE).Position)
+    let StopGather = () => {}
+    let StopLightning = (_: boolean) => {}
+
+    -- Gone from his back in a burst, then seen again (in a burst) round the middle
+    At(StartedAt, PERS_VANISH_AT, Over, () => {
+        for(i = 1, HAND_COUNT) {
+            const Hand = FindHand(Character, i)
+            if(not Hand) continue
+            SpawnBurst(Hand, 0.5)
+            Hide(Hand, true)
+        }
+    })
+    At(StartedAt, PERS_APPEAR_AT, Over, () => {
+        for(i = 1, math.min(HAND_COUNT, Ways.length)) {
+            const Hand = FindHand(Character, i)
+            if(not Hand) continue
+            const Start = PerseveranceHand(Center, Ways[i], Scale, PERS_START_DISTANCE)
+            task.spawn(() => {
+                const Waited = os.clock()
+                while(not Done and Hand.PrimaryPart and (Hand.PrimaryPart.Position - Start.Position).Magnitude > SEEN_NEAR * Scale and os.clock() - Waited < SEEN_LATE) {
+                    RunService.Heartbeat:Wait()
+                }
+                if(Done) return
+                Hide(Hand, false)
+                SpawnBurst(Hand, 0.5)
+            })
+        }
+        for(const Spot of Spots) {
+            Spot.Part.Color = PURPLE
+            Tween(Spot.Part, PERS_LIGHT_TIME, { Transparency: 0 }, Enum.EasingStyle.Quad)
+        }
+        StopGather = Gather(Center, Hands, PERS_HIT_AT - PERS_APPEAR_AT, Scale)
+    })
+    for(i = 1, HAND_COUNT) {
+        At(StartedAt, PERS_SPIKE_AT + (i - 1) * PERS_SPIKE_GAP, Over, () => {
+            const Hand = FindHand(Character, i)
+            if(Hand) SetSpike(Hand, true)
+            if(i <= Hands.length) Lance(Hands[i], Center, Scale)
+        })
+    }
+    At(StartedAt, PERS_HIT_AT, Over, () => {
+        StopGather()
+        StabBurst(Center, Scale)
+        StopLightning = Lightning(Center, Hands, Scale)
+    })
+    At(StartedAt, PERS_SPIKE_IN_AT, Over, () => {
+        StopLightning(true)
+        for(i = 1, HAND_COUNT) {
+            const Hand = FindHand(Character, i)
+            if(Hand) SetSpike(Hand, false)
+        }
+    })
+
+    -- Over: the hands back (his client puts them), seen again if still hidden, spikes in and
+    -- lights out
+    const Back = (Cancelled: boolean) => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        StopGather()
+        StopLightning(false)
+        if(Own and Cancelled) {
+            for(i = 1, HAND_COUNT) UnplaceHand(i)
+        }
+        for(i = 1, HAND_COUNT) {
+            const Hand = FindHand(Character, i)
+            if(not Hand) continue
+            Hide(Hand, false)
+            if(Cancelled) SetSpike(Hand, false)
+        }
+        for(const Spot of Spots) {
+            if(Spot.Part.Parent ~= nil) Tween(Spot.Part, PERS_DARK_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
+        }
+    }
+    OnCancel(Id, () => Back(true))
+    task.delay(math.max(StartedAt + PERS_BACK_AT - workspace:GetServerTimeNow(), 0), () => Back(false))
+}

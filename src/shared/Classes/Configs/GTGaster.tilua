@@ -1,0 +1,322 @@
+import type { ClassConfig, ClassInfo } from "../ClassConfig"
+import { ClassFolder, Assets } from "../../Common/AssetFolders"
+import { Dash as DashEffect } from "../../Effects/Effects"
+
+-- Glitchtale Gaster's Config, as the other classes' (shared/Classes/Configs): what the client
+-- plays and what the server checks. What the menu and the HUD say of him is GTGasterInfo below.
+--
+-- Values come from the original's Controller and its Module (decompiled/ABL_dump/
+-- GTGasterController, GTGasterControllerModule; its default skin) and from the live game (seen
+-- with tools/Observe, 2026-12-11) where they have them; every other value is a placeholder.
+-- His seven hands float behind him (server/Skills/GTGaster/Hands, shared/SkillEffects/GTGaster/
+-- Hands): his Z (SpecialKey; on mobile, the Hands button) brings them out; a block, a teleport,
+-- being knocked back, his swing perfectly blocked or a clash puts them away; and his
+-- block is a hand of its own held up in front of him in a green orb (Assets.Models.GTGaster.Block).
+-- His pages are Normal (the original's Determination) and one a soul (Determination, ABR's own,
+-- then the original's Bravery, Justice, Integrity, Kindness, Patience, Perseverance); their
+-- skills are added one by one, each with its handler (server/Skills/GTGaster)
+
+const Animations = ClassFolder("Animations", "GTGaster")
+const Sounds = ClassFolder("Sounds", "GTGaster")
+const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("GTGaster")
+
+const Lmbs = Animations:WaitForChild("Lmbs")
+const Dashs = Animations:WaitForChild("Dashs")
+const ChatSounds = Sounds:WaitForChild("Chat")
+
+-- The character's scale. Placeholder
+const SIZE = 1
+
+-- What the menu and the HUD say of him (shared/Classes/ClassConfig's ClassInfos), from the
+-- original game's ReplicatedStorage.CharacterInfo
+export const GTGasterInfo = {
+    Name: "Gaster",
+    Image: 18756331799,
+    OldImage: 81638878039023,
+    Theme: 8852036661,
+    Desc: "Doctor W.D. Gaster was the previous Royal Scientist until accidently falling into the void, where he had to spend years only being capable of observing the timelines, until he was finally able to be bought back by Sans. He is extremely strong, being able to use a bit of the magic of each known trait, an ability called 'Chromas'. Gaster manifests his magic as 7 different hands that he is able to summon at will.",
+    Shown: [
+        { Attack: 80, Defense: 200, Health: 220, Mana: 195, Stamina: 180, Dodge: 0 },
+    ],
+    -- A glass cannon: hits hard, goes down fast (tools/balance/roster.py)
+    Scale: { Attack: 0.95, Defense: 0.45 },
+} as const satisfies ClassInfo
+
+-- Each soul's colour, the original's colour of its page (his Module's Pages' Color): the
+-- outline of its skills' cards
+export const SOUL_COLORS = {
+    Determination: Color3.new(1, 0, 0),
+    Bravery: Color3.new(1, 0.490196, 0),
+    Justice: Color3.new(1, 1, 0),
+    Integrity: Color3.new(0, 0, 1),
+    Kindness: Color3.new(0, 1, 0),
+    Patience: Color3.new(0, 1, 0.917647),
+    Perseverance: Color3.new(1, 0, 0.901961),
+} as const 
+
+export const GTGasterConfig = {
+    Anims: {
+        -- The original's idle (9841775490) and walk (10943915411)
+        Idle: Animations:WaitForChild<Animation>("Idle"),
+        Walk: Animations:WaitForChild<Animation>("Walk"),
+        -- Every class's (10214134733): his Module has no RunAnim
+        Run: Animations:WaitForChild<Animation>("Run"),
+        -- No Block: his Module has no BlockAnim, so his body plays nothing as he blocks (seen
+        -- live): a hand of his does the blocking
+        -- Every class's (ReplicatedStorage.Animations.Dash)
+        Dash: {
+            W: Dashs:WaitForChild<Animation>("Forward"),
+            A: Dashs:WaitForChild<Animation>("Left"),
+            S: Dashs:WaitForChild<Animation>("Backward"),
+            D: Dashs:WaitForChild<Animation>("Right")
+        },
+        -- His Module's NewM1s, LMB1 to LMB5
+        Melee: [
+            Lmbs:WaitForChild<Animation>("1"),
+            Lmbs:WaitForChild<Animation>("2"),
+            Lmbs:WaitForChild<Animation>("3"),
+            Lmbs:WaitForChild<Animation>("4"),
+            Lmbs:WaitForChild<Animation>("5")
+        ]
+    },
+    -- His Stamina is 180 (GTGasterInfo). Placeholder: Sans's
+    Stamina: {
+        DashCost: 10,
+        RunDrain: 10,
+        Regen: 15,
+        RegenDelay: 1
+    },
+    -- The original's music (10385612379)
+    Music: Sounds:WaitForChild<Sound>("Theme"),
+    -- The original's (its ChatModule): white, one of his seven blips at random for each character
+    Chat: {
+        Color: Color3.new(1, 1, 1),
+        Sound: ([1, 2, 3, 4, 5, 6, 7] as number[]):map((I: number) => ChatSounds:WaitForChild<Sound>(tostring(I)))
+    },
+    Sounds: {
+        -- Every class's swing (5835032207), and the Punch every one of his hits plays (9117969892,
+        -- seen live on the 150DefenseDummy, the finisher's too)
+        Lmb: Sounds:WaitForChild<Sound>("Lmb"),
+        LmbHit: Sounds:WaitForChild<Sound>("LmbHit"),
+        -- No dash sound (seen live: only footsteps). His teleport's is Sans's, SansWind (858508159)
+        Teleport: Sounds:WaitForChild<Sound>("Teleport")
+    },
+    -- The original's walkspeed and runspeed. Dash: as the original's (it has no dashspeed), it
+    -- is pushed at 90 studs a second by its Vel for its dashtime (0.2 s, Cooldown.DashTime),
+    -- its run going on at Run, as Asgore's
+    Speed: {
+        Walk: 9,
+        Run: 49,
+        Dash: 90
+    },
+    DashPush: true,
+    -- His teleport: 5 Mana and 2 s, seen live; as far as his CurrentMaxPos (100, live)
+    TeleportRange: 100,
+    TeleportMana: 5,
+    Size: SIZE,
+    DefaultCooldown: {
+        -- The original's dashcd
+        Dash: 0.7,
+        -- Seen live (Generic/Teleport, 2.02 s)
+        Teleport: 2
+    },
+    JumpCooldown: 0.15 + 10.69,
+    Combo: {
+        -- The original's Comboamt, attackdebounce, combodebounce and combodebounce2, and the
+        -- Controller's 0.475 s swing
+        Amount: 5,
+        AttackDebounce: 0.25,
+        Debounce: 2,
+        Reset: 1.4,
+        SwingTime: 0.475,
+        -- Nothing is held out for the swings, so this is not used
+        BoneTime: 0,
+        Hitbox: {
+            -- The original hits a sphere of radius 2.5, centred 2.5 studs in front (his Module's
+            -- HitDistEquation)
+            Shape: Hitboxes:WaitForChild<Part>("Lmb"),
+            Offset: 2.5,
+            -- The Controller's 0.15 + 0.05, every class's (live, his hits land 0.28 s into the
+            -- swing, a ping late)
+            Delay: 0.2,
+            Knockback: 6,
+            KnockbackTime: 0.8,
+            -- A hit goes by his Attack and the victim's Defense, unlike Sans's
+            Damage: {
+                Damage: 1,
+                KR: false,
+                TrueDamage: false,
+                BreakBlock: false,
+                Melee: true
+            },
+            Stun: 0.9
+        },
+        Finisher: {
+            -- The original's Combodel (live: 0.12 s after the others' land)
+            ExtraDelay: 0.125,
+            Up: 0,
+            Damage: {
+                Damage: 1,
+                KR: false,
+                TrueDamage: false,
+                BreakBlock: true,
+                Melee: true
+            },
+            -- Seen live: the 150DefenseDummy flew 31 studs in its first 0.52 s
+            Knockback: {
+                Strength: 60,
+                AirTime: 0.5,
+                SlideDivide: 1.03
+            }
+        }
+    },
+    Cooldown: {
+        -- The original's default dashtime
+        DashTime: 0.2,
+        Callback: () => {}
+    },
+    -- Normal is the original's Determination page (SmallBlast, BigBlast, Fist, FistDown, and
+    -- a Counter and an Ult of ABR's own, in place of its FunnyBlaster). Then one page a soul, in the original's order
+    -- (his Module's Pages), each soul skill's card outlined in the original's colour of its page
+    -- (SOUL_COLORS): Determination, ABR's own spike (not in the original), then the original's
+    -- skills of those pages (Bravery ExplosiveBurst; Justice Shoot; Integrity Saw, Saws; Kindness
+    -- Heal; Patience Snatch; Perseverance MultiStab). Each is added here as it is written
+    Pages: [
+        {
+            Name: "Normal",
+            Skills: [
+                -- SmallBlast: held, a beam from each hand in turn, brought out in front of him,
+                -- straight the way he faces, the aim playing no part (server/Skills/GTGaster/
+                -- Normal). Seen live (2026-12-12, observed/GTGaster/Determination1): 7
+                -- beams, each its own use, all back 30 s after the last; the first 1 Mana
+                -- (each one after it 2/3, the handler's)
+                { Cooldown: 30, Ult: 0, Holdable: true, HoldMax: 3, Mana: 1, Uses: 7, NoAim: true },
+                -- BigBlast: all seven hands in a ring in front of him, one wide beam from it
+                -- straight the way he faces, holding whoever is in it and sending them flying at
+                -- its end (server/Skills/GTGaster/Normal). Seen live (2026-12-12,
+                -- observed/GTGaster/Determination2): 20 Mana, 26 s
+                { Cooldown: 26, Ult: 0, Holdable: false, Mana: 20, NoAim: true },
+                -- Fist: a big hand out in front of him punching straight the way he faces, the
+                -- aim playing no part, breaking a block and sending whoever it meets flying,
+                -- dodging or not (server/Skills/GTGaster/Normal). Seen live (2026-12-12):
+                -- 13 Mana, 30 s
+                { Cooldown: 30, Ult: 0, Holdable: false, Mana: 13, NoAim: true },
+                -- FistDown: as Fist, but the hand slams straight down over where he aims, no
+                -- further than 50 studs from him (server/Skills/GTGaster/Normal). Seen
+                -- live (2026-12-12): 13 Mana, 25 s
+                { Cooldown: 25, Ult: 0, Holdable: false, Mana: 13 },
+                -- Counter: his back turned, the first swing to hit him in 1 s is caught and played
+                -- out as a short cutscene, after Glitchtale's Gaster against Betty Noire: a green
+                -- shield, then five red hands' beams as one (server/Skills/GTGaster/Counter).
+                -- The user's: 7 Mana, 40 s
+                { Cooldown: 40, Ult: 0, Holdable: false, Mana: 7, NoAim: true },
+                -- The Ult: the locked target warned for 6 s, then, not blocking nor invulnerable,
+                -- a 50 s cutscene after Glitchtale's Gaster against Betty Noire: 60 true
+                -- damage in all (server/Skills/GTGaster/Ult). The user's: 30 Mana, 300 s, the
+                -- whole Ult bar, from up to 250 studs
+                { Cooldown: 300, Ult: 100, Holdable: false, Mana: 30, NeedsTarget: true, TargetRange: 250, NoAim: true }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Determination",
+            Skills: [
+                -- Determination (the spike): ABR's own, not in the original. A red spike out of the
+                -- ground where he aims (his lock, else his mouse), leaning toward him and
+                -- flinging whoever it catches toward him (server/Skills/GTGaster/Souls).
+                -- Placeholder: 12 Mana, 12 s
+                { Cooldown: 45, Ult: 0, Holdable: false, Mana: 12, Outline: SOUL_COLORS.Determination }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Bravery",
+            Skills: [
+                -- Bravery: the original's Bravery page's ExplosiveBurst. His hands out in an
+                -- arch in front of him, and seven bombs one by one round where he aims, followed
+                -- as it goes (AimTime: the last 0.869 s in), each going off where it lies
+                -- (server/Skills/GTGaster/Souls). Seen live (2026-12-15,
+                -- observed/GTGaster/Bravery1): 8 Mana, 40 s
+                { Cooldown: 40, Ult: 0, Holdable: false, Mana: 8, AimTime: 0.9, Outline: SOUL_COLORS.Bravery }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Justice",
+            Skills: [
+                -- Justice: the original's Justice page's Shoot. A yellow bolt from each of his
+                -- hands in turn, where they rest over his back, toward where he aims as each
+                -- shoots (AimTime: the last 0.815 s in), blockable, damage alone
+                -- (server/Skills/GTGaster/Souls). Seen live (2026-12-16): 8 Mana, 40 s
+                { Cooldown: 40, Ult: 0, Holdable: false, Mana: 8, AimTime: 0.85, Outline: SOUL_COLORS.Justice }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Integrity",
+            Skills: [
+                -- Saw (Integrity 1): the original's Integrity page's Saw. One blue saw straight out
+                -- the way he faces, through whoever it hits: blockable, damage, a stun and a
+                -- short push (server/Skills/GTGaster/Souls). Seen live (2026-12-16,
+                -- observed/GTGaster/Integrity1): 6 Mana, 25 s
+                { Cooldown: 25, Ult: 0, Holdable: false, Mana: 6, NoAim: true, Outline: SOUL_COLORS.Integrity },
+                -- Saws (Integrity 2): the original's Integrity page's Saws. Four saws out along the
+                -- world's axes, whichever way he faces, each curving round in a circle; hits as
+                -- Saw's (server/Skills/GTGaster/Souls). Seen live (2026-12-16,
+                -- observed/GTGaster/Integrity2): 13 Mana, 40 s
+                { Cooldown: 40, Ult: 0, Holdable: false, Mana: 13, NoAim: true, Outline: SOUL_COLORS.Integrity }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Kindness",
+            Skills: [
+                -- Kindness: the original's Kindness page's Heal. Hand1 round in front of him,
+                -- lit green, and he is healed 25 a second in, unless interrupted first
+                -- (server/Skills/GTGaster/Souls). Seen live (2026-12-16,
+                -- observed/GTGaster/Kindness1): 30 Mana, 150 s
+                { Cooldown: 150, Ult: 0, Holdable: false, Mana: 30, NoAim: true, Outline: SOUL_COLORS.Kindness }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Patience",
+            Skills: [
+                -- Patience: the original's Patience page's Snatch. Only on a locked target: Hand7
+                -- out in front of him, lit cyan, and a warning over the target; as it ends,
+                -- unless they are untouchable or blocking, they are caught (stood up if knocked
+                -- down), bound to the hand and pulled in front of him by the server, no damage
+                -- (server/Skills/GTGaster/Souls). Seen live (2026-12-16,
+                -- observed/GTGaster/Patience1): 1 Mana, 45 s. No further than 250 studs (the user)
+                { Cooldown: 45, Ult: 0, Holdable: false, Mana: 1, NeedsTarget: true, TargetRange: 250, NoAim: true, Outline: SOUL_COLORS.Patience }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Perseverance",
+            Skills: [
+                -- Perseverance: the original's Perseverance page's MultiStab. Where he aims (his
+                -- lock, else his mouse), no further than 120 studs (the user), his seven hands
+                -- appear round it and stab it with purple spikes: blockable, damage, a forced
+                -- wake-up and a stun (server/Skills/GTGaster/Souls). Seen live (2026-12-16,
+                -- observed/GTGaster/Perseverance1): 17 Mana, 30 s
+                { Cooldown: 30, Ult: 0, Holdable: false, Mana: 17, Outline: SOUL_COLORS.Perseverance }
+            ],
+            OnChange: () => {}
+        }
+    ],
+    -- The original's (observed): every swing's hit is Punch, as Sans's
+    LmbHitEffect: "Punch",
+    OnMelee: () => {},
+    Death: {
+        -- Placeholder: no death effect yet
+        Time: 3,
+        Play: () => {}
+    },
+    -- Placeholder: Sans's fade and ghost
+    OnDash: DashEffect,
+    OnTeleport: () => {},
+    -- His Module's Z: his hands brought out (server/Skills/GTGaster/Hands)
+    SpecialKey: Enum.KeyCode.Z,
+    SpecialLabel: "Hands"
+} as const satisfies ClassConfig

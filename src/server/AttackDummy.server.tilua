@@ -1,0 +1,175 @@
+import { AsgoreConfig } from "../shared/Classes/Configs/Asgore"
+import { GetEntityOf, GetTargets } from "../shared/Common/Hitbox"
+import { Face, Knockback as Push } from "../shared/Knockback/Knockback"
+import { TryCounter } from "./Combat/Counter"
+import { Damage } from "./Combat/Damage"
+import { IsKnockedBack, Knockback, PlayDodgeAnimation, PlayHurtAnimation } from "./Combat/Knockback"
+import { IsHitStunned, Stun } from "./Combat/Stun"
+import { InCutscene } from "./Core/Cutscene"
+import { PlayAnimation } from "./Core/Animation"
+import { CanHit, GetEntity, IsDead, MarkChanged } from "./Core/Entity"
+import { ClassInfos, RealStat, SwingDamage } from "../shared/Classes/ClassConfig"
+import { AllowPush } from "./Movement/Movement"
+import { FireAll, FireClient } from "./Core/ClientSend"
+
+-- AttackDummy, for testing what meets a swing (a counter, a block, a dodge): over and over, once
+-- a player comes within START_RANGE, it turns to the nearest one and swings Asgore's whole combo at it (his
+-- Combo: COMBO_SWINGS swings, the last his finisher), then rests REST seconds. Each swing hits as
+-- a player's Asgore's does (server/Handler's Lmb): caught by a counter, blocked, dodged, or a hit
+-- that stuns and pushes, the finisher's sending flying. Hit or stunned itself, it stops the
+-- combo and rests. Each swing lunges at its target (Chase), as a player's does (Controller's
+-- Lunge) but as far as it takes, so the whole combo follows it up to FACE_RANGE; its Attack is
+-- Asgore's (a plain dummy has none). Players only: it never hits another dummy
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+const DUMMY_NAME = "AttackDummy"
+const COMBO_SWINGS = 5
+const REST = 3
+const START_RANGE = 10
+const FACE_RANGE = 30
+const Combo = AsgoreConfig.Combo
+
+-- How far short of its target a lunge stops (the hitbox's ball still reaches it), and how fast
+-- it goes at most: fast enough to catch one each hit pushed away, for testing
+const LUNGE_SHORT = 2.5
+const LUNGE_SPEED = 45
+
+-- Asgore's Attack, so its hits deal what his do (a plain dummy's is 0)
+function UseAsgoreAttack(Dummy: Model) {
+    const Data = GetEntity(Dummy)
+    const Attack = RealStat(ClassInfos.Asgore, 1).Attack
+    if(not Data or Data.Stats.Attack == Attack) return
+    Data.Stats.Attack = Attack
+    MarkChanged(Dummy)
+}
+
+function CanAct(Dummy: Model): boolean {
+    return Dummy.Parent ~= nil and not IsDead(Dummy) and not IsHitStunned(Dummy) and not IsKnockedBack(Dummy) and not InCutscene(Dummy)
+}
+
+-- The nearest living player's character within Range of Root, if any
+function NearestPlayer(Root: BasePart, Range: number = FACE_RANGE): Model | nil {
+    let Nearest: Model | nil = nil
+    let Best = Range
+    for(const [_, Player] of ipairs(Players:GetPlayers())) {
+        const Character = Player.Character
+        const Other = Character?:FindFirstChild("HumanoidRootPart")
+        if(not Character or not Other or not Other:IsA("BasePart") or IsDead(Character)) continue
+        const Distance = (Other.Position - Root.Position).Magnitude
+        if(Distance < Best) {
+            Best = Distance
+            Nearest = Character
+        }
+    }
+    return Nearest
+}
+
+-- The player its swing hits: the nearest one touching the hitbox's ball (Offset in front, Offset round)
+function FindVictim(Dummy: Model, Root: BasePart): Model | nil {
+    const Parts = GetTargets(Dummy, (Owner) => Players:GetPlayerFromCharacter(Owner) ~= nil and not IsDead(Owner) and CanHit(Dummy, Owner))
+    if(Parts.length == 0) return nil
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Parts
+    const Center = (Root.CFrame * CFrame.new(0, 0, -Combo.Hitbox.Offset)).Position
+    let Nearest: Model | nil = nil
+    let Best = math.huge
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInRadius(Center, Combo.Hitbox.Offset, Params))) {
+        const Victim = GetEntityOf(Part)
+        const Distance = (Part.Position - Center).Magnitude
+        if(Victim and Distance < Best) {
+            Best = Distance
+            Nearest = Victim
+        }
+    }
+    return Nearest
+}
+
+-- Swing Index (1 to COMBO_SWINGS) lands on Victim, as a player's would: false once it was caught
+-- by a counter, and the combo ends there
+function Hit(Dummy: Model, Root: BasePart, Victim: Model, Index: number): boolean {
+    -- Never one sent flying, as a player's swing
+    if(GetEntity(Victim)?.Stats.Knockbacked) return true
+    if(TryCounter(Victim, Dummy)) return false
+    const Finishing = Index >= Combo.Amount
+    const Result = Damage(Dummy, Victim, SwingDamage(Combo, Index))
+    if(Result.Blocked) return true
+    const Look = Root.CFrame.LookVector
+    const Flat = Vector3.new(Look.X, 0, Look.Z).Unit
+    if(Finishing) {
+        const Way = Flat + Vector3.new(0, Combo.Finisher.Up, 0)
+        if(Result.Dodged) Stun(Victim, Combo.Hitbox.Stun)
+        else Knockback(Victim, Way.X, Way.Y, Way.Z, Combo.Finisher.Knockback)
+    } else if(not IsKnockedBack(Victim)) {
+        Stun(Victim, Combo.Hitbox.Stun)
+        const Pushed = Flat * Combo.Hitbox.Knockback
+        const Player = Players:GetPlayerFromCharacter(Victim)
+        if(Player) {
+            AllowPush(Player, Combo.Hitbox.Knockback, Combo.Hitbox.KnockbackTime)
+            FireClient(Player, "Knockback", Root.Position, Pushed, Combo.Hitbox.KnockbackTime, false, false, true)
+        } else {
+            Face(Victim, Root.Position)
+            Push(Victim, Pushed, Combo.Hitbox.KnockbackTime, false)
+        }
+    }
+    if(Result.Dodged) {
+        PlayDodgeAnimation(Victim)
+    } else {
+        PlayHurtAnimation(Victim)
+        FireAll("LmbHit", Victim.Name, "Asgore", 1, Index)
+    }
+    return true
+}
+
+-- The lunge, for Time (until the swing hits): turned to the nearest player and carried toward
+-- it every frame, stopping LUNGE_SHORT short of it. Re-aimed all the way, as a player's lunge
+-- is for a moment (Controller's Lunge), as the one it chases is still pushed by the last hit
+function Chase(Dummy: Model, Root: BasePart, Time: number) {
+    const Until = os.clock() + Time
+    while(os.clock() < Until) {
+        const Delta = RunService.Heartbeat:Wait()
+        if(not CanAct(Dummy)) return
+        const Target = NearestPlayer(Root)
+        const TargetRoot = Target?:FindFirstChild("HumanoidRootPart")
+        if(not TargetRoot or not TargetRoot:IsA("BasePart")) continue
+        const Flat = Vector3.new(TargetRoot.Position.X, Root.Position.Y, TargetRoot.Position.Z)
+        const Way = Flat - Root.Position
+        if(Way.Magnitude < 1e-3) continue
+        const Step = math.clamp(Way.Magnitude - LUNGE_SHORT, 0, LUNGE_SPEED * Delta)
+        const At = Root.Position + Way.Unit * Step
+        Dummy:PivotTo(Dummy:GetPivot() * Root.CFrame:Inverse() * CFrame.lookAt(At, At + Way))
+    }
+}
+
+-- One whole combo at whoever is nearest, turned to them first. Ends early once it can't act
+function SwingCombo(Dummy: Model, Root: BasePart) {
+    for(Index = 1, COMBO_SWINGS) {
+        if(not CanAct(Dummy)) return
+        const Finishing = Index >= Combo.Amount
+        -- When it hits: the finisher's later
+        const HitDelay = Combo.Hitbox.Delay + (Finishing ? Combo.Finisher.ExtraDelay : 0)
+        const Anim = AsgoreConfig.Anims.Melee[Index] as Animation | nil
+        if(Anim) PlayAnimation(Dummy, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+        FireAll("Swing", Dummy.Name, "Asgore", 1, Index)
+        Chase(Dummy, Root, HitDelay)
+        if(not CanAct(Dummy)) return
+        const Victim = FindVictim(Dummy, Root)
+        if(Victim and not Hit(Dummy, Root, Victim, Index)) return
+        task.wait(math.max(Combo.AttackDebounce, Combo.SwingTime) - Combo.Hitbox.Delay)
+    }
+}
+
+const Dummys = workspace:WaitForChild("Entities"):WaitForChild("Dummys")
+task.spawn(() => {
+    while(true) {
+        const Dummy = Dummys:FindFirstChild(DUMMY_NAME)
+        const Root = Dummy?:FindFirstChild("HumanoidRootPart")
+        if(Dummy and Dummy:IsA("Model") and Root and Root:IsA("BasePart") and NearestPlayer(Root, START_RANGE) ~= nil) {
+            UseAsgoreAttack(Dummy)
+            pcall(() => SwingCombo(Dummy, Root))
+        }
+        task.wait(REST)
+    }
+})

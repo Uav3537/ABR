@@ -1,0 +1,9 @@
+import { GuardReason, Punish } from "./Movement/Punish"
+
+-- Replaces the guard's own ban, so every punishment goes through Punish (its codes, and the
+-- creator never banned)
+guard.onDetect((Player: Player, Reason: string) => {
+    const Type = GuardReason(Reason)
+    -- The guard's own words only for a detection the table doesn't name yet
+    Punish(Player, Type, Type == "GuardUnknown" and Reason or nil)
+})

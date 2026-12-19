@@ -1,0 +1,70 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { IsDead, MarkChanged } from "../Core/Entity"
+import type { BaseStats } from "../../shared/Classes/Stats"
+
+-- An Ult bar running out, in a phase that lasts only as long as it (ClassConfig's Drain,
+-- XTFrisk's second): from where it is down to none in a steady stream, no hit filling it
+-- meanwhile (server/Combat/Damage), held where it is while a skill asks (HoldUltDrain)
+
+-- How often the bar is taken down
+const STEP = 0.25
+
+-- What stops each character's drain
+const Draining: { [Model]: () => void } = InstanceMap()
+
+export function IsUltDraining(Model: Model): boolean {
+    return Draining[Model] ~= nil
+}
+
+export function StopUltDrain(Model: Model) {
+    Draining[Model]?.()
+}
+
+-- How many holds each character's drain is under: while any is, the bar stays where it is
+const Paused: { [Model]: number } = InstanceMap()
+
+-- Character's drain stopped where it is (XTFrisk's Overwrite4, through its cutscene) until the function
+-- given back is called (once only); several at once go on until each is let go
+export function HoldUltDrain(Character: Model): () => void {
+    Paused[Character] = (Paused[Character] ?? 0) + 1
+    let Released = false
+    return () => {
+        if(Released) return
+        Released = true
+        const Left = (Paused[Character] ?? 1) - 1
+        Paused[Character] = Left > 0 ? Left : nil
+    }
+}
+
+-- Character's Ult (in Stats) taken down, a full bar in Seconds. OnEmpty is called once it is
+-- empty, and again each STEP until it says it is done
+export function StartUltDrain(Character: Model, Stats: BaseStats, Seconds: number, OnEmpty: () => boolean) {
+    StopUltDrain(Character)
+    let Stopped = false
+    const Stop = () => {
+        Stopped = true
+        if(Draining[Character] == Stop) Draining[Character] = nil
+    }
+    Draining[Character] = Stop
+    task.spawn(() => {
+        let Last = os.clock()
+        while(true) {
+            task.wait(STEP)
+            if(Stopped) return
+            if(Character.Parent == nil or IsDead(Character)) break
+            const Now = os.clock()
+            if((Paused[Character] ?? 0) > 0) {
+                Last = Now
+                continue
+            }
+            const Left = math.max(0, Stats.Ult - Stats.MaxUlt * (Now - Last) / Seconds)
+            Last = Now
+            if(Left ~= Stats.Ult) {
+                Stats.Ult = Left
+                MarkChanged(Character)
+            }
+            if(Left <= 0 and OnEmpty()) break
+        }
+        Stop()
+    })
+}

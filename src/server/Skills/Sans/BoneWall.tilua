@@ -1,0 +1,115 @@
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { Damage } from "../../Combat/Damage"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { Interruption, Stun, WaitUnlessInterrupted } from "../../Combat/Stun"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FireAll } from "../../Core/ClientSend"
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- A Bone Wall, for any skill that raises one: it rises out of the ground facing the way it
+-- will go, waits a moment, then slides that way across the ground through everything, the map
+-- too, hitting each one it passes once, and sinks back once it has gone its time. Every client
+-- draws it from what is sent here (shared/SkillEffects/Sans/BoneWallEffect); the hits are the server's.
+-- Measured on the original (decompiled/SansBo3)
+
+const RunService = game:GetService("RunService")
+
+-- Everything a wall is: none has a default, so each skill says all of it
+export type BoneWallSettings = {
+    -- How far in front of the caster it rises, and how high its root stands above the ground
+    Ahead: number,
+    Height: number,
+    -- It rises from Depth under where it stands over RiseTime, and sets off MoveDelay after it
+    -- started rising
+    Depth: number,
+    RiseTime: number,
+    MoveDelay: number,
+    -- Studs a second it slides, for how long, and how long it then takes to sink back
+    Speed: number,
+    MoveTime: number,
+    SinkTime: number,
+    -- What it deals whoever it passes through, each once, and how long it stuns them
+    Damage: DamageInfo,
+    Stun: number,
+    -- One who dodges a hit (shown a miss) is shoved: moved to the side and stunned, as Sans's
+    -- Bones 3 (server/Combat/Knockback's PlayDodge)
+    ShoveDodger: boolean,
+}
+
+-- The wall's model: a Model whose root Part is its hitbox, the bones on it under Bones.
+-- Looked up as a wall rises
+function GetTemplate(): Model | nil {
+    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("BoneWall")
+    if(Found and Found:IsA("Model") and Found:FindFirstChild("Part")?:IsA("BasePart")) return Found
+    return nil
+}
+
+-- Raises a wall for Attacker, whose hits it deals and who it never hits, in front of From,
+-- going the way Toward is from there across the ground. Returns once it stops hitting. Its
+-- caster interrupted (Watch), it hits no more and every client sinks it where it is
+export function RaiseBoneWall(Attacker: Model, From: CFrame, Toward: Vector3, Settings: BoneWallSettings, Watch?: Interruption) {
+    const Template = GetTemplate()
+    if(not Template) return
+    const Box = (Template:FindFirstChild("Part") as BasePart).Size
+
+    let Way = Vector3.new(Toward.X - From.Position.X, 0, Toward.Z - From.Position.Z)
+    if(Way.Magnitude < 1e-3) Way = Vector3.new(From.LookVector.X, 0, From.LookVector.Z)
+    if(Way.Magnitude < 1e-3) Way = Vector3.new(0, 0, -1)
+    Way = Way.Unit
+
+    -- Stood on the ground in front of the caster, or the caster's feet if there is none
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    const Excluded: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Excluded:push(Entities)
+    Params.FilterDescendantsInstances = Excluded
+    const Spot = From.Position + Way * Settings.Ahead
+    const Ground = workspace:Raycast(Spot + Vector3.new(0, 2, 0), Vector3.new(0, -30, 0), Params)
+    const Root = Attacker:FindFirstChild("HumanoidRootPart")
+    const Feet = Root and Root:IsA("BasePart") ? Root.Position.Y - Root.Size.Y * 1.5 : From.Position.Y - 3
+    const Top = Vector3.new(Spot.X, (Ground ? Ground.Position.Y : Feet) + Settings.Height, Spot.Z)
+    const Start = CFrame.lookAt(Top, Top + Way)
+
+    const Id = NewEffectId()
+    FireAll("BoneWall", Id, Start, workspace:GetServerTimeNow(), Settings.Depth, Settings.RiseTime, Settings.MoveDelay, Settings.Speed, Settings.MoveTime, Settings.SinkTime)
+
+    if(not WaitUnlessInterrupted(Settings.MoveDelay, Watch)) {
+        CancelEffect(Id)
+        return
+    }
+    const Hit: { [Model]: boolean } = {}
+    const HitParams = OverlapParams.new()
+    HitParams.FilterType = Enum.RaycastFilterType.Include
+    const SetOff = os.clock()
+    while(os.clock() - SetOff < Settings.MoveTime) {
+        if(Attacker.Parent == nil) break
+        if(Watch?.Interrupted()) {
+            CancelEffect(Id)
+            return
+        }
+        const At = Start + Way * Settings.Speed * (os.clock() - SetOff)
+        const Targets = GetTargets(Attacker, (Owner) => not Hit[Owner] and not IsDead(Owner) and CanHit(Attacker, Owner))
+        if(Targets.length > 0) {
+            HitParams.FilterDescendantsInstances = Targets
+            for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(At, Box, HitParams))) {
+                const Victim = GetEntityOf(Part)
+                if(not Victim or Hit[Victim]) continue
+                Hit[Victim] = true
+                const Result = Damage(Attacker, Victim, Settings.Damage)
+                if(Result.Blocked) continue
+                if(Result.Dodged) {
+                    PlayDodge(Victim, Settings.ShoveDodger)
+                    continue
+                }
+                PlayHurtAnimation(Victim)
+                PlayHurtSound(Victim)
+                if(Settings.Stun > 0) Stun(Victim, Settings.Stun)
+            }
+        }
+        RunService.Heartbeat:Wait()
+    }
+}

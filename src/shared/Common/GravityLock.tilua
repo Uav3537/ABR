@@ -1,0 +1,35 @@
+-- A stunned character hangs where it is: gravity doesn't pull it down. Its upward speed is held
+-- at 0 by a constraint on its root, so it neither falls nor rises, while anything that moves it
+-- sideways (a hit's push) still does. Set where the character is simulated: a player's own on
+-- their client (Controller), a dummy on the server (server/Combat/Stun), and a player's in a
+-- cutscene on the server too (server/Core/Cutscene), which owns it meanwhile. Name keeps the
+-- server's apart from the client's own, so neither takes the other's away
+
+const LOCK_NAME = "GravityLock"
+
+export function SetGravityLock(Character: Model, Locked: boolean, Name: string = LOCK_NAME) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Existing = Root:FindFirstChild(Name)
+    if(not Locked) {
+        Existing?:Destroy()
+        return
+    }
+    if(Existing) return
+
+    -- Stops what fall it had, then holds it there
+    const Velocity = Root.AssemblyLinearVelocity
+    Root.AssemblyLinearVelocity = Vector3.new(Velocity.X, 0, Velocity.Z)
+
+    const Attachment = Instance.new("Attachment")
+    Attachment.Name = Name
+    const Hold = Instance.new("LinearVelocity")
+    Hold.Attachment0 = Attachment
+    Hold.RelativeTo = Enum.ActuatorRelativeTo.World
+    Hold.VelocityConstraintMode = Enum.VelocityConstraintMode.Line
+    Hold.LineDirection = Vector3.new(0, 1, 0)
+    Hold.LineVelocity = 0
+    Hold.MaxForce = math.huge
+    Hold.Parent = Attachment
+    Attachment.Parent = Root
+}

@@ -1,0 +1,120 @@
+import { MovesFolder } from "../../Common/Folders"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- Sans's Bone Stomp as each client sees it (server/Skills/Sans/BoneStomp). As the original
+-- (decompiled/SansBo5): the stomp bone shows over 0.15 s as it thrusts out Back Out, and goes
+-- back Back In as it fades over 0.5 s; the Funny Bone shows as it thrusts out Quad Out, and
+-- fades over its FadeTime once it has hit
+
+const TweenService = game:GetService("TweenService")
+const Debris = game:GetService("Debris")
+
+const SHOW_TIME = 0.15
+const FADE_TIME = 0.5
+
+function Find(Name: string): Instance | nil {
+    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild(Name)
+    return Found
+}
+
+function Tween(Part: Instance, Time: number, Style: Enum.EasingStyle, Direction: Enum.EasingDirection, Goal: { [string]: any }) {
+    TweenService:Create(Part, TweenInfo.new(Time, Style, Direction), Goal):Play()
+}
+
+function Ready(Part: BasePart) {
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+}
+
+-- Base is where the model's Root goes: the caster's root, upright. Every part stands from it as
+-- the model has it, the Bone (and the Hitbox with it) thrust out Thrust studs along the bone
+-- over RiseTime, and back SinkAt in, over SinkTime
+export function PlayBoneStomp(Id: number, Base: CFrame, StartedAt: number, Thrust: number, RiseTime: number, SinkAt: number, SinkTime: number) {
+    const Late = workspace:GetServerTimeNow() - StartedAt
+    if(Late > SinkAt) return
+    const Template = Find("BoneStomp")
+    if(not Template or not Template:IsA("Model")) return
+    const Stomp = Template:Clone()
+    const Root = Stomp:FindFirstChild("Root")
+    const Bone = Stomp:FindFirstChild("Bone")
+    if(not Root or not Root:IsA("BasePart") or not Bone or not Bone:IsA("BasePart")) {
+        Stomp:Destroy()
+        return
+    }
+    -- Where the Root stands in the model as it comes, read once: the Root itself is moved below,
+    -- and every part's place is from where it was
+    const RootFrame = Root.CFrame
+    -- The way the bone points, along its length, which every part but the Root thrusts along
+    const Back = -RootFrame:VectorToObjectSpace(Bone.CFrame.UpVector) * Thrust
+    const Parts: { Part: BasePart, Top: CFrame, Bottom: CFrame }[] = []
+    for(const [_, Child] of ipairs(Stomp:GetDescendants())) {
+        if(not Child:IsA("BasePart")) continue
+        Ready(Child)
+        const Top = Base * RootFrame:ToObjectSpace(Child.CFrame)
+        if(Child == Root) {
+            Child.CFrame = Top
+            continue
+        }
+        const Bottom = Top + Base:VectorToWorldSpace(Back)
+        Child.CFrame = Bottom
+        Parts:push({ Part: Child, Top: Top, Bottom: Bottom })
+    }
+    Bone.Transparency = 1
+    Stomp.Parent = MovesFolder
+    Debris:AddItem(Stomp, SinkAt + math.max(SinkTime, FADE_TIME) + 0.5)
+
+    Tween(Bone, SHOW_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, { Transparency: 0 })
+    for(const Entry of Parts) {
+        Tween(Entry.Part, RiseTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out, { CFrame: Entry.Top })
+    }
+    -- Back in, once: at SinkAt, or as the server calls it off (its caster interrupted)
+    let Sunk = false
+    const Sink = () => {
+        if(Sunk or Stomp.Parent == nil) return
+        Sunk = true
+        ClearCancel(Id)
+        for(const Entry of Parts) {
+            Tween(Entry.Part, SinkTime, Enum.EasingStyle.Back, Enum.EasingDirection.In, { CFrame: Entry.Bottom })
+            Tween(Entry.Part, FADE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, { Transparency: 1 })
+        }
+    }
+    OnCancel(Id, Sink)
+    task.delay(math.max(SinkAt - Late, 0), Sink)
+}
+
+-- The Funny Bone: its tip ends at Tip, its length along Way, thrust out Thrust studs along it
+-- over Time, then faded over FadeTime
+export function PlayFunnyBone(Id: number, Tip: Vector3, Way: Vector3, StartedAt: number, Thrust: number, Time: number, FadeTime: number) {
+    if(workspace:GetServerTimeNow() - StartedAt > Time + FadeTime) return
+    const Template = Find("Funnybone")
+    if(not Template or not Template:IsA("BasePart")) return
+    const Part = Template:Clone()
+    Ready(Part)
+    -- Its UpVector along Way, its LookVector leaning back from it, as the original's
+    let Flat = Vector3.new(Way.X, 0, Way.Z)
+    if(Flat.Magnitude < 1e-3) Flat = Vector3.new(0, 0, -1)
+    const Up = Way.Unit
+    const Right = Flat.Unit:Cross(Vector3.yAxis).Unit
+    const Rotation = CFrame.fromMatrix(Vector3.zero, Right, Up)
+    const Final = CFrame.new(Tip - Up * (Part.Size.Y / 2)) * Rotation
+    const Shown = Part.Transparency < 1 ? Part.Transparency : 0
+    Part.CFrame = Final - Up * Thrust
+    Part.Transparency = 1
+    Part.Parent = MovesFolder
+    Debris:AddItem(Part, Time + FadeTime + 0.5)
+
+    Tween(Part, Time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, { CFrame: Final, Transparency: Shown })
+    -- Faded once: after its thrust, or where it is as the server calls it off
+    let Faded = false
+    const Fade = () => {
+        if(Faded or Part.Parent == nil) return
+        Faded = true
+        ClearCancel(Id)
+        Tween(Part, FadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, { CFrame: Part.CFrame, Transparency: 1 })
+    }
+    OnCancel(Id, Fade)
+    task.delay(Time, Fade)
+}

@@ -1,0 +1,254 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { ABOVE, BELOW, ExplosionRootAt, GTFriskExplosionTimes as Times, HIT_INTERVAL, JUMP_FORWARD, JUMP_UP, RADIUS, SWORD_AHEAD, SWORD_RIGHT, TICKS } from "../../../shared/SkillEffects/GTFrisk/ExplosionTimeline"
+import { KNOCKBACK_SAMPLE_TIME } from "../../../shared/Knockback/KnockbackPath"
+import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { CommonFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, FootDepth, IsKnockedBack, Knockback, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldInvulnerable, IsInvulnerable } from "../../Combat/Invulnerable"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { GroundHeight, HoldBody, HoldCutscene, InCutscene } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GTFriskAnimation, GTFriskSound } from "./Animations"
+import { FireAll } from "../../Core/ClientSend"
+
+-- GTFrisk's Explosion (Determination, the sixth skill, both phases), his Ult. The caster crouches,
+-- springs JUMP_FORWARD on and JUMP_UP up (shorter under a ceiling or before a wall), turns over at
+-- the top and drops straight down, the blade driven into the ground. Red cracks run out from it
+-- over the ground, and after a moment it explodes: for Final - Explode seconds everyone within
+-- RADIUS of the blade (shared/SkillEffects/GTFrisk/ExplosionTimeline) is hit every HIT_INTERVAL,
+-- TOTAL_DAMAGE in all (off Dodge while they have it, as any hit), past any block, pulled out of
+-- any knockback they are in (stood up, a forced getup) and held there stunned; the last blast throws them all away from it. The caster
+-- is let go RECOVER_AFTER after that blast.
+--
+-- The caster is in a cutscene until End (Stats.Cutscene: its client shows only the cutscene's
+-- camera, shared/SkillEffects/GTFrisk/ExplosionEffect), held by the server and invulnerable; from
+-- End to Recover it kneels there, stunned, and can be hit. Everyone else sees only what is in the
+-- world: the jump, the dive, the cracks and the explosion. Its Ult and cooldown are its Config's.
+-- An original skill: its shape is the user's (2026-12-09); the radius, the times between its
+-- parts and the knockback are placeholders, its sounds the common ones until it has its own
+
+const RunService = game:GetService("RunService")
+
+-- What it deals in all to each one in it, through the caster's Attack and their Defense, as
+-- his other hits: SHARE_TICKS of it over the TICKS hits, the rest in the last blast. Past any
+-- block. While they have Dodge left it comes off that, as any hit, but still lands: they are hurt
+-- and held, not shown dodging. It gives no Ult back, as the Ult it is
+const TOTAL_DAMAGE = 30
+const SHARE_TICKS = 27
+const TICK: DamageInfo = { Damage: SHARE_TICKS / TICKS, KR: false, BreakBlock: false, IgnoreBlock: true, NoUlt: true }
+const FINAL: DamageInfo = { Damage: TOTAL_DAMAGE - SHARE_TICKS, KR: false, BreakBlock: false, IgnoreBlock: true, NoUlt: true }
+-- Each hit holds whoever it hits this long, so they stay held until the next
+const TICK_STUN = HIT_INTERVAL + 0.15
+-- The last blast: away from the middle, THROW_UP degrees up, its burst red
+const THROW_UP = 35
+const THROW: KnockbackInfo = { Strength: 130, AirTime: 0.5, SlideDivide: 1.03, Color: Color3.fromRGB(255, 0, 0) }
+-- How much short of a wall ahead, or a ceiling above, the jump stops
+const WALL_GAP = 2
+const CEILING_GAP = 4
+-- The jump rises at least this, whatever is above
+const MIN_UP = 8
+-- How far above where it stood the ground it lands on is looked for from
+const GROUND_LIFT = 20
+
+-- Sound Name of the Determination page (phase Phase), else the common one at Fallback
+-- (Assets.Sounds.Common), if any
+function ExplosionSound(Phase: number, Name: string, Fallback: string): Sound | nil {
+    const Found = GTFriskSound(Phase, "Determination", Name) ?? FindPath(CommonFolder("Sounds"), Fallback)
+    return Found and Found:IsA("Sound") ? Found : nil
+}
+
+-- What the jump can't go through: the map, not the entities or what is made at run time
+function MapParams(): RaycastParams {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Ignored:push(Entities)
+    Params.FilterDescendantsInstances = Ignored
+    return Params
+}
+
+-- Everyone it can hit within RADIUS of Center across the ground, from BELOW under it to ABOVE over it
+function FindCaught(Character: Model, Center: Vector3): Model[] {
+    const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner) and not InCutscene(Owner))
+    if(Targets.length == 0) return []
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+    const Box = CFrame.new(Center + Vector3.new(0, (ABOVE - BELOW) / 2, 0))
+    const Caught: Model[] = []
+    const Seen: { [Model]: boolean } = {}
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Box, Vector3.new(RADIUS * 2, ABOVE + BELOW, RADIUS * 2), Params))) {
+        const Victim = GetEntityOf(Part)
+        if(not Victim or Seen[Victim]) continue
+        const Across = Vector3.new(Part.Position.X - Center.X, 0, Part.Position.Z - Center.Z)
+        if(Across.Magnitude > RADIUS) continue
+        Seen[Victim] = true
+        Caught:push(Victim)
+    }
+    return Caught
+}
+
+-- A hit on everyone caught. Knocked back, they are stood up first, there and then (not one still
+-- untouchable from getting up: the hit doesn't land on it either). Throw: the last blast, which
+-- throws them away from Center instead of holding them. Hurt: its hurt sound is heard
+function Blast(Character: Model, Center: Vector3, Info: DamageInfo, Throw: boolean, Hurt: boolean, Facing: Vector3) {
+    for(const Victim of FindCaught(Character, Center)) {
+        if(IsKnockedBack(Victim) and not IsInvulnerable(Victim)) CancelKnockback(Victim)
+        const Result = Damage(Character, Victim, Info)
+        -- Taken as blocked: invulnerable, so it neither hurts nor holds it
+        if(Result.Blocked) continue
+        PlayHurtAnimation(Victim)
+        if(Hurt or Throw) PlayHurtSound(Victim)
+        if(not Throw) {
+            Stun(Victim, TICK_STUN)
+            continue
+        }
+        const Root = Victim:FindFirstChild("HumanoidRootPart")
+        if(not Root or not Root:IsA("BasePart")) continue
+        let Way = Vector3.new(Root.Position.X - Center.X, 0, Root.Position.Z - Center.Z)
+        if(Way.Magnitude < 1e-3) Way = Facing
+        const Up = math.rad(THROW_UP)
+        const Throwing = Way.Unit * math.cos(Up) + Vector3.new(0, math.sin(Up), 0)
+        Knockback(Victim, Throwing.X, Throwing.Y, Throwing.Z, THROW)
+    }
+}
+
+export function Explosion(Context: SkillContext) {
+    const Player = Context.Player
+    const Character = Context.Character
+    const Phase = Context.Phase
+    const Found = Character:FindFirstChild("HumanoidRootPart")
+    if(not Found or not Found:IsA("BasePart")) return
+    const Root = Found
+    const Scale = Character:GetScale()
+
+    -- The way it faces, across the ground, and where it jumps to: on and up, short of what is in
+    -- the way
+    const Look = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    const Facing = Look.Magnitude > 1e-3 ? Look.Unit : Vector3.new(0, 0, -1)
+    const Right = Facing:Cross(Vector3.yAxis)
+    const Rotation = CFrame.lookAt(Vector3.zero, Facing)
+    const Start = Root.Position
+    const Params = MapParams()
+    let Forward: number = JUMP_FORWARD
+    const Wall = workspace:Raycast(Start, Facing * JUMP_FORWARD, Params)
+    if(Wall) Forward = math.max((Wall.Position - Start).Magnitude - WALL_GAP, 0)
+    const Across = Start + Facing * Forward
+    let Up: number = JUMP_UP
+    const Ceiling = workspace:Raycast(Across, Vector3.new(0, JUMP_UP + CEILING_GAP, 0), Params)
+    if(Ceiling) Up = math.max(Ceiling.Position.Y - Across.Y - CEILING_GAP, MIN_UP)
+    const Apex = Across + Vector3.new(0, Up, 0)
+    -- Landing on the ground under the top of the jump, or level with where it stood if there is none
+    const Feet = FootDepth(Character, Root)
+    const StartGround = GroundHeight(Start) ?? Start.Y - Feet
+    const Ground = GroundHeight(Vector3.new(Apex.X, Start.Y, Apex.Z), GROUND_LIFT) ?? StartGround
+    const Land = Vector3.new(Apex.X, Ground + Feet, Apex.Z)
+    -- The middle of it all: where the blade goes into the ground
+    const Blade = Land + Facing * SWORD_AHEAD * Scale + Right * SWORD_RIGHT * Scale
+    const Center = Vector3.new(Blade.X, GroundHeight(Blade) ?? Ground, Blade.Z)
+
+    -- Held from now: stunned (its own, so nothing interrupts it), untouchable, in the cutscene, and
+    -- moved by the server alone
+    let ReleaseStun: (() => void) | nil = HoldStun(Character, true)
+    let ReleaseInvulnerable: (() => void) | nil = HoldInvulnerable(Character)
+    let ReleaseCutscene: (() => void) | nil = HoldCutscene(Character)
+    const Body = HoldBody(Character, Root)
+    Root.CFrame = CFrame.new(Start) * Rotation
+
+    const Anim = GTFriskAnimation(Phase, "Determination", "Explosion")
+    const EndAnim = GTFriskAnimation(Phase, "Determination", "ExplosionEnd")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Hold", "Restart")
+
+    -- Every client plays the jump and the dive on the caster as a knockback's flight, smoothly
+    const StartedAt = workspace:GetServerTimeNow()
+    const Samples: Vector3[] = []
+    const Count = math.ceil(Times.Impact / KNOCKBACK_SAMPLE_TIME)
+    for(i = 0, Count) Samples:push(ExplosionRootAt(math.min(i * KNOCKBACK_SAMPLE_TIME, Times.Impact), Start, Apex, Land))
+    FireAll("KnockbackPath", Root, StartedAt, Rotation, Samples, false)
+    const Id = NewEffectId()
+    FireAll("GTFriskExplosion", Id, StartedAt, Player.Name, CFrame.new(Start) * Rotation, Apex, Land, Center, Scale)
+
+    const Gone = () => Player.Parent == nil or Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const Elapsed = () => workspace:GetServerTimeNow() - StartedAt
+    -- Waits until time At, the root put along the path meanwhile: false if the caster went
+    const WaitFor = (At: number): boolean => {
+        while(Elapsed() < At) {
+            if(Gone()) return false
+            const Time = Elapsed()
+            if(Time <= Times.Impact) Root.CFrame = CFrame.new(ExplosionRootAt(Time, Start, Apex, Land)) * Rotation
+            RunService.Heartbeat:Wait()
+        }
+        return not Gone()
+    }
+    const Sound = (Name: string, Fallback: string, At: Vector3 | BasePart) => {
+        const Template = ExplosionSound(Phase, Name, Fallback)
+        if(Template) PlaySound(Template, At)
+    }
+    const LetGo = () => {
+        ReleaseCutscene?.()
+        ReleaseCutscene = nil
+        ReleaseInvulnerable?.()
+        ReleaseInvulnerable = nil
+        Body.Release()
+    }
+    const Finish = (Fade: number) => {
+        if(Anim) StopAnimations(Character, [Anim], Fade)
+        if(EndAnim) StopAnimations(Character, [EndAnim], Fade)
+        LetGo()
+        ReleaseStun?.()
+        ReleaseStun = nil
+    }
+
+    let Completed = false
+    const Result = pcall(() => {
+        if(not WaitFor(Times.Takeoff)) return
+        Sound("ExplosionJump", "Knockback", Root)
+        if(not WaitFor(Times.Dive)) return
+        Sound("ExplosionDive", "BlackFlash/SFX", Root)
+        if(not WaitFor(Times.Impact)) return
+        Root.CFrame = CFrame.new(Land) * Rotation
+        Sound("ExplosionImpact", "GroundHit2", Center)
+        Sound("ExplosionCrack", "Earthcrumble", Center)
+        if(not WaitFor(Times.Impact + 0.25)) return
+        Sound("ExplosionCharge", "BlackFlash/Charge", Center)
+
+        -- It explodes: a hit every HIT_INTERVAL, then the last blast
+        if(not WaitFor(Times.Explode)) return
+        Sound("ExplosionBlast", "BlackFlash/Unleash", Center)
+        Sound("ExplosionRumble", "BlackFlash/Thunder", Center)
+        for(i = 0, TICKS - 1) {
+            if(not WaitFor(Times.Explode + i * HIT_INTERVAL)) return
+            if(i > 0 and i % 4 == 0) Sound("ExplosionPulse", "GroundHit", Center)
+            Blast(Character, Center, TICK, false, i % 2 == 0, Facing)
+        }
+        if(not WaitFor(Times.Final)) return
+        Sound("ExplosionFinal", "BlackFlash/Unleash", Center)
+        Sound("ExplosionFinalImpact", "GroundHit2", Center)
+        Blast(Character, Center, FINAL, true, true, Facing)
+
+        -- The cutscene over, it kneels there stunned until Recover, and can be hit: hit, that hit's
+        -- own stun takes over from there
+        if(not WaitFor(Times.End)) return
+        LetGo()
+        const Watch = WatchInterrupt(Character)
+        const Kneel = (At: number): boolean => WaitFor(At) and not Watch.Interrupted()
+        if(Kneel(Times.ExplosionEndAt)) {
+            if(EndAnim) PlayAnimation(Character, EndAnim, Enum.AnimationPriority.Action2, 0.15, "Hold", "Restart")
+            if(Anim) StopAnimations(Character, [Anim], 0.15)
+            if(Kneel(Times.Recover)) Completed = true
+        }
+        Watch.Stop()
+    })
+    if(not Result.success) warn(`GTFrisk Explosion: ${tostring(Result.error)}`)
+    -- Over before its end (the caster gone, or an error): every client's showing of it called off
+    if(not Completed and (not Result.success or Gone())) CancelEffect(Id)
+    Finish(0.2)
+}

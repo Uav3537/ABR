@@ -1,0 +1,36 @@
+# Project place file
+/ABR.rbxlx
+
+# Roblox Studio lock files
+/*.rbxlx.lock
+/*.rbxl.lock
+
+node_modules
+
+# Env / secrets
+.env
+.env.*
+.env.local
+.env.*.local
+
+# instructions
+AGENTS.md
+CLAUDE.md
+
+# extracted
+backups
+decompiled
+models
+observed
+sounds
+animations
+backups
+combos
+images
+tools
+reference
+
+# npm run build output
+out
+.tilua
+

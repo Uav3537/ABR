@@ -1,0 +1,169 @@
+import { bridge } from "bridge"
+-- Builds the leaderboard as it is required
+import { SetLeaderBoardVisible } from "./LeaderBoard"
+-- Builds the chat window as it is required
+import {} from "./Chat"
+-- Builds the settings button and panel as it is required
+import {} from "./Settings"
+import { Open as OpenMenuModule } from "../shared/UIs/MenuModule"
+import { Open as OpenProModule } from "../shared/UIs/ProModule"
+import { Runtime as ControllerRuntime } from "./Controller"
+import { ClientHandler } from "./Handler"
+import { Dispatch, Entry } from "../shared/Network/Handler"
+import type { ServerSend } from "../shared/Network/ServerSend"
+import { PreloadAssets } from "./Preload"
+import { StartCutsceneUI } from "../shared/UIs/CutsceneUI"
+import { StartDisplayBars } from "../shared/UIs/DisplayBars"
+import { OpenCombatList } from "../shared/UIs/CombatList"
+import { OpenDuel as OpenDuelModule } from "../shared/UIs/Duel"
+import { StartMeshScale } from "../shared/Common/MeshScale"
+import { StartTetherWatch } from "../shared/SkillEffects/Asgore/PerseveranceTether"
+import { State, StateChanged } from "../shared/State/ClientState"
+import { StartFov } from "../shared/Camera/Fov"
+import { StartHandsLoop } from "../shared/SkillEffects/GTGaster/Hands"
+
+const Players = game:GetService("Players")
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const StarterGui = game:GetService("StarterGui")
+
+-- Every animation and sound, fetched while the menu is up
+PreloadAssets()
+-- The UI hidden while in a cutscene
+StartCutsceneUI()
+-- Every entity's name tag, its bars eased toward the stats the server sends
+StartDisplayBars()
+-- Every character's scaled head and accessories kept at their size, against the engine putting
+-- them back on this client alone
+StartMeshScale()
+-- Asgore's Perseverance chains, seen by everyone, and this client's own character kept within one
+StartTetherWatch()
+-- The field of view widening with speed and punched by dashes, left to cutscenes while they run
+StartFov()
+-- GTGaster's hands bobbing behind this client's own character, while they are out
+StartHandsLoop()
+
+-- The leaderboard is hidden while this client's character is in a cutscene (Stats.Cutscene),
+-- shown otherwise
+function UpdateLeaderBoard() {
+    SetLeaderBoardVisible(not (State ~= nil and State.Stats.Cutscene))
+}
+StateChanged:Connect(UpdateLeaderBoard)
+UpdateLeaderBoard()
+
+-- Module exports can be swapped from outside, so what gets Send is held from here
+const OpenMenu = OpenMenuModule
+const OpenPro = OpenProModule
+const OpenDuel = OpenDuelModule
+const Runtime = ControllerRuntime
+
+function Freeze(Value: any) {
+    const Kind = typeof Value
+    if((Kind ~= "object" and Kind ~= "array") or table.isfrozen(Value)) return
+    table.freeze(Value)
+    for(const [_, Child] of pairs(Value)) {
+        Freeze(Child)
+    }
+    Freeze(getmetatable(Value))
+}
+
+-- require(_tilua) reaches the wrappers compiled code calls (Connect, task.delay): swapped,
+-- they'd hand out every handler. Done before anything below connects one
+const Tilua = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("_tilua") as ModuleScript) as any
+Freeze(Tilua.shared)
+
+-- Sending stays in locals: this one goes out only as an argument. No module may export it,
+-- bridge, or anything that sends whatever it is given: whoever requires a module can call its
+-- exports. A module may call bridge itself for its own fixed sends (client/LeaderBoard's 1v1)
+const Send: ServerSend = (Type, ...Args) => {
+    bridge.send(Type, ...Args)
+}
+
+for(const [Name, Handler] of pairs(ClientHandler as { [string]: Entry })) {
+    bridge.onClient(Name, (...Args: any[]) => {
+        try {
+            Dispatch(Handler, Args)
+        } catch (e) {
+        }
+    })
+}
+
+-- Whether this player may use the command bar (client/CommandBar): the server answers only if so,
+-- now that its answer has somewhere to go
+Send("AdminCheck")
+
+-- Left Shift is the run key, so the mouse lock goes on Left Ctrl and Right Shift instead, as in
+-- the original. The default PlayerModule (now under StarterPlayer) takes its keys from Input
+-- Action System bindings: the mouse lock's primary keyboard one is moved off Left Shift. Changed
+-- here, it is this client's alone, and the binding goes by it at once
+task.spawn(function() {
+    const StarterPlayer = game:GetService("StarterPlayer")
+    -- Each step waited for in turn, nil once one doesn't come
+    let Binding: Instance | nil = StarterPlayer
+    for(const Name of ["PlayerModule", "InputContexts", "CameraContext", "MouseLockSwitchAction", "KeyboardPrimaryBinding"]) {
+        Binding = Binding?:WaitForChild(Name, 30)
+    }
+    if(not Binding or not Binding:IsA("InputBinding")) {
+        return
+    }
+    Binding.KeyCode = Enum.KeyCode.LeftControl
+})
+
+const ResetEvent = Instance.new("BindableEvent")
+ResetEvent.Event:Connect(function() {
+    Send("Reset")
+})
+
+-- ChildAdded can come before the whole Gui has replicated; the server says how much to expect
+function WaitForGui(Gui: Instance, Count: number) {
+    while(Gui.Parent ~= nil and Gui:GetDescendants().length < Count) {
+        task.wait()
+    }
+}
+
+function OnGui(Gui: Instance) {
+    -- Only the server's Guis have this
+    const Count = Gui:GetAttribute("Descendants")
+    if(typeof Count ~= "number") return
+    WaitForGui(Gui, Count)
+    if(Gui.Parent == nil) return
+
+    if(Gui.Name == "Menu") {
+        OpenMenu(Gui as any, Send)
+    } else if(Gui.Name == "Pro") {
+        OpenPro(Gui as any)
+        -- Every player this client is tagged with, and its PvP mode, over Pro's Container
+        OpenCombatList(Gui)
+        -- 1v1 challenges to this player, and how theirs came out
+        OpenDuel(Gui, Send)
+        Runtime(Send, Gui)
+    }
+}
+
+const PlayerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+-- On mobile, the game stays landscape even with the device held upright (either landscape
+-- side still turns it)
+if(PlayerGui:IsA("PlayerGui")) PlayerGui.ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor
+PlayerGui.ChildAdded:Connect(OnGui)
+for(const [_, Gui] of ipairs(PlayerGui:GetChildren())) {
+    task.spawn(OnGui, Gui)
+}
+
+-- Roblox's own reset button sends Reset instead of killing the Humanoid, and is off while this
+-- client's character is in a cutscene (the server refuses a reset then too). SetCore fails until
+-- the CoreScripts have registered it, so it is tried until it takes. tilua's pcall gives back a
+-- result, never false, so it is its success that is waited on
+function ResetButton(): BindableEvent | boolean {
+    return State ~= nil and State.Stats.Cutscene ? false : ResetEvent
+}
+while(not pcall(function() {
+    StarterGui:SetCore("ResetButtonCallback", ResetButton())
+}).success) {
+    task.wait(0.1)
+}
+let ResetOn = ResetButton() ~= false
+StateChanged:Connect(() => {
+    const On = ResetButton() ~= false
+    if(On == ResetOn) return
+    ResetOn = On
+    pcall(() => StarterGui:SetCore("ResetButtonCallback", ResetButton()))
+})

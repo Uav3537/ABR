@@ -1,0 +1,20 @@
+import { PlaySound } from "../../Common/Sound"
+import { ClassFolder } from "../../Common/AssetFolders"
+
+-- The sounds Sans's bone skills make, under Assets.Sounds.Classes.Sans.Default.Bones, heard by this client from
+-- where they happen:
+--   BoneStep: each of a Static Bone trail's bones coming up (shared/SkillEffects/Sans/StaticBoneEffect)
+--   BoneSummon: a Bone Wall coming up (shared/SkillEffects/Sans/BoneWallEffect)
+--   BoxWarn: a Bone Box coming up (shared/SkillEffects/Sans/BoneBoxEffect)
+-- Looked up as each plays
+
+
+export type BoneSound = "BoneStep" | "BoneSummon" | "BoxWarn"
+
+export function PlayBoneSound(Name: BoneSound, At: Vector3 | BasePart) {
+    const Found = ClassFolder("Sounds", "Sans"):WaitForChild("Bones"):WaitForChild(Name)
+    if(not Found or not Found:IsA("Sound")) {
+        return
+    }
+    PlaySound(Found, At)
+}

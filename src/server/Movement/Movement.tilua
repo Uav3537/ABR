@@ -1,0 +1,525 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import type { ClassConfig } from "../../shared/Classes/ClassConfig"
+import { AntiCheatType, Punish } from "./Punish"
+import { IsDead } from "../Core/Entity"
+import { LUNGE_DISTANCE } from "../../shared/Classes/ClassConfig"
+
+const Players = game:GetService("Players")
+
+-- The movement check. The server keeps where the character was at each check over the last
+-- HISTORY_TIME seconds (Places), and a running Budget: the studs it could have gone so far, its
+-- speed over time (walk, run, dash, or a stun's) and every push and lunge it was given. Where
+-- it is now has to be within reach of every place kept:
+--   across the ground, no further than the Budget grew since (times RATE_MARGIN);
+--   up, no more than that and one jump;
+--   down, no more than that and a fall under gravity from how fast it was falling there.
+-- Updates come late, and bunched: each place's Budget is taken from SlackTime (SLACK_TIME and a
+-- round trip) before it was seen, so what the client did before the server saw it counts. The
+-- margin is added once, not multiplied every check: going a little too fast all the time adds
+-- up and is caught. Out of reach, it is put back where it was last seen within reach.
+-- Speed is only pulled back, as lag can look like it. A torso all inside a wall is certain, and
+-- punished
+
+-- How long back where the character was is kept
+const HISTORY_TIME = 3
+-- What the speed allows, past the Budget itself (the physics overshooting a little)
+const RATE_MARGIN = 1.05
+-- How late, besides a round trip, the client's updates can arrive bunched
+const SLACK_TIME = 0.3
+-- A jump's height is let this much over, and a little more besides
+const JUMP_MARGIN = 1.1
+const JUMP_EXTRA = 1
+-- How fast a place's fall is taken at most, in studs a second. It is the client's word: a lie
+-- only lets it fall faster, so it is held to what a long fall reaches
+const MAX_FALL_SPEED = 600
+-- A dash is let go this long past its time before the server takes it as over
+const DASH_PADDING = 0.2
+-- A dash or a run is still allowed for this long after it ends, as Controller eases WalkSpeed
+-- down over 0.5s
+const SPEED_HOLD = 0.7
+-- Under a stun its client stands still (client/Controller puts WalkSpeed at 0), so only this
+-- much speed is let, studs a second: walking out of a stun is pulled back. From a round trip
+-- and STUN_PADDING past when the server first saw it stunned, as its client only stops once it
+-- has word of it. Pushes (AllowPush) and the server's own holds still count. Only a hit's stun
+-- limits it: under a caster's own (a skill it casts) the dash's or run's speed it went in with
+-- is kept for as long as that stun lasts, as a jump dash's momentum carries it on in the air
+const STUNNED_SPEED = 1
+const STUN_PADDING = 0.2
+-- A block holds its character still as a stun does (client/Controller), STUNNED_SPEED all the
+-- same, but from the moment the server has it, no round trip let: its client stops as it
+-- blocks, before it tells the server, so what arrives after is already still. What it walked
+-- just before, arriving a little late, the places' slack (SlackTime) already lets
+-- How early a swing can arrive against the combo's gaps
+const SWING_TOLERANCE = 0.1
+-- After the server moves a character, it is left alone this long past a round trip, until the
+-- client has the new place too
+const IGNORE_PADDING = 0.2
+-- No more time than this counts at once, for a server frame that hitched
+const MAX_GAP = 1
+-- Closer than this to the last place kept is standing still, or nothing new from the client
+const STILL = 0.01
+-- How long a torso has to stay all inside a wall to be a noclip
+const NOCLIP_TIME = 1
+-- A teleport that would end in a wall comes back toward where it left in steps of this
+const TELEPORT_STEP = 1
+
+-- The server's holds on a body (a cutscene, a knockback, a skill holding its caster or who it
+-- caught). While any is on, the body is the server's: its root anchored if any hold asks for
+-- it, else owned by the server (SetNetworkOwner), so its client can't move it either way. The
+-- movement check leaves it alone meanwhile, and once the last goes, its client is only let back
+-- near where the server left it (IgnoreFor), so what the server did with it (a teleport, a path)
+-- needs nothing else. Counted: one ending inside another leaves the body held as the other says
+type BodyHold = { Anchor: boolean }
+const BodyHolds: { [Model]: BodyHold[] } = InstanceMap()
+
+-- Whether the server holds Model now
+export function IsServerHeld(Model: Model): boolean {
+    return BodyHolds[Model] ~= nil
+}
+
+-- Puts Model's root as its holds say: anchored while one asks, else the server's while any is
+-- on, else back to its player's client (or, a dummy, the server's as it always is)
+function Settle(Model: Model) {
+    const Root = Model:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const List = BodyHolds[Model]
+    const Anchor = List ~= nil and List:some((Hold) => Hold.Anchor)
+    Root.Anchored = Anchor
+    -- Anchored, or welded to what is, it has no owner to give
+    if(Anchor or Root:IsGrounded()) return
+    const Owner = Players:GetPlayerFromCharacter(Model)
+    if(Owner and List == nil) {
+        if(Owner.Character == Model) Root:SetNetworkOwner(Owner)
+    } else {
+        Root:SetNetworkOwner(nil)
+    }
+}
+
+-- Holds Model by the server until the function it returns is called (once only). Anchor: its
+-- root anchored meanwhile, for one the server puts where it wants it each frame
+export function HoldByServer(Model: Model, Anchor: boolean = false): () => void {
+    const Hold: BodyHold = { Anchor: Anchor }
+    const List = BodyHolds[Model]
+    if(List) List:push(Hold)
+    else BodyHolds[Model] = [Hold]
+    Settle(Model)
+    let Released = false
+    return () => {
+        if(Released) return
+        Released = true
+        const Now = BodyHolds[Model]
+        if(Now) {
+            const At = Now:indexOf(Hold)
+            if(At ~= nil) table.remove(Now, At)
+            if(Now.length == 0) BodyHolds[Model] = nil
+        }
+        Settle(Model)
+    }
+}
+
+-- Studs given on top of the speed (a push, a lunge), added to the Budget at Rate a second until
+-- none is Left: math.huge for all at once
+type Grant = { Left: number, Rate: number }
+
+-- Where the character was at a check, and the Budget then. Rate: its speed then, for a Budget
+-- before the first place kept. Fall: how fast it was falling, studs a second (0 going up)
+type Place = { At: number, Position: Vector3, Budget: number, Rate: number, Fall: number }
+
+export type MovementState = {
+    Character: Model | nil,
+    -- Until then, after the server put the character somewhere, its client can still be a round
+    -- trip behind: it is only let be near Anchors (where it was just before, and where the server
+    -- put it), by as far as the Budget has grown since AnchorBudget. Anywhere else is put back
+    IgnoreUntil: number,
+    Anchors: Vector3[],
+    AnchorBudget: number,
+    -- The server's tick() a dash is over by
+    DashUntil: number,
+    -- The server's tick() a dash and a run were last seen at, each kept for SPEED_HOLD on its own:
+    -- a run that goes on past a dash's hold still counts as a run
+    DashSeen: number,
+    RunSeen: number,
+    Swings: number,
+    LastSwing: number,
+    -- The server's tick() a stun's limit (STUNNED_SPEED) starts at, nil while not stunned
+    StunnedFrom: number | nil,
+    -- Studs it could have gone so far, as of BudgetAt, and its speed then
+    Budget: number,
+    BudgetAt: number,
+    Rate: number,
+    Grants: Grant[],
+    -- Oldest first, over the last HISTORY_TIME; empty until it is first seen
+    Places: Place[],
+    -- The server's tick() the torso was first found all inside a wall, nil while it's out
+    InWallSince: number | nil,
+    -- Once caught, the player is on the way out, and isn't caught again
+    Punished: boolean
+}
+
+export function NewMovement(): MovementState {
+    return {
+        Character: nil,
+        IgnoreUntil: 0,
+        Anchors: [],
+        AnchorBudget: 0,
+        DashUntil: 0,
+        DashSeen: 0,
+        RunSeen: 0,
+        Swings: 0,
+        LastSwing: 0,
+        StunnedFrom: nil,
+        Budget: 0,
+        BudgetAt: tick(),
+        Rate: 0,
+        Grants: [],
+        Places: [],
+        InWallSince: nil,
+        Punished: false
+    }
+}
+
+-- Each player's, for AllowPush, which is given the player alone
+const Moves: { [Player]: MovementState } = InstanceMap()
+
+-- A push the server told a player's client to make (a hit's, a block's, a skill's): its
+-- Distance is let on top of the speed, over its Time (0 for at once)
+export function AllowPush(Player: Player, Distance: number, Time: number) {
+    const Move = Moves[Player]
+    if(not Move or not (Distance > 0)) return
+    Move.Grants:push({ Left: Distance, Rate: Time > 0 ? Distance / Time : math.huge })
+}
+
+-- How late an update can be: SLACK_TIME and a round trip
+function SlackTime(Player: Player): number {
+    return SLACK_TIME + Player:GetNetworkPing() * 2
+}
+
+-- Only plain blocks count, as only their shape is the box the corners are checked against: a
+-- mesh's or a wedge's box would take in the open space around it
+function IsWall(Part: BasePart): boolean {
+    if(not Part:IsA("Part") or Part.Shape ~= Enum.PartType.Block) return false
+    const Model = Part:FindFirstAncestorOfClass("Model")
+    return not Model or Model:FindFirstChildOfClass("Humanoid") == nil
+}
+
+function IsInside(Part: BasePart, Point: Vector3): boolean {
+    const Local = Part.CFrame:PointToObjectSpace(Point)
+    const Half = Part.Size / 2
+    return math.abs(Local.X) <= Half.X and math.abs(Local.Y) <= Half.Y and math.abs(Local.Z) <= Half.Z
+}
+
+-- The whole torso, every corner of it, inside walls the character collides with, were the
+-- root at At. A wall can be more than one part, so each corner only needs to be in one of them
+function IsInWall(Character: Model, Root: BasePart, Torso: BasePart, At: CFrame): boolean {
+    const Box = At * Root.CFrame:ToObjectSpace(Torso.CFrame)
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.FilterDescendantsInstances = [Character]
+    Params.RespectCanCollide = true
+    Params.CollisionGroup = Torso.CollisionGroup
+
+    const Walls: BasePart[] = []
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Box, Torso.Size, Params))) {
+        if(IsWall(Part)) Walls:push(Part)
+    }
+    if(Walls.length == 0) return false
+
+    const Half = Torso.Size / 2
+    for(const X of [-1, 1]) {
+        for(const Y of [-1, 1]) {
+            for(const Z of [-1, 1]) {
+                const Corner = (Box * CFrame.new(Half.X * X, Half.Y * Y, Half.Z * Z)).Position
+                let Inside = false
+                for(const Wall of Walls) {
+                    if(IsInside(Wall, Corner)) {
+                        Inside = true
+                        break
+                    }
+                }
+                if(not Inside) return false
+            }
+        }
+    }
+    return true
+}
+
+function GetTorso(Character: Model): BasePart | nil {
+    const Torso = Character:FindFirstChild("Torso")
+    return Torso and Torso:IsA("BasePart") and Torso or nil
+}
+
+-- Goal pulled back along the line from From until it is within Range
+export function ClampTeleport(From: Vector3, Goal: Vector3, Range: number): Vector3 {
+    const Offset = Goal - From
+    if(Offset.Magnitude <= Range) return Goal
+    return From + Offset.Unit * Range
+}
+
+-- A teleport goes through walls, but never ends in one: the server puts the character there,
+-- and the wall check would take it for a noclip
+export function OpenTeleportGoal(Character: Model, Root: BasePart, Goal: CFrame): CFrame {
+    const Torso = GetTorso(Character)
+    if(not Torso) return Goal
+    const Rotation = Goal - Goal.Position
+    const Back = Root.Position - Goal.Position
+    let Travelled = 0
+    while(Travelled < Back.Magnitude) {
+        const At = CFrame.new(Goal.Position + Back.Unit * Travelled) * Rotation
+        if(not IsInWall(Character, Root, Torso, At)) return At
+        Travelled += TELEPORT_STEP
+    }
+    return Root.CFrame
+}
+
+-- Starts the places kept over from Position alone, as of now
+function StartPlaces(Move: MovementState, Position: Vector3) {
+    Move.Places = [{ At: tick(), Position: Position, Budget: Move.Budget, Rate: Move.Rate, Fall: 0 }]
+}
+
+-- Keeps where it is now, dropping what is older than HISTORY_TIME (the oldest left stands for
+-- the rest)
+function Record(Move: MovementState, Position: Vector3, Root: BasePart, Now: number) {
+    const Fall = math.clamp(-Root.AssemblyLinearVelocity.Y, 0, MAX_FALL_SPEED)
+    Move.Places:push({ At: Now, Position: Position, Budget: Move.Budget, Rate: Move.Rate, Fall: Fall })
+    while(Move.Places.length > 1 and Move.Places[2].At < Now - HISTORY_TIME) table.remove(Move.Places, 1)
+}
+
+-- The Budget as it was at At (the server's tick()), between the places kept, or back from the
+-- first at its Rate
+function BudgetAt(Move: MovementState, At: number, Now: number): number {
+    const Places = Move.Places
+    const First = Places[1]
+    if(At <= First.At) return First.Budget - First.Rate * (First.At - At)
+    for(const [i, Place] of Places:entries()) {
+        const Next = Places[i + 1]
+        const NextAt = Next ? Next.At : Now
+        const NextBudget = Next ? Next.Budget : Move.Budget
+        if(At <= NextAt) {
+            if(NextAt <= Place.At) return Place.Budget
+            return Place.Budget + (NextBudget - Place.Budget) * (At - Place.At) / (NextAt - Place.At)
+        }
+    }
+    return Move.Budget
+}
+
+-- How high the character's jump goes, as its Humanoid on the server has it
+function JumpRise(Character: Model): number {
+    const Humanoid = Character:FindFirstChildOfClass("Humanoid")
+    if(not Humanoid) return 0
+    const Height = Humanoid.UseJumpPower ? Humanoid.JumpPower ^ 2 / (2 * workspace.Gravity) : Humanoid.JumpHeight
+    return Height * JUMP_MARGIN + JUMP_EXTRA
+}
+
+-- Whether Position can be reached from Place by now: across the ground, up (Jump on top), and
+-- down (a fall on top)
+function InReach(Move: MovementState, Place: Place, Position: Vector3, Now: number, Slack: number, Jump: number): boolean {
+    const Reach = (Move.Budget - BudgetAt(Move, Place.At - Slack, Now)) * RATE_MARGIN
+    const Offset = Position - Place.Position
+    if(Vector3.new(Offset.X, 0, Offset.Z).Magnitude > Reach) return false
+    if(Offset.Y > Reach + Jump) return false
+    const Time = Now - Place.At + Slack
+    const Fall = Place.Fall * Time + workspace.Gravity * Time * Time / 2
+    return -Offset.Y <= Reach + Fall
+}
+
+-- Anchors are the places the client may still be while it catches up, the server's own last
+-- (where the check goes on from once IgnoreUntil is past)
+function IgnoreFor(Player: Player, Move: MovementState, Anchors: Vector3[]) {
+    Moves[Player] = Move
+    Move.IgnoreUntil = tick() + Player:GetNetworkPing() * 2 + IGNORE_PADDING
+    Move.Anchors = Anchors
+    Move.AnchorBudget = Move.Budget
+    StartPlaces(Move, Anchors[Anchors.length])
+    Move.InWallSince = nil
+}
+
+-- For every place the server puts a character itself, so the check doesn't pull it back: the
+-- client may be where it was until it hears of the move, and where it was put after
+export function MoveByServer(Player: Player, Move: MovementState, Root: BasePart, Goal: CFrame) {
+    const Before = Root.Position
+    Root.CFrame = Goal
+    IgnoreFor(Player, Move, [Before, Goal.Position])
+}
+
+-- A new character, as LoadCharacter left it: where it stands now is the server's, before its
+-- client has had the chance to move it
+export function Spawned(Player: Player, Move: MovementState, Character: Model) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    Move.Character = Character
+    IgnoreFor(Player, Move, [Root.Position])
+}
+
+-- While IgnoreUntil lasts: near one of the Anchors across the ground, by what the Budget has
+-- grown since and SlackTime at its speed, is taken; anywhere else is put back where the server
+-- last put it
+function HoldToAnchors(Player: Player, Move: MovementState, Root: BasePart) {
+    const Position = Root.Position
+    const Allowed = (Move.Budget - Move.AnchorBudget) * RATE_MARGIN + Move.Rate * SlackTime(Player)
+    for(const [i, Anchor] of Move.Anchors:entries()) {
+        const Offset = Position - Anchor
+        if(Vector3.new(Offset.X, 0, Offset.Z).Magnitude <= Allowed) {
+            -- Only near the server's own last place does the check go on from there. Near an
+            -- older one the client just hasn't heard of the move yet: taken, but the check still
+            -- goes on from the server's place, so a client that hears of it late (one still
+            -- loading a new character) is put there, not held back where it was
+            if(i == Move.Anchors.length) StartPlaces(Move, Position)
+            return
+        }
+    }
+    const Goal = Move.Anchors[Move.Anchors.length]
+    if(not Goal) return
+    Root.CFrame = CFrame.new(Goal) * (Root.CFrame - Position)
+    StartPlaces(Move, Goal)
+}
+
+-- For what is certain cheating. The player is on the way out after, and isn't checked again
+function Caught(Player: Player, Move: MovementState, Type: AntiCheatType) {
+    if(Move.Punished) return
+    Move.Punished = true
+    Punish(Player, Type)
+}
+
+export function StartDash(Move: MovementState, Duration: number) {
+    Move.DashUntil = tick() + Duration + DASH_PADDING
+}
+
+export function StopDash(Move: MovementState) {
+    Move.DashUntil = math.min(Move.DashUntil, tick())
+}
+
+-- A swing's lunge is allowed only as often as Controller lets a combo swing: LUNGE_DISTANCE on
+-- top of the speed, over its SwingTime
+export function StartSwing(Move: MovementState, Combo: ClassConfig["Combo"]) {
+    const Now = tick()
+    const Since = Now - Move.LastSwing
+    if(Move.Swings >= Combo.Amount) {
+        if(Since < Combo.Debounce - SWING_TOLERANCE) return
+        Move.Swings = 0
+    }
+    if(Since < Combo.AttackDebounce - SWING_TOLERANCE) return
+    if(Since >= Combo.Reset) Move.Swings = 0
+
+    Move.Swings += 1
+    Move.LastSwing = Now
+    Move.Grants:push({ Left: LUNGE_DISTANCE, Rate: LUNGE_DISTANCE / Combo.SwingTime })
+}
+
+-- Whether the stun's limit holds now: stunned, and its client has had time to stop
+function IsFrozen(Player: Player, Move: MovementState, Stunned: boolean, Now: number): boolean {
+    if(not Stunned) {
+        Move.StunnedFrom = nil
+        return false
+    }
+    if(Move.StunnedFrom == nil) Move.StunnedFrom = Now + Player:GetNetworkPing() * 2 + STUN_PADDING
+    return Now >= Move.StunnedFrom
+}
+
+function ExpectedSpeed(Player: Player, Move: MovementState, Speeds: ClassConfig["Speed"], Running: boolean, Stunned: boolean, HitStunned: boolean, Blocking: boolean, Now: number): number {
+    if(IsFrozen(Player, Move, Stunned and HitStunned, Now) or Blocking) return STUNNED_SPEED
+    if(Now < Move.DashUntil) Move.DashSeen = Now
+    if(Running) Move.RunSeen = Now
+    const CastStunned = Stunned and not HitStunned
+    if(Now - Move.DashSeen < SPEED_HOLD) {
+        if(CastStunned) Move.DashSeen = Now
+        return Speeds.Dash
+    }
+    if(Now - Move.RunSeen < SPEED_HOLD) {
+        if(CastStunned) Move.RunSeen = Now
+        return Speeds.Run
+    }
+    return Speeds.Walk
+}
+
+-- Adds to the Budget what the speed and the grants allow since BudgetAt
+function Accrue(Player: Player, Move: MovementState, Speeds: ClassConfig["Speed"], Running: boolean, Stunned: boolean, HitStunned: boolean, Blocking: boolean) {
+    Moves[Player] = Move
+    const Now = tick()
+    const Rate = ExpectedSpeed(Player, Move, Speeds, Running, Stunned, HitStunned, Blocking, Now)
+    const Delta = math.clamp(Now - Move.BudgetAt, 0, MAX_GAP)
+    let Gained = Rate * Delta
+    const Kept: Grant[] = []
+    for(const Grant of Move.Grants) {
+        const Take = Grant.Rate == math.huge ? Grant.Left : math.min(Grant.Left, Grant.Rate * Delta)
+        Grant.Left -= Take
+        Gained += Take
+        if(Grant.Left > 0) Kept:push(Grant)
+    }
+    Move.Grants = Kept
+    Move.Budget += Gained
+    Move.BudgetAt = Now
+    Move.Rate = Rate
+}
+
+-- Between checks, so the speed's ups and downs are counted as they come
+export function SampleSpeed(Player: Player, Move: MovementState, Speeds: ClassConfig["Speed"], Running: boolean, Stunned: boolean, HitStunned: boolean, Blocking: boolean) {
+    Accrue(Player, Move, Speeds, Running, Stunned, HitStunned, Blocking)
+}
+
+export function CheckMovement(Player: Player, Move: MovementState, Speeds: ClassConfig["Speed"], Running: boolean, Stunned: boolean, HitStunned: boolean, Blocking: boolean) {
+    if(Move.Punished) return
+    Accrue(Player, Move, Speeds, Running, Stunned, HitStunned, Blocking)
+    const Now = tick()
+
+    const Character = Player.Character
+    const Root = Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(not Character or IsDead(Character) or not Root) {
+        Move.Places = []
+        return
+    }
+    -- Where the server holds it is the server's own
+    if(IsServerHeld(Character)) {
+        IgnoreFor(Player, Move, [Root.Position])
+        return
+    }
+    -- A new character is put down by the server. Spawned has already taken one the server
+    -- loaded; this is for any other, from where it is first seen
+    if(Move.Character ~= Character) {
+        Move.Character = Character
+        IgnoreFor(Player, Move, [Root.Position])
+    }
+
+    if(Now < Move.IgnoreUntil) {
+        HoldToAnchors(Player, Move, Root)
+        return
+    }
+
+    const Position = Root.Position
+    if(Move.Places.length == 0) {
+        StartPlaces(Move, Position)
+        return
+    }
+
+    -- Where the client put it, before anything here moves it, and standing still too: only a
+    -- torso kept in a wall for NOCLIP_TIME is punished, not one a glitch put there for a moment
+    const Torso = GetTorso(Character)
+    if(Torso and IsInWall(Character, Root, Torso, Root.CFrame)) {
+        Move.InWallSince = Move.InWallSince ?? Now
+        if(Now - Move.InWallSince >= NOCLIP_TIME) {
+            Caught(Player, Move, "Noclip")
+            return
+        }
+    } else {
+        Move.InWallSince = nil
+    }
+
+    -- The last place kept was in reach of all before it, and every reach only grows
+    const Latest = Move.Places[Move.Places.length]
+    if((Position - Latest.Position).Magnitude < STILL) {
+        Record(Move, Position, Root, Now)
+        return
+    }
+
+    const Slack = SlackTime(Player)
+    const Jump = JumpRise(Character)
+    for(const Place of Move.Places) {
+        if(not InReach(Move, Place, Position, Now, Slack, Jump)) {
+            -- Back where it was last seen within reach: a real place, never in a wall
+            Root.CFrame = CFrame.new(Latest.Position) * (Root.CFrame - Position)
+            Root.AssemblyLinearVelocity = Vector3.zero
+            Record(Move, Latest.Position, Root, Now)
+            return
+        }
+    }
+    Record(Move, Position, Root, Now)
+}

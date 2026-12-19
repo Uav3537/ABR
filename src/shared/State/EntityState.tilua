@@ -1,0 +1,57 @@
+import type { EntityStats } from "../Classes/Stats"
+import { HasHealth } from "./Health"
+
+-- Every entity's stats as the server last sent them, by EntityId. Held in memory only: the
+-- server sends them through the bridge and nothing is written onto the entity itself
+
+-- Kept by id, not by Model: an update can come before the Model reaches this client
+const Entities: { [string]: EntityStats } = {}
+
+-- Fires with the id after each change, for whatever draws an entity
+export const EntityChanged = Signal.new<string>()
+
+-- The folder under workspace.Entities and the Model's name, which the server keeps unique
+export function EntityId(Model: Model): string | nil {
+    const Folder = Model.Parent
+    const Root = Folder?.Parent
+    if(not Folder or not Root or Root.Parent ~= workspace or Root.Name ~= "Entities") return nil
+    return `${Folder.Name}/${Model.Name}`
+}
+
+export function GetEntity(Model: Model | nil): EntityStats | nil {
+    if(not Model) return nil
+    const Id = EntityId(Model)
+    if(not Id) return nil
+    return Entities[Id]
+}
+
+-- An entity this client has stats for, with health left
+export function IsAlive(Model: Model | nil): boolean {
+    const Entity = GetEntity(Model)
+    return Entity ~= nil and HasHealth(Entity.Stats)
+}
+
+-- An import can't be assigned to, so client/Handler sets these through here
+export function SetEntity(Id: string, Data: EntityStats) {
+    Entities[Id] = Data
+    EntityChanged:Fire(Id)
+}
+
+export function RemoveEntity(Id: string) {
+    if(Entities[Id] == nil) return
+    Entities[Id] = nil
+    EntityChanged:Fire(Id)
+}
+
+-- The whole list, as the server sends it to a player who has just joined
+export function SyncEntities(List: { Id: string, Data: EntityStats }[]) {
+    for(const [Id, _] of pairs(Entities)) {
+        Entities[Id] = nil
+    }
+    for(const Entry of List) {
+        Entities[Entry.Id] = Entry.Data
+    }
+    for(const Entry of List) {
+        EntityChanged:Fire(Entry.Id)
+    }
+}

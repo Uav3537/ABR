@@ -1,0 +1,37 @@
+import { Damage } from "./Damage"
+import { GetEntity, IsDead } from "../Core/Entity"
+import { Burning, BURNING_ATTRIBUTE } from "./Burning"
+import type { BurnSettings, Flame } from "./Burning"
+
+-- Being set on fire (Asgore's): a hit every Interval for Duration, from whoever set it. One fire
+-- an entity at a time: set again while it burns, it burns on from then, as long again, by the
+-- newest attacker's. While it burns the victim's "Burning" attribute is true, for what shows it
+
+export type { BurnSettings } from "./Burning"
+
+-- Sets Victim on fire for Settings.Duration from now, by Attacker. Already burning, the one fire
+-- goes on, from now and by these
+export function Burn(Attacker: Model, Victim: Model, Settings: BurnSettings) {
+    if(not GetEntity(Victim) or IsDead(Victim)) return
+    const Until = os.clock() + Settings.Duration
+    const Current = Burning[Victim]
+    if(Current) {
+        Current.Attacker = Attacker
+        Current.Settings = Settings
+        Current.Until = Until
+        return
+    }
+    const Entry: Flame = { Attacker: Attacker, Settings: Settings, Until: Until }
+    Burning[Victim] = Entry
+    Victim:SetAttribute(BURNING_ATTRIBUTE, true)
+    task.spawn(function() {
+        task.wait(Settings.FirstDelay)
+        while(Burning[Victim] == Entry and os.clock() <= Entry.Until and Victim.Parent ~= nil and not IsDead(Victim)) {
+            Damage(Entry.Attacker, Victim, Entry.Settings.Damage)
+            task.wait(Entry.Settings.Interval)
+        }
+        if(Burning[Victim] == Entry) Burning[Victim] = nil
+        -- Put out and set on fire again meanwhile, the new fire keeps it
+        if(Victim.Parent ~= nil and Burning[Victim] == nil) Victim:SetAttribute(BURNING_ATTRIBUTE, nil)
+    })
+}

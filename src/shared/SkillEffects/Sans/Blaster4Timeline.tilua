@@ -1,0 +1,151 @@
+-- Sans's Ult Blaster (Blaster4): its cutscene's timeline and layout, read by the server (when
+-- it hurts: server/Skills/Sans/Blaster4) and by every client (what shows when:
+-- Blaster4Cutscene), so both go by one clock. Its shots follow the animation the user took it from
+-- (Sans_Ult.mp4, 2026-12-20), up to the light in the target's eyes; the firing after is ABR's own
+--
+-- Cutscene time is seconds from the server starting it, except that the slow motion stretches
+-- SlowStart..Hit of it over SLOW_REAL seconds of real time: the beams creeping the last of the
+-- way to the target
+
+export const Blaster4Times = {
+    -- The screen is black from 0 (Encounter plays) and clears at once here: under it, the caster
+    -- is swapped for its R15 stand-in. Before him, his hand at his collar
+    Reveal: 1.2,
+    -- The target, its head down, raising it to look at him from LookAt on
+    TargetShot: 2.5,
+    LookAt: 3.7,
+    -- Him again, hands in his pockets, his head down; the Blaster he will ride is under the ground
+    -- he stands on from MountAppear, and bursts out of it with him at Lift
+    MountAppear: 4.2,
+    LiftShot: 5.1,
+    Lift: 5.55,
+    -- The target from above, looking up after him
+    LookUpShot: 6.35,
+    -- Side on to him as he goes on up, saying his second line
+    TalkShot: 7.5,
+    -- His face from below, his hand up: his last line; his look hardens at Glare; he snaps his fingers
+    FaceShot: 11.4,
+    Glare: 13.6,
+    Snap: 14.2,
+    -- From ahead, him dark against the light behind: the barrage comes in one by one
+    FrontShot: 14.9,
+    BarrageStart: 15.4,
+    -- Close on the target's eyes, every Blaster's charge lighting them up
+    EyeShot: 17.8,
+    -- From behind the target. Every beam shoots out at Fire, all of them reaching the target
+    -- together at Hit; just before, from SlowStart, the slow motion
+    FireShot: 18.9,
+    Fire: 19.25,
+    SlowStart: 19.5,
+    Hit: 19.6,
+    -- How long the beams last once they reach the target, and how long they take to go after
+    HitTime: 0.9,
+    FadeTime: 0.15,
+    -- A short black hides the stand-in being swapped back for the caster
+    EndBlackout: 20.6,
+    SwapBack: 20.7,
+    End: 20.9,
+} as const
+
+-- What the caster says, each from At in the bottom letterbox bar, typed out at BLASTER4_TYPE_TIME a
+-- character, until Until
+export const BLASTER4_LINES = [
+    { Text: "i've had enough...", At: 2.9, Until: 5.1 },
+    { Text: "listen kid, i'm tired, you're tired, they're tired.", At: 7.8, Until: 11.3 },
+    { Text: "let's just end it right here, okay?", At: 11.6, Until: 14.2 },
+]
+export const BLASTER4_TYPE_TIME = 0.04
+
+-- How long the slow motion lasts in real time: SlowStart..Hit of cutscene time, stretched
+export const SLOW_REAL = 1
+
+const SlowStart = Blaster4Times.SlowStart
+const SlowSpan = Blaster4Times.Hit - Blaster4Times.SlowStart
+
+-- Cutscene time, from real seconds since the server started it
+export function ToCutscene(Real: number): number {
+    if(Real <= SlowStart) return Real
+    if(Real <= SlowStart + SLOW_REAL) return SlowStart + (Real - SlowStart) * SlowSpan / SLOW_REAL
+    return Real - (SLOW_REAL - SlowSpan)
+}
+
+-- Real seconds since the server started it, from cutscene time
+export function ToReal(Cut: number): number {
+    if(Cut <= SlowStart) return Cut
+    if(Cut <= SlowStart + SlowSpan) return SlowStart + (Cut - SlowStart) * SLOW_REAL / SlowSpan
+    return Cut + (SLOW_REAL - SlowSpan)
+}
+
+-- The Blaster the caster rides: its scale, and how far it takes him, in studs: faster and faster up
+-- out of the shot (LIFT_SPEED x seconds squared), then, from LIFT_FIRST up, slowly on and back (from
+-- the target), into the tip of the barrage's cone
+export const MOUNT_SIZE = 1.3
+export const LIFT_SPEED = 170
+export const LIFT_FIRST = 12
+export const LIFT_UP = 27
+export const LIFT_BACK = 16
+
+-- The barrage, in the order its Blasters come in, one at a time from BarrageStart: one after the other
+-- far from each other in the picture, and near or far from the camera with no order to it. All are
+-- made as big as each other (BARRAGE_SIZE, about the ridden one's): the further ones only look smaller.
+-- They stand behind the caster, laid out to fill the picture past its edges both in
+-- the shot from ahead of him (FrontShot, the middle left to him) and in the one from behind the target
+-- (FireShot): widen either shot and the barrage's own outline shows. Every one fires at the target. X: to the caster's right; Y: over the ground under the
+-- caster; Z: behind the caster, away from the target. BARRAGE_LENGTH: how far each reaches at most
+export const BARRAGE_SIZE = 1.25
+export const BARRAGE_LENGTH = 300
+export const BARRAGE = [
+    Vector3.new(-41, 33, 15),
+    Vector3.new(47, 9, 8),
+    Vector3.new(-19, 37, 18),
+    Vector3.new(-128.7, 9.4, 70.6),
+    Vector3.new(67, 22.5, 64.4),
+    Vector3.new(-7, 54, 22),
+    Vector3.new(24, 13, 9),
+    Vector3.new(41, 48, 18),
+    Vector3.new(-94.5, 94.9, 77.6),
+    Vector3.new(143, 89.1, 87.3),
+    Vector3.new(-45, 11, 10),
+    Vector3.new(25.3, 25.8, 95.7),
+    Vector3.new(127.3, 51, 60.6),
+    Vector3.new(67.9, 98.6, 79.6),
+    Vector3.new(-152.4, 102.4, 87),
+    Vector3.new(-30, 53, 20),
+    Vector3.new(45, 27, 13),
+    Vector3.new(-113.2, 31.5, 58.4),
+    Vector3.new(3.5, 49.9, 58),
+    Vector3.new(-93.4, 59.3, 36.6),
+    Vector3.new(116.6, 106.5, 97.6),
+    Vector3.new(12, 53, 24),
+    Vector3.new(113.6, 16.8, 57.6),
+    Vector3.new(-90.4, 32.7, 55.1),
+    Vector3.new(62, 41, 20),
+    Vector3.new(-19.8, 20.9, 41.9),
+    Vector3.new(-96.5, 39.1, 37.2),
+    Vector3.new(-56.8, 109.9, 95.3),
+    Vector3.new(28.4, 93.5, 74.3),
+    Vector3.new(95.6, 25.4, 34.3),
+    Vector3.new(-57, 49, 18),
+    Vector3.new(21, 35, 15),
+    Vector3.new(-25, 17, 12),
+    -- Over the top of the shot from ahead, for the one from behind the target alone
+    Vector3.new(121, 98.9, 79),
+    Vector3.new(-59.2, 96.9, 76),
+    Vector3.new(29.2, 117.8, 74),
+    Vector3.new(0, 98.9, 79),
+    Vector3.new(-121, 98.9, 79),
+    Vector3.new(-26.9, 108.5, 63),
+    Vector3.new(-87.6, 117.8, 74),
+    Vector3.new(91.3, 122.8, 80),
+    Vector3.new(-126, 101.8, 55),
+    Vector3.new(114.5, 92.6, 44),
+]
+
+-- How long until the last has come, and how they quicken toward it (1: evenly)
+const BARRAGE_TIME = 1.85
+const BARRAGE_QUICKEN = 0.75
+
+-- When the Index-th of the barrage (from 1) comes in, in cutscene time
+export function BarrageAt(Index: number): number {
+    return Blaster4Times.BarrageStart + BARRAGE_TIME * math.pow((Index - 1) / (BARRAGE.length - 1), BARRAGE_QUICKEN)
+}

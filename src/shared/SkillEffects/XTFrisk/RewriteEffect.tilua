@@ -1,0 +1,1029 @@
+import { ATTACKS, AroundTarget, AttackAt, CasterRewrite, GHOST_COUNT, GhostFade, GhostHitAt, GhostInAt, GhostRewrite, KICK_HOLD, ResetButtonOut, TargetRewrite, TargetSpot, XTFriskRewriteTimes as Times } from "./RewriteTimeline"
+import type { RewriteFrame, RewritePlan } from "./RewriteTimeline"
+import { EmitAll, MakeButton } from "./CounterEffect"
+import { ReadyStandIn, Rush, WideFov } from "../GTGaster/CounterEffect"
+import type { StandIn } from "../GTGaster/CounterEffect"
+import { SetLocalHidden } from "../Sans/TeleCounterEffect"
+import { PlaySlash } from "../Common/SlashEffect"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { CurveParticles, Disc, GetTemplate, InRange, Spawn, Tween } from "../../Effects/EffectParts"
+import { CloseScreen, FlashScreen, IsViewer, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import type { CutsceneScreen } from "../../Effects/Cutscene"
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder, MovesFolder } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+import { KeepMeshScale } from "../../Common/MeshScale"
+import { GetTarget } from "../../Camera/Camera"
+import { BASE_FOV } from "../../Camera/Fov"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+
+-- XTFrisk's Rewrite (phase 2's Overwrite4, ABR's own) as each client sees it, on the server's clock
+-- (RewriteTimeline). The server holds both, hits and throws (server/Skills/XTFrisk/Rewrite); shown
+-- here, copies of the two as they were (R6, his knives in his hands: server/Core/StandIn's
+-- SnapshotStandIn), posed joint by joint as the timeline says, his RESET (Reset2) and OVERWRITE
+-- buttons before him (Assets.Models.XTFrisk) turned to whoever watches, a line of light across the
+-- target for each cut, the cuts left on it gone as they are undone, and his seven afterimages: black
+-- bodies outlined red, so each one's pose reads.
+-- The caster and the target alone also get the bars, the camera, the world dark and grey while time
+-- is stopped (Counter's black ball, Assets.Models.XTFrisk.Void, and every other sound cut) until
+-- Resume, and the impact frames. The camera is laid out shot by shot (SHOTS has each attack's): one
+-- thing a shot, from where that thing reads best. What is drawn over a blow is kept thin, gone
+-- within a few frames: thicker, it hid the blow
+-- Its sounds are his phase's Overwrite/Rewrite* (animations/XTFriskRewriteSetup), but for the
+-- swings, hits and blinks, his own (Lmb, LmbHit, PunchHit, Teleport, Normal's DownSlamHit and
+-- TeleportoStab)
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const SoundService = game:GetService("SoundService")
+const TweenService = game:GetService("TweenService")
+
+const CAMERA_BIND = "XTFriskRewriteCamera"
+const RED = Color3.fromRGB(255, 0, 0)
+const WHITE = Color3.fromRGB(255, 255, 255)
+-- Reset's (Normal7) orange, what he says as he loads in
+const ORANGE = Color3.new(1, 0.502, 0)
+-- A moment this late (a client that came in late) is not played
+const LATE = 0.15
+-- An afterimage's body, and how see-through its outline's fill is
+const GHOST_BODY = Color3.fromRGB(28, 0, 4)
+const GHOST_FILL = 0.72
+-- A cut left on the target: its length, width and how far out from its middle, at its scale
+const MARK_SIZE = Vector3.new(0.09, 2.1, 0.05)
+const MARK_OUT = 0.56
+-- The groups every other sound plays in, cut for the two while time is stopped
+const MUTED_GROUPS = ["Theme", "Effects"]
+-- The black ball while time is stopped: how see-through (the world dark behind it), and how far
+-- past the target its edge is, at scale 1, centred this high over the target's feet
+const VOID_SEEN = 0.16
+const VOID_PAST = 18
+const VOID_HEIGHT = 2
+-- Moving at least TRAIL_DISTANCE (at scale 1) in a frame, he leaves a faint copy this often; more
+-- than BLINK_DISTANCE is a blink, and leaves a clearer one
+const TRAIL_EVERY = 0.035
+const TRAIL_DISTANCE = 0.3
+const BLINK_DISTANCE = 4
+const TRAIL_FADE = 0.2
+-- How many speed lines are over the screen at once
+const SPEED_LINES = 34
+-- A button's plate from his root: ahead of him, under his hand, and how far it goes down pressed
+const PLATE_AHEAD = 1.9
+const PLATE_DOWN = 0.55
+const PLATE_PRESS = 0.35
+
+-- Model made one of his afterimages: a black body outlined red, its clothes, face and textures
+-- gone. Gives back its parts and its outline, to fade
+type Ghostly = { Parts: BasePart[], Outline: Highlight }
+function MakeGhostly(Model: Model): Ghostly {
+    const Parts: BasePart[] = []
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("BasePart")) {
+            if(Item.Transparency >= 1) continue
+            Item.Color = GHOST_BODY
+            Item.Material = Enum.Material.SmoothPlastic
+            Item.CastShadow = false
+            if(Item:IsA("MeshPart")) Item.TextureID = ""
+            Parts:push(Item)
+        } elseif(Item:IsA("SpecialMesh")) {
+            Item.TextureId = ""
+        } elseif(Item:IsA("Decal") or Item:IsA("Clothing") or Item:IsA("ShirtGraphic") or Item:IsA("SurfaceAppearance") or Item:IsA("ParticleEmitter") or Item:IsA("Light")) {
+            Item:Destroy()
+        }
+    }
+    const Outline = Instance.new("Highlight")
+    Outline.FillColor = RED
+    Outline.OutlineColor = RED
+    Outline.FillTransparency = GHOST_FILL
+    Outline.OutlineTransparency = 0
+    Outline.DepthMode = Enum.HighlightDepthMode.Occluded
+    Outline.Parent = Model
+    return { Parts: Parts, Outline: Outline }
+}
+
+-- A copy of Model's body alone (its own limbs: not its knives or anything worn) where it is, in
+-- Color, from See see-through to gone over Fade
+export function BodyTrail(Model: Model, Color: Color3, See: number, Fade: number = TRAIL_FADE) {
+    const Trail = Instance.new("Model")
+    Trail.Name = "RewriteTrail"
+    for(const [_, Item] of ipairs(Model:GetChildren())) {
+        if(not Item:IsA("BasePart") or Item.Transparency >= 1 or Item.Name == "HumanoidRootPart") continue
+        const Copy = Item:Clone()
+        for(const [_, Child] of ipairs(Copy:GetChildren())) {
+            if(not Child:IsA("DataModelMesh")) Child:Destroy()
+        }
+        if(Copy:IsA("MeshPart")) Copy.TextureID = ""
+        const Mesh = Copy:FindFirstChildOfClass("SpecialMesh")
+        if(Mesh) Mesh.TextureId = ""
+        Copy.Anchored = true
+        Copy.CanCollide = false
+        Copy.CanQuery = false
+        Copy.CanTouch = false
+        Copy.CastShadow = false
+        Copy.Material = Enum.Material.Neon
+        Copy.Color = Color
+        Copy.Transparency = See
+        Copy.Parent = Trail
+        Tween(Copy, Fade, { Transparency: 1 })
+    }
+    Trail.Parent = EffectsFolder
+    task.delay(Fade + 0.05, () => Trail:Destroy())
+}
+
+-- A ring (Assets.Models.Effects.Wave) round At, its axis along Axis, opening from From to To studs
+-- wide (Height tall) over Time, in Color, from See see-through to gone
+export function Ring(At: Vector3, Axis: Vector3, From: number, To: number, Height: number, Time: number, Color: Color3, See: number) {
+    if(not InRange(At)) return
+    const Template = GetTemplate(["Wave"])
+    if(not Template) return
+    const Part = Spawn(Template, Time + 0.1)
+    Part.Material = Enum.Material.Neon
+    Part.Color = Color
+    Part.Transparency = See
+    Part.CastShadow = false
+    Part.Size = Vector3.new(From, Height, From)
+    const Way = Axis.Magnitude > 1e-3 ? Axis.Unit : Vector3.yAxis
+    Part.CFrame = math.abs(Way.Y) > 0.99 ? CFrame.new(At) : CFrame.lookAt(At, At + Way) * CFrame.Angles(-math.pi / 2, 0, 0)
+    Tween(Part, Time, { Size: Vector3.new(To, Height * 0.3, To), Transparency: 1 }, Enum.EasingStyle.Quint)
+}
+
+-- A sphere (Assets.Models.Effects.Ball) at At, From to To studs wide over Time (closing in when To
+-- is the smaller), in Color, from See see-through to gone
+export function Sphere(At: Vector3, From: number, To: number, Time: number, Color: Color3, See: number) {
+    if(not InRange(At)) return
+    const Template = GetTemplate(["Ball"])
+    if(not Template) return
+    const Part = Spawn(Template, Time + 0.1)
+    Part.Material = Enum.Material.Neon
+    Part.Color = Color
+    Part.Transparency = See
+    Part.CastShadow = false
+    Part.Size = Vector3.one * From
+    Part.CFrame = CFrame.new(At)
+    Tween(Part, Time, { Size: Vector3.one * To, Transparency: 1 }, Enum.EasingStyle.Quint)
+}
+
+-- A bare neon part of the effects', anchored
+function Light(Size: Vector3, At: CFrame, Color: Color3): BasePart {
+    const Part = Instance.new("Part")
+    Part.Size = Size
+    Part.CFrame = At
+    Part.Color = Color
+    Part.Material = Enum.Material.Neon
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Parent = EffectsFolder
+    return Part
+}
+
+-- The light of a cut: a thin line Length long through At along Way, white in red, thinning to
+-- nothing over Time. The whole cut reads from it at a glance, and it covers nothing
+function CutLine(At: Vector3, Way: Vector3, Length: number, Width: number, Time: number) {
+    if(not InRange(At)) return
+    const Place = CFrame.lookAt(At, At + Way)
+    for(const [i, Color] of [RED, WHITE]:entries()) {
+        const Wide = i == 1 ? Width : Width * 0.45
+        const Part = Light(Vector3.new(Wide, Wide, Length * (i == 1 ? 0.82 : 1)), Place, Color)
+        if(i == 1) Part.Transparency = 0.35
+        Tween(Part, Time, { Size: Vector3.new(0, 0, Length * 1.25) }, Enum.EasingStyle.Quint)
+        task.delay(Time, () => Part:Destroy())
+    }
+}
+
+-- Count sparks thrown from At, most of them along Away (nil: all round), thin enough not to hide the
+-- blow they come from
+export function Sparks(At: Vector3, Away: Vector3 | nil, Count: number, Color: Color3, Scale: number) {
+    if(not InRange(At)) return
+    const Rng = Random.new()
+    for(_ = 1, Count) {
+        const Way = (Rng:NextUnitVector() + (Away ?? Vector3.zero) * 0.9)
+        if(Way.Magnitude < 1e-3) continue
+        const Place = CFrame.lookAt(At, At + Way)
+        const Far = Rng:NextNumber(3, 7.5) * Scale
+        const Wide = Rng:NextNumber(0.05, 0.13) * Scale
+        const Part = Light(Vector3.new(Wide, Wide, 1.6 * Scale), Place * CFrame.new(0, 0, -0.8 * Scale), Color)
+        const Time = Rng:NextNumber(0.18, 0.34)
+        Tween(Part, Time, { CFrame: Place * CFrame.new(0, 0, -Far), Size: Vector3.new(0, 0, 2.6 * Scale) }, Enum.EasingStyle.Quint)
+        task.delay(Time, () => Part:Destroy())
+    }
+}
+
+-- A cut on the target, seen from Way (from its middle At, toward who made it), rolled Roll
+function MakeMark(At: Vector3, Way: Vector3, Roll: number, Scale: number): BasePart {
+    const Out = At + Way * MARK_OUT * Scale
+    return Light(MARK_SIZE * Scale, CFrame.lookAt(Out, Out + Way) * CFrame.Angles(0, 0, Roll), RED)
+}
+
+-- One of the copies: its stand-in, whether its scaled meshes are kept at their size (shared/Common/
+-- MeshScale), and, for an afterimage, what it was made into
+type Actor = { Item: StandIn, Kept: boolean, Ghost: Ghostly | nil }
+
+function NewActor(Name: string, Scale: number, At: CFrame, Of?: Model): Actor {
+    return { Item: ReadyStandIn(Name, Scale, At, Of), Kept: false, Ghost: nil }
+}
+
+-- Actor as Frame has it, its root at At. False until its copy is there
+function Drive(Actor: Actor, Frame: RewriteFrame, At: CFrame, Scale: number): boolean {
+    const Model = Actor.Item.Model
+    const Rig = Actor.Item.Rig
+    if(Actor.Item.Gone or not Model or not Rig) return false
+    if(not Actor.Kept) {
+        Actor.Kept = true
+        KeepMeshScale(Model)
+    }
+    for(const [Name, Joint] of pairs(Frame.Joints)) {
+        const Motor = Rig.Motors[Name]
+        const Base = Rig.Base[Name]
+        if(not Motor or not Base) continue
+        const Turn = Joint.Turn
+        Motor.C0 = CFrame.new(Base.Position + Joint.Move * Scale) * CFrame.Angles(math.rad(Turn.X), math.rad(Turn.Y), math.rad(Turn.Z)) * Base.Rotation
+    }
+    if(Model.PrimaryPart) Model.PrimaryPart.CFrame = At
+    if(Model.Parent ~= MovesFolder) Model.Parent = MovesFolder
+    return true
+}
+
+function DropActor(Actor: Actor) {
+    Actor.Item.Gone = true
+    Actor.Item.Model?:Destroy()
+    Actor.Item.Model = nil
+}
+
+-- One of his buttons, its plate let go of the spot beside him it is made for, to be put anywhere
+type Button = { Model: Model, Plate: BasePart }
+function FreeButton(At: CFrame, Scale: number, Name: string): Button | nil {
+    const Model = MakeButton(At, Scale, Name)
+    if(not Model) return nil
+    Model.Parent = nil
+    const Plate = Model:FindFirstChild("Part")
+    if(not Plate or not Plate:IsA("BasePart")) {
+        Model:Destroy()
+        return nil
+    }
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("JointInstance") and (Item.Part0 == Model.PrimaryPart or Item.Part1 == Model.PrimaryPart)) Item:Destroy()
+    }
+    Plate.Anchored = true
+    return { Model: Model, Plate: Plate }
+}
+
+-- The afterimages' blows shown close, one by one, each in its attack's own shot; the rest together.
+-- Cut to just before it goes, and off it once its blow has been seen
+const CLOSE_GHOSTS = 4
+const CLOSE_LEAD = 0.28
+function CloseGhost(Cut: number): number | nil {
+    if(Cut < GhostHitAt(1) - CLOSE_LEAD) return nil
+    for(i = 1, CLOSE_GHOSTS) {
+        if(Cut < (i < CLOSE_GHOSTS ? Lerp(GhostHitAt(i), GhostHitAt(i + 1), 0.45) : GhostHitAt(i) + 0.08)) return i
+    }
+    return nil
+}
+
+-- Ends each Rewrite still playing, by the server's id
+const Playing: { [number]: () => void } = {}
+
+-- CasterName and TargetName: the two, as the server names them; Caster and Target: their models, if
+-- this client has them. Their copies ("" for none), each one's root its Height over the ground, at
+-- its scale. Origin: the ground under the caster as he punched, facing the target; Roll: how far it
+-- rolls. Phase: his, for his sounds
+export function PlayXTFriskRewrite(Id: number, StartedAt: number, CasterName: string, TargetName: string, Caster: Model | nil, Target: Model | nil, CasterStandIn: string, CasterHeight: number, Scale: number, TargetStandIn: string, TargetHeight: number, TargetScale: number, Origin: CFrame, Roll: number, Phase: number) {
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(Now() > Times.End) return
+    Playing[Id]?.()
+
+    const Viewer = IsViewer(CasterName, TargetName)
+    -- The buttons are as the original's at his own size (0.9, the config's)
+    const ButtonScale = Scale / 0.9
+    const Place = (Frame: RewriteFrame, Height: number): CFrame =>
+        Origin * CFrame.new(Frame.At * Scale + Vector3.new(0, Height, 0)) * Frame.Turn
+    const CasterActor = NewActor(CasterStandIn, Scale, Place(CasterRewrite(0, Roll), CasterHeight), Caster)
+    const TargetActor = NewActor(TargetStandIn, TargetScale, Place(TargetRewrite(0, Roll), TargetHeight), Target)
+    const Ghosts: Actor[] = []
+    for(i = 1, GHOST_COUNT) Ghosts:push(NewActor(CasterStandIn, Scale, Origin * CFrame.new(0, -500, 0)))
+    const ResetButton = CasterStandIn ~= "" ? FreeButton(Origin, ButtonScale, "Reset2") : nil
+    const OverwriteButton = CasterStandIn ~= "" ? FreeButton(Origin, ButtonScale, "Overwrite") : nil
+    -- The cuts still on the target, by the attack that left them, each held to its root
+    const Marks: { [number]: { Part: BasePart, On: CFrame }[] } = {}
+    const TargetGround = Origin * (TargetSpot(Roll) * Scale)
+    const TS = TargetScale
+    const Forward = Origin.LookVector
+    -- Where the target is now, and the way an attack comes at it
+    const Middle = (): Vector3 => Place(TargetRewrite(Now(), Roll), TargetHeight).Position
+    const WayOf = (Plan: RewritePlan): Vector3 => Origin:VectorToWorldSpace(CFrame.Angles(0, math.rad(Plan.Rot), 0):VectorToWorldSpace(Vector3.zAxis))
+
+    let Ended = false
+    let Connection: RBXScriptConnection | nil = nil
+    let ReleaseViewer: (() => void) | nil = nil
+    const ClearMarks = (Index: number) => {
+        const Left = Marks[Index]
+        if(not Left) return
+        for(const Mark of Left) Mark.Part:Destroy()
+        Marks[Index] = nil
+    }
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        ReleaseViewer?.()
+        Playing[Id] = nil
+        ClearCancel(Id)
+        Connection?:Disconnect()
+        if(Caster) SetLocalHidden(Caster, 0)
+        if(Target) SetLocalHidden(Target, 0)
+        DropActor(CasterActor)
+        DropActor(TargetActor)
+        for(const Ghost of Ghosts) DropActor(Ghost)
+        ResetButton?.Model:Destroy()
+        OverwriteButton?.Model:Destroy()
+        for(i = 1, ATTACKS.length) ClearMarks(i)
+    }
+    Playing[Id] = Finish
+    OnCancel(Id, Finish)
+
+    -- A sound of his phase's, from the target, or, for the two (every other sound cut), heard flat
+    -- and outside any group
+    const Play = (Path: string) => {
+        const Found = FindPath(FindClassFolder("Sounds", "XTFrisk", Phase), Path)
+        if(not Found or not Found:IsA("Sound")) return
+        if(not Viewer) {
+            PlaySound(Found, TargetGround)
+            return
+        }
+        const Clone = Found:Clone()
+        Clone.SoundGroup = nil
+        Clone.Parent = SoundService
+        Clone.Ended:Connect(() => Clone:Destroy())
+        Clone:Play()
+    }
+
+    -- A blow landing on the target, by Plan: its line or burst, thin and short, and the cut left on it
+    const Land = (Index: number, Plan: RewritePlan, By: Model | nil, Strong: boolean) => {
+        const At = Middle()
+        const Way = WayOf(Plan)
+        const Model = TargetActor.Item.Model
+        if(Plan.Kind == "Blow") {
+            Play("PunchHit")
+            Ring(At + Way * 0.5 * TS, Way, 1 * TS, (Strong ? 12 : 8) * TS, 0.7 * TS, 0.28, WHITE, 0.15)
+            Sphere(At + Way * 0.5 * TS, 0.8 * TS, 3.4 * TS, 0.1, WHITE, 0.1)
+        } else {
+            Play(Plan.Kind == "Stab" ? "Normal/TeleportoStab" : "LmbHit")
+            -- Slanted as the cut goes, across the one who looks at it from his side
+            const Across = Way:Cross(Vector3.yAxis)
+            const Slant = math.rad(Plan.Line)
+            const Along = Plan.Kind == "Stab" ? (Way + Vector3.yAxis * 0.25).Unit : Across * math.cos(Slant) + Vector3.yAxis * math.sin(Slant)
+            CutLine(At + Way * 0.4 * TS, Along, (Strong ? 17 : 12) * TS, 0.34 * TS, 0.22)
+            -- The leap's second blade
+            if(Plan.Kind == "Cut" and math.abs(Plan.Line) == 45) CutLine(At + Way * 0.4 * TS, Across * math.cos(Slant) - Vector3.yAxis * math.sin(Slant), 12 * TS, 0.34 * TS, 0.22)
+            const Root = Model?.PrimaryPart
+            if(Root and Plan.Kind == "Cut") {
+                const Part = MakeMark(At, Way, math.rad(90 - Plan.Line), TS)
+                const List = Marks[Index] ?? []
+                List:push({ Part: Part, On: Root.CFrame:ToObjectSpace(Part.CFrame) })
+                Marks[Index] = List
+            }
+            if(By and Plan.Kind == "Cut") PlaySlash(By, CFrame.Angles(0, 0, math.rad(Plan.Line - 90)), 2.6, RED)
+        }
+        Sparks(At, -Way, Strong ? 18 : 11, WHITE, TS)
+        Sparks(At, -Way, Strong ? 8 : 5, RED, TS)
+        if(Model and Strong) CurveParticles(Model, 3, RED)
+    }
+
+    -- What happens once, each at its time
+    const Moments: { At: number, Do: () => void }[] = [
+        { At: 0, Do: () => {
+            Play("PunchHit")
+            const At = Middle()
+            Ring(At, Forward, 1 * TS, 9 * TS, 0.8 * TS, 0.25, WHITE, 0.1)
+            Sphere(At - Forward * 0.5 * TS, 0.8 * TS, 3.5 * TS, 0.1, WHITE, 0)
+        } },
+        -- Let go of: thrown off, the air breaking round it
+        { At: Times.Roll, Do: () => {
+            Play("PunchHit")
+            const At = Middle()
+            Ring(At, Forward, 2 * TS, 20 * TS, 1.6 * TS, 0.4, WHITE, 0.1)
+            Ring(At - Forward * 1.5 * TS, Forward, 1 * TS, 12 * TS, 1 * TS, 0.35, RED, 0.2)
+            Sparks(At, Forward, 16, WHITE, TS)
+        } },
+        -- Time stops: a wave out from it, over the ground and all round
+        { At: Times.Stop, Do: () => {
+            Play("Overwrite/RewriteStop")
+            Sphere(Middle(), 2 * TS, 50 * Scale, 0.6, WHITE, 0.6)
+            Ring(TargetGround, Vector3.yAxis, 3 * TS, 60 * Scale, 0.5 * Scale, 0.7, WHITE, 0.3)
+        } },
+        { At: Times.ButtonOut, Do: () => {
+            if(OverwriteButton) EmitAll(OverwriteButton.Model)
+            Play("Overwrite/Open")
+        } },
+        { At: Times.Pressed, Do: () => {
+            if(OverwriteButton) EmitAll(OverwriteButton.Model)
+            Play("Overwrite/RewriteOverwrite")
+            -- A red wave out from him over the ground
+            const Stand = Place(CasterRewrite(Times.Pressed, Roll), 0).Position
+            Ring(Stand, Vector3.yAxis, 2 * Scale, 44 * Scale, 0.7 * Scale, 0.55, RED, 0.1)
+        } },
+        { At: Times.Kick - 0.14, Do: () => Play("Lmb") },
+        -- The kick lands and holds
+        { At: Times.Kick, Do: () => {
+            Play("Overwrite/RewriteKick")
+            Play("PunchHit")
+            const At = Middle()
+            Sphere(At, 1 * TS, 5 * TS, 0.1, WHITE, 0)
+            Ring(At, Forward, 2 * TS, 16 * TS, 1 * TS, 0.3, WHITE, 0.05)
+            Sparks(At, Forward, 26, WHITE, 1.3 * TS)
+        } },
+        { At: Times.Resume, Do: () => {
+            Play("Overwrite/RewriteResume")
+            Play("PunchHit")
+            -- Sent off: a blast where it was, rings thrown out ahead of it and over the ground
+            const At = Origin * (TargetSpot(Roll) * Scale + Vector3.new(0, TargetHeight, 0))
+            Sphere(At, 2 * TS, 14 * TS, 0.3, RED, 0.25)
+            Sphere(At, 1 * TS, 8 * TS, 0.18, WHITE, 0)
+            Ring(At, Forward, 3 * TS, 34 * TS, 2 * TS, 0.45, WHITE, 0.1)
+            Ring(At + Forward * 5 * TS, Forward, 2 * TS, 22 * TS, 1.2 * TS, 0.4, RED, 0.2)
+            Ring(TargetGround, Vector3.yAxis, 3 * TS, 36 * TS, 0.8 * TS, 0.5, WHITE, 0.25)
+        } },
+    ]
+    for(const At of Times.Hops) Moments:push({ At: At, Do: () => Play("Teleport") })
+    -- Rings pulsing out along the kick while it holds, weaker each
+    for(const [i, Share] of [0.3, 0.6]:entries()) {
+        Moments:push({ At: Times.Kick + KICK_HOLD * Share, Do: () => Ring(Middle(), Forward, 2 * TS, (14 - 4 * i) * TS, 0.7 * TS, 0.25, i == 1 ? RED : WHITE, 0.25) })
+    }
+    for(i = 1, GHOST_COUNT) {
+        const Plan = ATTACKS[i + 1].Plan
+        Moments:push({ At: GhostInAt(i), Do: () => {
+            Play(i == 1 ? "Overwrite/RewriteAfterimages" : "Teleport")
+            const Shown = GhostRewrite(i, GhostInAt(i), Roll)
+            if(Shown) Sphere(Place(Shown, CasterHeight).Position, 0.5 * Scale, 5 * Scale, 0.16, RED, 0.35)
+        } })
+        Moments:push({ At: GhostHitAt(i), Do: () => Land(i + 1, Plan, Ghosts[i].Item.Model, i == GHOST_COUNT) })
+    }
+    -- And as the last lands, all of their cuts at once through it
+    Moments:push({ At: GhostHitAt(GHOST_COUNT) + 0.03, Do: () => {
+        const At = Middle()
+        for(i = 1, GHOST_COUNT) {
+            const Turn = math.pi * i / GHOST_COUNT
+            const Way = Origin:VectorToWorldSpace(Vector3.new(math.cos(Turn), math.sin(Turn), 0.5 * math.sin(i * 2.4)))
+            CutLine(At, Way, 20 * TS, 0.4 * TS, 0.55)
+        }
+        Ring(At, Forward, 2 * TS, 22 * TS, 0.7 * TS, 0.4, RED, 0.1)
+    } })
+    for(const [i, Attack] of ATTACKS:entries()) {
+        const Plan = Attack.Plan
+        if(i > 1) Moments:push({ At: Attack.Start, Do: () => Play("Teleport") })
+        Moments:push({ At: Attack.Hit - 0.08, Do: () => Play("Lmb") })
+        Moments:push({ At: Attack.Hit, Do: () => Land(i, Plan, CasterActor.Item.Model, i <= 4) })
+        -- The plunge takes it down with it: the ground giving under it
+        if(i == 2) {
+            Moments:push({ At: Attack.Hit + Plan.Stuck + 0.08, Do: () => {
+                Play("Normal/DownSlamHit")
+                Ring(TargetGround, Vector3.yAxis, 2 * TS, 26 * TS, 1.1 * TS, 0.45, WHITE, 0.1)
+            } })
+        }
+        Moments:push({ At: Attack.Button, Do: () => {
+            -- Its burst is as big as the picture where he ends up by the camera
+            if(ResetButton and not Plan.Quick) EmitAll(ResetButton.Model)
+            Play("Overwrite/Open")
+        } })
+        -- His hand on it: undone
+        Moments:push({ At: Attack.Reset, Do: () => {
+            Play("Overwrite/RewriteReset")
+            if(ResetButton and not Plan.Quick) EmitAll(ResetButton.Model)
+        } })
+        Moments:push({ At: Attack.Back + Plan.Rewind * 0.5, Do: () => ClearMarks(i) })
+    }
+    Moments:sort((A, B) => A.At < B.At)
+    let Next = 1
+
+    if(Viewer) ReleaseViewer = PlayViewer(Now, Origin, Scale, Roll, TargetHeight / Scale, Target)
+
+    -- A button before him, its face to the camera, down by Down (0 to 1); out of the world if not Out
+    const PutButton = (Item: Button | nil, Out: boolean, By: CFrame, Down: number) => {
+        if(not Item) return
+        if(not Out) {
+            Item.Model.Parent = nil
+            return
+        }
+        const Ahead = Vector3.new(By.LookVector.X, 0, By.LookVector.Z)
+        const At = By.Position + (Ahead.Magnitude > 1e-3 ? Ahead.Unit : Forward) * PLATE_AHEAD * Scale - Vector3.yAxis * (PLATE_DOWN + PLATE_PRESS * Down) * Scale
+        const Seen = workspace.CurrentCamera.CFrame.Position - At
+        const Toward = Vector3.new(Seen.X, 0, Seen.Z)
+        const Up = (Vector3.yAxis * 0.75 + (Toward.Magnitude > 1e-3 ? Toward.Unit : Forward) * 0.66).Unit
+        const Right = Toward:Cross(Vector3.yAxis)
+        if(Right.Magnitude < 1e-3) return
+        Item.Plate.CFrame = CFrame.fromMatrix(At, Right.Unit, Up)
+        if(Item.Model.Parent ~= EffectsFolder) Item.Model.Parent = EffectsFolder
+    }
+
+    let Resumed = false
+    let LastAt: Vector3 | nil = nil
+    let LastTrail = -1
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Finish()
+            return
+        }
+        const Attack = AttackAt(Cut)
+        -- Locked on a blow: both shaking where they are
+        const InKick = Cut >= Times.Kick and Cut < Times.Resume
+        const InPunch = Cut >= 0 and Cut < Times.Roll
+        const InBlow = Attack ~= nil and Cut >= Attack.Hit and Cut < Attack.Hit + Attack.Plan.Stuck
+        const Stuck = InKick or InPunch or InBlow
+        const Jitter = (Amount: number, Seed: number): CFrame =>
+            CFrame.new(math.sin(Cut * 97 + Seed) * Amount, math.cos(Cut * 83 + Seed) * Amount * 0.6, math.sin(Cut * 71 + Seed) * Amount * 0.4)
+        if(Caster) SetLocalHidden(Caster, CasterActor.Item.Model ? 1 : 0)
+
+        -- Him; moving fast he leaves copies, orange ones as it all runs back
+        const Frame = CasterRewrite(Cut, Roll)
+        const At = Stuck ? Jitter(0.04 * Scale, 1.7) * Place(Frame, CasterHeight) : Place(Frame, CasterHeight)
+        const Model = CasterActor.Item.Model
+        const Back = Attack ~= nil and Cut >= Attack.Back
+        if(Model and Model.Parent ~= nil and LastAt) {
+            const Moved = (Frame.At - LastAt).Magnitude
+            if(Moved >= BLINK_DISTANCE) {
+                if(Cut < Times.Arrive) BodyTrail(Model, RED, 0.45, 0.3)
+            } elseif(Moved >= TRAIL_DISTANCE and Cut - LastTrail >= TRAIL_EVERY) {
+                LastTrail = Cut
+                BodyTrail(Model, Back ? ORANGE : RED, 0.82)
+            }
+        }
+        LastAt = Frame.At
+        Drive(CasterActor, Frame, At, Scale)
+
+        const ResetOut = ResetButtonOut(Cut)
+        PutButton(ResetButton, ResetOut ~= nil, At, ResetOut ? Smooth((Cut - ResetOut.Reset) / 0.04) : 0)
+        PutButton(OverwriteButton, Cut >= Times.ButtonOut and Cut < Times.Pressed + 0.25, At, Smooth((Cut - Times.Pressed) / 0.04))
+        -- After them, so a button's burst finds it out
+        while(Next <= Moments.length and Cut >= Moments[Next].At) {
+            const Moment = Moments[Next]
+            Next += 1
+            if(Cut - Moment.At < LATE) Moment.Do()
+        }
+
+        -- His afterimages
+        const Fade = GhostFade(Cut)
+        for(const [i, Ghost] of Ghosts:entries()) {
+            const Shown = GhostRewrite(i, Cut, Roll)
+            const Copy = Ghost.Item.Model
+            -- For the two, only the one the shot is on while each has its own
+            const Alone = Viewer ? CloseGhost(Cut) : nil
+            if(not Shown or not Copy or (Alone ~= nil and Alone ~= i)) {
+                if(Copy and Copy.Parent ~= nil) Copy.Parent = nil
+                continue
+            }
+            if(not Ghost.Ghost) Ghost.Ghost = MakeGhostly(Copy)
+            if(Fade > 0) {
+                for(const Part of Ghost.Ghost.Parts) Part.Transparency = Fade
+                Ghost.Ghost.Outline.OutlineTransparency = Fade
+                Ghost.Ghost.Outline.FillTransparency = Lerp(GHOST_FILL, 1, Fade)
+            }
+            Drive(Ghost, Shown, Place(Shown, CasterHeight), Scale)
+        }
+
+        -- The target, held, until time runs again: then itself, sent off by its knockback
+        if(Cut < Times.Resume) {
+            if(Target) SetLocalHidden(Target, TargetActor.Item.Model ? 1 : 0)
+            const Pose = TargetRewrite(Cut, Roll)
+            const Put = (Stuck ? Jitter(0.12 * TS, 0) : CFrame.identity) * Place(Pose, TargetHeight)
+            Drive(TargetActor, Pose, Put, TS)
+            for(const [_, List] of pairs(Marks)) {
+                for(const Mark of List) Mark.Part.CFrame = Put * Mark.On
+            }
+            return
+        }
+        if(Resumed) return
+        Resumed = true
+        DropActor(TargetActor)
+        for(i = 1, ATTACKS.length) ClearMarks(i)
+        if(not Target) return
+        SetLocalHidden(Target, 0)
+        Disc(Target:GetPivot(), RED)
+    })
+}
+
+-- "RESET" in the bar under the picture, clear of it, each time one is undone
+function ShowReset(Screen: CutsceneScreen | nil) {
+    if(not Screen or Screen.Closed) return
+    Screen.Gui:FindFirstChild("Reset")?:Destroy()
+    const Label = Instance.new("TextLabel")
+    Label.Name = "Reset"
+    Label.Text = "RESET"
+    Label.Font = Enum.Font.Arcade
+    Label.TextScaled = true
+    Label.TextColor3 = ORANGE
+    Label.BackgroundTransparency = 1
+    Label.AnchorPoint = Vector2.new(0.5, 0.5)
+    Label.Position = UDim2.fromScale(0.5, 0.94)
+    Label.Size = UDim2.fromScale(0.5, 0.085)
+    Label.ZIndex = 5
+    Label.Parent = Screen.Gui
+    TweenService:Create(Label, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size: UDim2.fromScale(0.5, 0.06) }):Play()
+    TweenService:Create(Label, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.In, 0, false, 0.3), { TextTransparency: 1 }):Play()
+    task.delay(0.6, () => Label:Destroy())
+}
+
+-- Count frames over the screen (under the bars), each set again by Place every few frames as they
+-- flicker, for Life seconds; Place gets the screen's size and how much of Life is left (1 to 0)
+function Flicker(Screen: CutsceneScreen | nil, Name: string, Count: number, Life: number, Place: (Item: Frame, Rng: Random, Size: Vector2, Left: number) => void) {
+    if(not Screen or Screen.Closed) return
+    const Holder = Instance.new("Frame")
+    Holder.Name = Name
+    Holder.BackgroundTransparency = 1
+    Holder.Size = UDim2.fromScale(1, 1)
+    Holder.ZIndex = 1
+    Holder.Parent = Screen.Gui
+    const Rng = Random.new()
+    const Items: Frame[] = []
+    for(_ = 1, Count) {
+        const Item = Instance.new("Frame")
+        Item.BorderSizePixel = 0
+        Item.AnchorPoint = Vector2.new(0.5, 0.5)
+        Item.ZIndex = 1
+        Item.Parent = Holder
+        Items:push(Item)
+    }
+    const Until = os.clock() + Life
+    let Last = -1
+    let Connection: RBXScriptConnection | nil = nil
+    const Step = () => {
+        const Clock = os.clock()
+        if(Clock >= Until or Screen.Closed or Holder.Parent == nil) {
+            Connection?:Disconnect()
+            Holder:Destroy()
+            return
+        }
+        if(Clock - Last < 0.033) return
+        Last = Clock
+        const Size = Screen.Gui.AbsoluteSize
+        for(const Item of Items) Place(Item, Rng, Size, (Until - Clock) / Life)
+    }
+    Connection = RunService.RenderStepped:Connect(Step)
+    Step()
+}
+
+-- Speed lines rushing in on the middle of the screen, for Life: most in Main, some in Accent
+export function SpeedLines(Screen: CutsceneScreen | nil, Life: number, Main: Color3 = WHITE, Accent: Color3 = RED) {
+    Flicker(Screen, "SpeedLines", SPEED_LINES, Life, (Item, Rng, Size, Left) => {
+        const Reach = Size.Magnitude / 2
+        const Angle = Rng:NextNumber(0, math.pi * 2)
+        const Length = Rng:NextNumber(0.25, 0.55) * Reach
+        const Middle = Rng:NextNumber(0.42, 0.7) * Reach + Length / 2
+        Item.Position = UDim2.fromOffset(Size.X / 2 + math.cos(Angle) * Middle, Size.Y / 2 + math.sin(Angle) * Middle)
+        Item.Size = UDim2.fromOffset(Length, Rng:NextNumber(1.5, 5))
+        Item.Rotation = math.deg(Angle)
+        Item.BackgroundColor3 = Rng:NextInteger(1, 5) == 1 ? Accent : Main
+        Item.BackgroundTransparency = Lerp(0.9, 0.1, Left)
+    })
+}
+
+-- Torn bars across the screen, Color and white, for Life: something undone or overwritten
+export function Glitch(Screen: CutsceneScreen | nil, Color: Color3, Life: number) {
+    Flicker(Screen, "Glitch", 8, Life, (Item, Rng, _Size, Left) => {
+        Item.Position = UDim2.fromScale(0.5 + Rng:NextNumber(-0.15, 0.15), Rng:NextNumber(0, 1))
+        Item.Size = UDim2.fromScale(Rng:NextNumber(0.4, 1.3), Rng:NextNumber(0.004, 0.035))
+        Item.Rotation = 0
+        Item.BackgroundColor3 = Rng:NextInteger(1, 3) == 1 ? WHITE : Color
+        Item.BackgroundTransparency = Lerp(0.8, 0.3, Left)
+    })
+}
+
+-- Each attack's shot, laid out on its own side of the target as its Keys are (+Z where he comes
+-- from), from the target's middle: where the camera is and looks as it starts and as it lands, its
+-- field of view, and how much that closes in on the blow. Follow: how much of the way from the
+-- target to him it looks (0 to 1), for one he comes a long way in
+type Shot = { From: Vector3, To: Vector3, Look: Vector3, Follow: number, Fov: number, Punch: number }
+const SHOTS: Shot[] = [
+    -- Side on, the whole swing from over his head down
+    { From: Vector3.new(7.6, 0.7, 4.4), To: Vector3.new(6.4, 0.3, 4), Look: Vector3.new(0, 0.6, 1.8), Follow: 0, Fov: 56, Punch: 12 },
+    -- From the ground under it, looking up at him coming down
+    { From: Vector3.new(6.4, -2, 8.2), To: Vector3.new(5.6, -2, 7), Look: Vector3.new(0, 0.6, 0), Follow: 0.5, Fov: 64, Punch: 14 },
+    -- Along with his run, side on, and on with the one he kicks
+    { From: Vector3.new(-9.5, 0.2, 5.5), To: Vector3.new(-8.6, 0, 1.2), Look: Vector3.new(0, 0, 0), Follow: 0.55, Fov: 56, Punch: 10 },
+    -- Low on its other side: him going down under it, the kick coming up at the camera
+    { From: Vector3.new(-5.2, -1.7, -6), To: Vector3.new(-4.8, -1.9, -5.6), Look: Vector3.new(0, 0.2, 0.8), Follow: 0, Fov: 60, Punch: 12 },
+    -- Beyond it and aside of his way: he comes through it past the camera, the view opening as he does
+    { From: Vector3.new(-5.6, 0.5, -4.6), To: Vector3.new(-5.2, 0.4, -4.4), Look: Vector3.new(0.2, -0.3, 0.6), Follow: 0.3, Fov: 50, Punch: -16 },
+    -- From above, his spin going across
+    { From: Vector3.new(6.5, 7.4, 4.4), To: Vector3.new(6.2, 7, 3), Look: Vector3.new(0, 0, 0), Follow: 0.2, Fov: 58, Punch: 12 },
+    -- At its face, him dropping in behind it
+    { From: Vector3.new(4.6, -0.6, -2.8), To: Vector3.new(4.3, -0.6, -2.6), Look: Vector3.new(0.7, 0.7, 0.8), Follow: 0, Fov: 60, Punch: 12 },
+    -- Side on and close, the blade going in and out of it
+    { From: Vector3.new(7.4, -0.5, 0.8), To: Vector3.new(6.4, -0.4, 0), Look: Vector3.new(0, -0.1, 1.6), Follow: 0.2, Fov: 54, Punch: 12 },
+]
+
+-- The world while time is stopped: greyer, and brought up a little, as the black ball leaves the two
+-- too dark to read
+const STOPPED_SATURATION = -0.3
+const STOPPED_BRIGHTNESS = 0.05
+const STOPPED_CONTRAST = 0.3
+
+-- What the two see besides: the bars, the camera, the dark and the quiet, all gone by Times.End.
+-- Height: how high the target's middle is, at scale 1; Target: its model, followed once it is
+-- thrown. Gives back what puts it all back sooner (called off, or skipped)
+function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, Roll: number, Height: number, Target: Model | nil): () => void {
+    const Local = (At: Vector3): Vector3 => Origin * (At * Scale)
+    const Look = (From: Vector3, To: Vector3): CFrame => CFrame.lookAt(Local(From), Local(To))
+    const Camera = workspace.CurrentCamera
+    -- Where it was, and how far from its own character: where it goes back to at the end
+    const Start = Camera.CFrame
+    const StartFov = Camera.FieldOfView
+    const OwnRoot = Players.LocalPlayer.Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const HeadOf = (): Vector3 => OwnRoot and OwnRoot.Parent ~= nil ? OwnRoot.Position + Vector3.new(0, 1.5, 0) : Start.Position
+    const Offset = OwnRoot ? Start.Position - (GetTarget() ~= nil ? HeadOf() : Camera.Focus.Position) : Vector3.zero
+    const Screen = OpenScreen(false)
+    const Spot = TargetSpot(Roll)
+    const Up = Vector3.new(0, Height, 0)
+    const Middle = Spot + Up
+
+    -- The see-through black ball round them, the world a little grey and every other sound cut,
+    -- until time runs again
+    let Grey: ColorCorrectionEffect | nil = nil
+    let Ball: BasePart | nil = nil
+    const Mutes: EqualizerSoundEffect[] = []
+    const StopTime = () => {
+        if(Grey) return
+        const Made = Instance.new("ColorCorrectionEffect")
+        Made.Name = "XTFriskRewriteGrey"
+        Made.Parent = Camera
+        TweenService:Create(Made, TweenInfo.new(0.3), { Saturation: STOPPED_SATURATION, Contrast: STOPPED_CONTRAST, Brightness: STOPPED_BRIGHTNESS }):Play()
+        Grey = Made
+        const Void = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("Void")?:Clone()
+        if(Void and Void:IsA("BasePart")) {
+            Void.Anchored = true
+            Void.CanCollide = false
+            Void.CanQuery = false
+            Void.CanTouch = false
+            Void.CastShadow = false
+            Void.Size = Vector3.one * (Spot.Magnitude + VOID_PAST) * 2 * Scale
+            Void.CFrame = CFrame.new(Local(Spot + Vector3.new(0, VOID_HEIGHT, 0)))
+            Void.Transparency = 1
+            Void.Parent = EffectsFolder
+            TweenService:Create(Void, TweenInfo.new(0.3), { Transparency: VOID_SEEN }):Play()
+            Ball = Void
+        }
+        for(const Name of MUTED_GROUPS) {
+            const Group = SoundService:FindFirstChild(Name)
+            if(not Group or not Group:IsA("SoundGroup")) continue
+            const Mute = Instance.new("EqualizerSoundEffect")
+            Mute.Name = "XTFriskRewriteMute"
+            Mute.LowGain = -80
+            Mute.MidGain = -80
+            Mute.HighGain = -80
+            Mute.Parent = Group
+            Mutes:push(Mute)
+        }
+    }
+    const RunTime = (Over: number) => {
+        for(const Mute of Mutes) Mute:Destroy()
+        table.clear(Mutes)
+        const Void = Ball
+        Ball = nil
+        const Made = Grey
+        Grey = nil
+        if(Over <= 0) {
+            Void?:Destroy()
+            Made?:Destroy()
+            return
+        }
+        -- The ball breaking open, swelling away as it goes
+        if(Void) TweenService:Create(Void, TweenInfo.new(Over, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Transparency: 1, Size: Void.Size * 1.8 }):Play()
+        if(Made) TweenService:Create(Made, TweenInfo.new(Over), { Saturation: 0, Contrast: 0, Brightness: 0 }):Play()
+        task.delay(Over, () => {
+            Void?:Destroy()
+            Made?:Destroy()
+        })
+    }
+
+    -- An impact frame: the world black and white, blown out, for Life. Kept to the few blows that
+    -- matter most
+    let Impact: ColorCorrectionEffect | nil = nil
+    const ClearImpact = () => {
+        Impact?:Destroy()
+        Impact = nil
+    }
+    const ImpactFrame = (Life: number) => {
+        ClearImpact()
+        const Made = Instance.new("ColorCorrectionEffect")
+        Made.Name = "XTFriskRewriteImpact"
+        -- On top of the stopped world's own grey: past -1 in all, colours come out inverted
+        Made.Saturation = Grey ? STOPPED_SATURATION * -1 - 1 : -1
+        Made.Contrast = 2.2
+        Made.Brightness = 0.2
+        Made.Parent = Camera
+        Impact = Made
+        task.delay(Life, () => {
+            if(Impact == Made) ClearImpact()
+        })
+    }
+
+    let ReleaseCamera: (() => void) | nil = nil
+    let Released = false
+    const Release = () => {
+        if(Released) return
+        Released = true
+        ReleaseCamera?.()
+        CloseScreen(Screen)
+        RunTime(0)
+        ClearImpact()
+    }
+    const Jolt = (Magnitude: number, Time: number) => {
+        const Made = StartShake(Magnitude, 16, 0, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+        task.delay(Time, () => StopShake(Made, 0.2))
+    }
+
+    const Moments: { At: number, Do: () => void }[] = [
+        { At: 0, Do: () => {
+            ImpactFrame(0.07)
+            Jolt(3, Times.Roll)
+        } },
+        { At: Times.Roll, Do: () => {
+            Jolt(5, 0.2)
+            SpeedLines(Screen, 0.35)
+        } },
+        { At: Times.Stop, Do: () => {
+            StopTime()
+            FlashScreen(Screen, WHITE, 0.5, 0.4)
+        } },
+        { At: Times.Pressed, Do: () => {
+            FlashScreen(Screen, RED, 0.35, 0.5)
+            Glitch(Screen, RED, 0.2)
+            Jolt(5, 0.2)
+        } },
+        { At: Times.Kick, Do: () => {
+            ImpactFrame(0.1)
+            SpeedLines(Screen, KICK_HOLD)
+            Jolt(6, KICK_HOLD)
+        } },
+        { At: Times.Resume, Do: () => {
+            ClearImpact()
+            RunTime(0.5)
+            FlashScreen(Screen, WHITE, 0.15, 0.35)
+            Jolt(7, 0.35)
+        } },
+    ]
+    for(i = 1, GHOST_COUNT) {
+        Moments:push({ At: GhostHitAt(i), Do: () => {
+            Jolt(i == GHOST_COUNT ? 7 : 2 + 0.4 * i, i == GHOST_COUNT ? 0.3 : 0.1)
+            if(i == GHOST_COUNT) ImpactFrame(0.12)
+        } })
+    }
+    for(const [i, Attack] of ATTACKS:entries()) {
+        Moments:push({ At: Attack.Hit, Do: () => {
+            Jolt(i <= 4 ? 4.5 : 3, 0.14)
+            if(i <= 2) ImpactFrame(0.07)
+        } })
+        if(i == 2) Moments:push({ At: Attack.Hit + Attack.Plan.Stuck + 0.08, Do: () => Jolt(7, 0.2) })
+        Moments:push({ At: Attack.Reset, Do: () => {
+            ShowReset(Screen)
+            FlashScreen(Screen, ORANGE, i <= 4 ? 0.55 : 0.75, 0.15)
+            Glitch(Screen, ORANGE, Attack.Back + Attack.Plan.Rewind - Attack.Reset)
+        } })
+    }
+    Moments:sort((A, B) => A.At < B.At)
+    let Next = 1
+    while(Next <= Moments.length and Now() - Moments[Next].At > LATE) Next += 1
+    if(Now() >= Times.Stop and Now() < Times.Resume) StopTime()
+
+    -- A blow's punch-in (0 to 1): at once, held while it is stuck, then easing off
+    const Punch = (Since: number, Held: number): number => {
+        if(Since < 0) return 0
+        if(Since < 0.03) return Since / 0.03
+        return 1 - Smooth((Since - 0.03 - Held) / 0.3)
+    }
+
+    -- An attack's shot (SHOTS), Coming (0 to 1) of the way to its blow, Since seconds after it, him
+    -- or his afterimage at By
+    const AttackShot = (Index: number, Coming: number, Since: number, By: Vector3): [CFrame, number] => {
+        const Plan = ATTACKS[Index].Plan
+        const Laid = SHOTS[Index]
+        const Creep = Smooth(Coming)
+        const Hit = Punch(Since, Plan.Stuck)
+        const From = AroundTarget(Plan, Laid.From:Lerp(Laid.To, Creep), Roll) + Up
+        const Center = AroundTarget(Plan, Laid.Look, Roll) + Up
+        const Pushed = Since > 0 ? TargetRewrite(Now(), Roll).At - Spot : Vector3.zero
+        const At = Center:Lerp(By + Up, Laid.Follow * (1 - Creep * 0.6)) + Pushed * 0.6
+        const Side = Laid.From.X > 0 ? 1 : -1
+        return [Look(From, At) * CFrame.Angles(0, 0, math.rad(4) * Side * Hit), WideFov(Laid.Fov - Laid.Punch * Hit)]
+    }
+
+    -- Where the camera is Cut seconds in (until Return), and its field of view
+    const Shot = (Cut: number): [CFrame, number] => {
+        if(Cut < Times.Roll) {
+            -- Side on to the fist in it, pressing in while it holds
+            const Alpha = EaseOut(Cut / Times.Roll)
+            return [Look(Vector3.new(6, Height + 0.2, -0.6), Vector3.new(0, Height - 0.2, -2.2)), WideFov(Lerp(56, 44, Alpha))]
+        }
+        if(Cut < Times.Arrive) {
+            -- Ahead of it, low: it comes rolling at the camera, him left standing far behind it; then,
+            -- time stopped, he comes blinking up behind it
+            const Rolled = TargetRewrite(math.min(Cut, Times.Stop), Roll).At
+            const Near = Smooth((Cut - Times.Stop) / (Times.Arrive - Times.Stop))
+            const At = Rolled + Vector3.new(2.6 - 0.6 * Near, 1.5, -7.4 + 1.2 * Near)
+            return [Look(At, Rolled + Up + Vector3.new(0, -0.5, 1.5)), WideFov(Lerp(66, 58, Near))]
+        }
+        const Attack = AttackAt(Cut)
+        if(Attack) {
+            const Plan = Attack.Plan
+            const By = CasterRewrite(Cut, Roll).At
+            if(not Plan.Quick and Cut >= Attack.Button and Cut < Attack.Back) {
+                -- On his hand and the button, the target he has hurt behind
+                const Side = Attack.Index % 2 == 1 ? 1 : -1
+                const Along = (Cut - Attack.Button) / Plan.Press
+                const From = AroundTarget(Plan, Vector3.new((6.6 - 0.7 * Along) * Side, 0.9, 9), Roll) + Up
+                const Pressed = Punch(Cut - Attack.Reset, 0.05)
+                return [Look(From, AroundTarget(Plan, Vector3.new(0.9 * Side, -0.2, 4.4), Roll) + Up), WideFov(50 - 9 * Pressed)]
+            }
+            -- Running back, seen a little wider
+            if(Cut >= Attack.Back) {
+                const Alpha = (Cut - Attack.Back) / Plan.Rewind
+                const [Placed, Fov] = AttackShot(Attack.Index, 1 - Alpha, -1, By)
+                return [Placed, Fov + 6]
+            }
+            return AttackShot(Attack.Index, Clamp01((Cut - Attack.Start) / Plan.Wind), Cut - Attack.Hit, By)
+        }
+        const Stand = CasterRewrite(Times.Attacks, Roll).At + Up
+        if(Cut < Times.ButtonOut) {
+            -- Still: the two far apart, it unhurt
+            const Alpha = (Cut - Times.Attacks) / (Times.ButtonOut - Times.Attacks)
+            return [Look(Middle + Vector3.new(12.5 - 0.5 * Alpha, -1.2, 6.5), Middle + Vector3.new(0, -0.2, 5)), WideFov(54)]
+        }
+        if(Cut < Times.Ghosts) {
+            -- Before him over the button, closing in as his hand hangs over it
+            const Alpha = Smooth((Cut - Times.ButtonOut) / (Times.Pressed - Times.ButtonOut))
+            const Hit = Punch(Cut - Times.Pressed, 0.05)
+            return [Look(Stand + Vector3.new(-2.6 + 0.6 * Alpha, 0.5, -7 + 1.3 * Alpha), Stand + Vector3.new(0, 0.3, -0.6)), WideFov(54 - 12 * Hit)]
+        }
+        if(Cut < GhostHitAt(1) - CLOSE_LEAD) {
+            -- From high behind him: each afterimage coming in round it
+            const Alpha = EaseOut((Cut - Times.Ghosts) / (GhostHitAt(1) - CLOSE_LEAD - Times.Ghosts))
+            return [Look(Middle + Vector3.new(Lerp(11, 7.5, Alpha), 9.5 - 1.5 * Alpha, 16.5 - 1.5 * Alpha), Middle + Vector3.new(0, 1.4, 0.5)), WideFov(62)]
+        }
+        const Close = CloseGhost(Cut)
+        if(Close) {
+            const Shown = GhostRewrite(Close, Cut, Roll)
+            return AttackShot(Close + 1, Clamp01(1 + (Cut - GhostHitAt(Close)) / CLOSE_LEAD), Cut - GhostHitAt(Close), Shown ? Shown.At : Spot)
+        }
+        if(Cut < Times.Chamber) {
+            -- All of them round it, pressing in on the last blow
+            const Last = Punch(Cut - GhostHitAt(GHOST_COUNT), 0.25)
+            const Drift = (Cut - GhostHitAt(CLOSE_GHOSTS)) * 1.2
+            return [Look(Middle + Vector3.new(-9 + Drift, 2.2, 9), Middle + Vector3.new(0, 0.2, 0)), WideFov(62 - 16 * Last)]
+        }
+        if(Cut < Times.Kick - 0.1) {
+            -- Over it: him beyond it, crouching, then coming at it
+            const Alpha = Smooth((Cut - Times.Chamber) / (Times.Kick - 0.1 - Times.Chamber))
+            return [Look(Middle + Vector3.new(-2.2, 2.6, -6.6 + 0.8 * Alpha), Middle + Vector3.new(0, 0, 5)), WideFov(Lerp(52, 42, Alpha))]
+        }
+        if(Cut < Times.Resume) {
+            -- Side on to the kick, closing in and tipping as it holds
+            const Hold = Clamp01((Cut - Times.Kick) / KICK_HOLD)
+            const In = EaseOut(Clamp01((Cut - Times.Kick) / 0.05))
+            const From = Middle + Vector3.new(-9, -0.9, 4):Lerp(Vector3.new(-7.6, -0.9, 3.4), Hold)
+            return [Look(From, Middle + Vector3.new(0, 0.4, 2)) * CFrame.Angles(0, 0, math.rad(-8) * In), WideFov(62 - 12 * In - 4 * Hold)]
+        }
+        -- Drawing back behind him after the one sent flying, following it
+        const Alpha = EaseOut((Cut - Times.Resume) / (Times.Return - Times.Resume))
+        const From = Local(Middle + Vector3.new(-4.6 - 1.5 * Alpha, 0.4 + 2 * Alpha, 8 + 2.5 * Alpha))
+        const Root = Target?:FindFirstChild("HumanoidRootPart")
+        const Followed = Root and Root:IsA("BasePart") and Root.Parent ~= nil ? Root.Position : Local(Middle + Vector3.new(0, 0, -14 * Alpha))
+        return [CFrame.lookAt(From, Followed), WideFov(Lerp(54, 66, Alpha))]
+    }
+
+    let Returning = false
+    let Leaving = Start
+    let LeavingFov = StartFov
+    let View = Start
+    let Fov = StartFov
+    ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Release()
+            return
+        }
+        if(Cut >= Times.Return) {
+            -- Back to its own character, as far from it and facing as it was
+            if(not Returning) {
+                Returning = true
+                Leaving = View
+                LeavingFov = Fov
+            }
+            const Alpha = Rush((Cut - Times.Return) / (Times.End - Times.Return))
+            View = Leaving:Lerp(Start.Rotation + (HeadOf() + Offset), Alpha)
+            Fov = Lerp(LeavingFov, BASE_FOV, Alpha)
+        } else {
+            const [Placed, Wide] = Shot(Cut)
+            View = Placed
+            Fov = Wide
+        }
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = View
+        Camera.FieldOfView = Fov
+        while(Next <= Moments.length and Cut >= Moments[Next].At) {
+            Moments[Next].Do()
+            Next += 1
+        }
+    })
+    return Release
+}

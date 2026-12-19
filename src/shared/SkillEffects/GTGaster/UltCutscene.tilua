@@ -1,0 +1,816 @@
+import { ArchHand, BEAM_SOUND_FROM, BLASTER_AT, BOW, BoltAt, CAST, CLENCH, CROUCH, CYAN_AT, DOWN, FIST_HEIGHT, FIST_REST, GRAB_SIZE, GRIPPED, GUARD, JUSTICE_HANDS, JUSTICE_SIZE, JusticeHand, LIFT_HEIGHT, LOOK, POINT, RAISE, RED_AT, ROAR, RunAt, RunPose, SHOTS, STAGGER, STAND, TALK, TENSE, ULT_BEAM_SOUNDS, ULT_EYE_FLARES, ULT_LINES, ULT_SNAPS, ULT_SOUNDS, UltTimes as Times } from "./UltTimeline"
+import { ColorGiantHand, DarkWave, DropGiantHand, LightBlaster, LightPillar, MakeCracks, MakeGiantBlaster, MakeGiantHand, MakeStones, PoseGiantBlaster, PoseGiantHand, Shockwave, Sparks, WaveRing } from "./UltProps"
+import type { GiantBlaster, GiantHand, Stones } from "./UltProps"
+import { Blast, MakeUltDebris } from "./UltDebris"
+import type { Stop } from "./UltDebris"
+import { MakeEyes } from "./UltEyes"
+import { PlayUltView } from "./UltView"
+import type { UltView } from "./UltView"
+import type { BodyPose } from "./CounterTimeline"
+import { DropStandIn, MakeHand, PoseStandIn, ReadyStandIn } from "./CounterEffect"
+import type { Hand } from "./CounterEffect"
+import { DrawBeam } from "./SmallBlastEffect"
+import { PlayFist } from "./FistEffect"
+import { PERS_APPEAR_AT, PERS_HAND_DISTANCE, PERS_IN_TIME, PERS_SPIKE_AT, PERS_SPIKE_GAP, PERS_START_DISTANCE, PERS_VANISH_AT, PerseveranceHand, SetSpike } from "./PerseveranceEffect"
+import { HAND_COUNT } from "./Hands"
+import { SetLocalHidden } from "../Sans/TeleCounterEffect"
+import { MapParams } from "../Asgore/Ult/Common"
+import { CancelEffect, ClearCancel, OnCancel } from "../Common/Cancels"
+import { SpawnBurst, Tween } from "../../Effects/EffectParts"
+import { PlayImpactEffect } from "../../Effects/ImpactEffect"
+import { SayOver } from "../../Effects/Speech"
+import { IsViewer } from "../../Effects/Cutscene"
+import { GTGasterConfig } from "../../Classes/Configs/GTGaster"
+import { FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+
+-- GTGaster's Ult (Normal's sixth skill, after Glitchtale's Gaster against Betty Noire) as each
+-- client sees it, on the server's clock (UltTimeline). The server holds both and hits (server/
+-- Skills/GTGaster/Ult); everything shown is made here: both R15 stand-ins, posed here with nothing
+-- to publish, his hands, the giant ones and the giant blaster (UltProps), and Justice, Perseverance,
+-- FistDown and the beams much as his own skills draw them. The ground all of it breaks up, and the
+-- lightning and motes over it, are UltDebris's.
+-- The caster and the target, its viewers, also get the screen, the camera, the dark, the rain and
+-- the music (UltView). Everyone else sees all the rest in the world, the bolts and the beams too,
+-- and his lines as chat messages over his head
+
+const RunService = game:GetService("RunService")
+
+const RED = Color3.fromRGB(255, 0, 0)
+const CYAN = Color3.fromRGB(0, 225, 255)
+const YELLOW = Color3.fromRGB(255, 255, 0)
+const PURPLE = Color3.fromRGB(170, 40, 255)
+const WHITE = Color3.new(1, 1, 1)
+
+-- A one-off later than this (a late joiner, a long hitch) is left out
+const LATE = 0.6
+
+-- A Justice bolt's flight, from its hand to the ground behind the target, or to its arms
+const BOLT_TIME = 0.22
+const HEAVY_EVERY = 3
+
+-- The beams' widths, and how far past the target they go
+const SMALL_WIDTH = 1.1
+const HAND_WIDTH = 5
+const BLASTER_WIDTH = 11
+const BEAM_PAST = 8
+
+-- How long the broken ground stays there after the end; called off, it goes at once
+const DEBRIS_AFTER = 3
+
+-- How large the hands are round the target for Perseverance, to the real ones
+const PERS_SIZE = 1
+
+-- Ids for the fist made here, apart from the server's (which count up from 1) and Blaster4's
+let NextFistId = -1000000
+
+-- The Ult's own Sound called Name, if Studio has it and it has been given an id
+export function UltSound(Name: string): Sound | nil {
+    const Found = FindPath(FindClassFolder("Sounds", "GTGaster"), `Normal/Ult/${Name}`)
+    return Found and Found:IsA("Sound") and Found.SoundId ~= "" ? Found : nil
+}
+
+-- How far his eyes have turned to black hollows at a time, 0 to 1: from his shout on
+function HollowAt(Cut: number): number {
+    return Clamp01((Cut - Times.Rage) / 0.06) * (1 - Clamp01((Cut - Times.Final) / 0.4))
+}
+-- How brightly they are lit in them, 0 to 1, and over it as they flare up
+function EyesAt(Cut: number): number {
+    if(Cut >= Times.Eyes) return 1 + 0.5 * (1 - Clamp01((Cut - Times.Eyes) / 0.5))
+    for(const Flare of ULT_EYE_FLARES) {
+        if(Cut >= Flare[1] and Cut < Flare[2]) return 1.3
+    }
+    return 0
+}
+
+-- A pose held from At, gone into over Blend
+type Key = { At: number, Pose: BodyPose, Blend: number }
+const CASTER_KEYS: Key[] = [
+    { At: 0, Pose: CAST, Blend: 0 },
+    { At: Times.Talk, Pose: TALK, Blend: 0 },
+    { At: Times.TalkHand, Pose: STAND, Blend: 0 },
+    { At: Times.Clench, Pose: CLENCH, Blend: 0.18 },
+    { At: Times.TalkFront, Pose: TALK, Blend: 0 },
+    { At: Times.Dark, Pose: BOW, Blend: 1 },
+    { At: Times.Rage, Pose: ROAR, Blend: 0.12 },
+    { At: Times.Wide, Pose: TENSE, Blend: 0 },
+    { At: Times.GrabView, Pose: RAISE, Blend: 0 },
+    { At: Times.Lifted + 0.08, Pose: POINT, Blend: 0.2 },
+    { At: Times.PersHand, Pose: CAST, Blend: 0 },
+    { At: Times.Fist, Pose: TENSE, Blend: 0 },
+    { At: Times.EyesView, Pose: TALK, Blend: 0 },
+    { At: Times.TurnRed, Pose: TENSE, Blend: 0 },
+    { At: Times.ThrowView, Pose: RAISE, Blend: 0 },
+    { At: Times.Throw, Pose: POINT, Blend: 0.16 },
+    { At: Times.Final, Pose: STAND, Blend: 0.5 },
+]
+-- The two poses Cut is between, and how far
+function PoseAt(Keys: Key[], Cut: number): [BodyPose, BodyPose, number] {
+    let Index = 1
+    for(i = 1, Keys.length) {
+        if(Cut >= Keys[i].At) Index = i
+    }
+    const Now = Keys[Index]
+    const Before = Keys[math.max(Index - 1, 1)]
+    return [Before.Pose, Now.Pose, Now.Blend > 0 ? Smooth((Cut - Now.At) / Now.Blend) : 1]
+}
+
+-- How far Cut is from From to To, eased
+function Along(Cut: number, From: number, To: number): number {
+    return Smooth(Clamp01((Cut - From) / (To - From)))
+}
+
+-- A small shake in place, Size studs
+function Shiver(Cut: number, Size: number): Vector3 {
+    return Vector3.new(math.sin(Cut * 71), math.sin(Cut * 89), math.sin(Cut * 63)) * Size
+}
+
+-- A glowing part with nothing to touch, for the bolts and their bursts
+function Glow(Shape: Enum.PartType, Color: Color3, Size: Vector3, At: CFrame): Part {
+    const Part = Instance.new("Part")
+    Part.Name = "UltGlow"
+    Part.Shape = Shape
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.Neon
+    Part.Color = Color
+    Part.Size = Size
+    Part.CFrame = At
+    Part.Parent = EffectsFolder
+    return Part
+}
+
+-- The light in his raised hand at a time: its colour, and how bright (0 to 1)
+function PalmAt(Cut: number): [Color3, number] {
+    if(Cut < Times.Talk) return [YELLOW, 0.75 + 0.25 * math.sin(Cut * 50)]
+    if(Cut < Times.Clench) return [PURPLE, 0]
+    if(Cut < Times.TalkFront) return [PURPLE, 0.5 + 0.2 * math.sin(Cut * 31)]
+    if(Cut >= Times.PersHand and Cut < Times.Fist) return [PURPLE, Along(Cut, Times.PersHand, Times.Pers)]
+    if(Cut >= Times.ThrowView) return [RED, 0.4 + 0.6 * Along(Cut, Times.ThrowView, Times.Throw)]
+    return [PURPLE, 0]
+}
+
+-- Ends each Ult still playing, by the server's id
+const Playing: { [number]: () => void } = {}
+
+-- CasterName and TargetName: the two, as the server names them; Caster and Target: their models, if
+-- this client has them. Each one's stand-in in ReplicatedStorage.StandIns, its root's height over
+-- its feet and its scale. Origin: the ground under the caster, facing the target; Spot: the ground
+-- under the target
+export function PlayGTGasterUlt(Id: number, StartedAt: number, CasterName: string, TargetName: string, Caster: Model | nil, Target: Model | nil, CasterStandIn: string, CasterHeight: number, Scale: number, TargetStandIn: string, TargetHeight: number, TargetScale: number, Origin: CFrame, Spot: Vector3) {
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(Now() > Times.End) return
+    Playing[Id]?.()
+
+    const Facing = Origin.Rotation
+    const At = (Local: Vector3): Vector3 => Origin * Local
+    -- The target's ground, facing as Origin does (away from him)
+    const There = Facing + Spot
+    const CasterAt = Origin * CFrame.new(0, CasterHeight, 0)
+    const CasterDouble = ReadyStandIn(CasterStandIn, Scale, CasterAt, Caster)
+    const TargetDouble = ReadyStandIn(TargetStandIn, TargetScale, There * CFrame.new(0, TargetHeight, 0), Target)
+    const ViewerHere = IsViewer(CasterName, TargetName)
+
+    let Ended = false
+    let Connection: RBXScriptConnection | nil = nil
+    let Seen: UltView | nil = nil
+    const SmallHands: { [number]: Hand } = {}
+    let RedHand: GiantHand | nil = nil
+    let CyanHand: GiantHand | nil = nil
+    let Blaster: GiantBlaster | nil = nil
+    let Floating: Stones | nil = nil
+    let RemoveCracks: (() => void) | nil = nil
+    let FistId: number | nil = nil
+    const StopBeams: (() => void)[] = []
+    const Bolts: BasePart[] = []
+    const Heard: Sound[] = []
+    const Eyes = MakeEyes()
+    const Debris = MakeUltDebris()
+    const Palm = Glow(Enum.PartType.Ball, YELLOW, Vector3.one * 0.6 * Scale, CasterAt)
+    const PalmLight = Instance.new("PointLight")
+    PalmLight.Range = 9 * Scale
+    PalmLight.Shadows = false
+    PalmLight.Parent = Palm
+
+    const DropSmall = () => {
+        for(i = 1, HAND_COUNT) {
+            const Item = SmallHands[i] as Hand | nil
+            if(not Item) continue
+            SpawnBurst(Item.Model, 0.3, true, false)
+            Item.Model:Destroy()
+            SmallHands[i] = nil
+        }
+    }
+    -- The giants and all they came with, gone: in bursts unless Quiet (called off)
+    const DropGiants = (Quiet: boolean) => {
+        if(RedHand) {
+            if(not Quiet) SpawnBurst(RedHand.Model, 0.4, true, false)
+            DropGiantHand(RedHand)
+        }
+        if(CyanHand) {
+            if(not Quiet) SpawnBurst(CyanHand.Model, 0.4, true, false)
+            DropGiantHand(CyanHand)
+        }
+        if(Blaster) {
+            if(not Quiet) LightPillar(At(Vector3.new(BLASTER_AT.X, 0, BLASTER_AT.Z)), 34, RED)
+            Blaster.Model:Destroy()
+        }
+        RedHand = nil
+        CyanHand = nil
+        Blaster = nil
+        Floating?.Remove(not Quiet)
+        Floating = nil
+        RemoveCracks?.()
+        RemoveCracks = nil
+    }
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        -- The viewers' camera and light back first, so nothing failing after can keep them
+        Seen?.Release()
+        Playing[Id] = nil
+        ClearCancel(Id)
+        Connection?:Disconnect()
+        if(Caster) SetLocalHidden(Caster, 0)
+        if(Target) SetLocalHidden(Target, 0)
+        DropStandIn(CasterDouble)
+        DropStandIn(TargetDouble)
+        DropSmall()
+        DropGiants(true)
+        Eyes.Remove()
+        Debris.Drop(Now() >= Times.End ? DEBRIS_AFTER : 0)
+        -- Called off partway through any (its holder goes as it stops)
+        for(const Sound of Heard) {
+            if(Sound.Parent ~= nil) Sound:Stop()
+        }
+        for(const Stop of StopBeams) Stop()
+        for(const Part of Bolts) Part:Destroy()
+        Palm:Destroy()
+        if(FistId ~= nil) CancelEffect(FistId)
+    }
+    Playing[Id] = Finish
+    -- Called off by the server (skipped, or either of them left)
+    OnCancel(Id, Finish)
+
+    const PartOf = (Name: string): BasePart | nil => {
+        const Found = CasterDouble.Model?:FindFirstChild(Name)
+        return Found and Found:IsA("BasePart") ? Found : nil
+    }
+    const HeadOf = (): BasePart | nil => PartOf("Head")
+    -- The hand he raises
+    const HandOf = (): Vector3 => PartOf("LeftHand")?.Position ?? CasterAt.Position
+    const ChestOf = (): Vector3 => TargetDouble.Model?.PrimaryPart?.Position ?? (Spot + Vector3.new(0, TargetHeight, 0))
+    if(ViewerHere) Seen = PlayUltView(Now, Origin, Spot, CasterHeight, Scale, ChestOf, HandOf, UltSound("Music"))
+
+    -- Places over time ---------------------------------------------------------------------------
+
+    const Params = MapParams()
+    -- The ground under a spot the target runs over, near its own
+    const FloorAt = (Where: Vector3): Vector3 => {
+        const Hit = workspace:Raycast(Where + Vector3.new(0, 5, 0), Vector3.new(0, -11, 0), Params)
+        return Hit ? Hit.Position : Where
+    }
+    -- The giants, bobbing where they float
+    const Float = (Local: Vector3, Cut: number, Phase: number): CFrame =>
+        Origin * CFrame.new(Local + Vector3.new(0, math.sin(Cut * 1.3 + Phase) * 0.8, 0))
+    -- Both are one mesh, so the red one is turned round (the hole goes right through it): its thumb
+    -- is then the other way from the cyan one's, as a left hand's from a right one's
+    const Turned = CFrame.Angles(0, math.pi, 0)
+    const RedRest = (Cut: number): CFrame => Float(RED_AT, Cut, 0) * CFrame.Angles(0, math.rad(12), math.rad(-8)) * Turned
+    const CyanRest = (Cut: number): CFrame => Float(CYAN_AT, Cut, 2) * CFrame.Angles(0, math.rad(-12), math.rad(8))
+    -- The red hand round the target, from its side: the hole in its back to the viewers, its fingers
+    -- level, pointing away from him, closed round the far side of it, Up off its ground
+    const Round = (Up: number): CFrame => There * CFrame.fromMatrix(Vector3.new(1.9 * TargetScale, TargetHeight - 0.5 * TargetScale + Up, 0.3 * TargetScale), -Vector3.yAxis, -Vector3.zAxis, Vector3.xAxis)
+    const GripUp = (Cut: number): number => {
+        if(Cut < Times.Lift) return 0
+        if(Cut < Times.Slam) return LIFT_HEIGHT * Along(Cut, Times.Lift, Times.Lifted)
+        const Fall = Clamp01((Cut - Times.Slam) / (Times.Slammed - Times.Slam))
+        return Lerp(LIFT_HEIGHT, -1.4 * TargetScale, Fall * Fall)
+    }
+    -- The red hand: where, whether closed, how big
+    const RedAt = (Cut: number): [CFrame, boolean, number] => {
+        if(Cut < Times.Grab or Cut >= Times.HandBack) return [RedRest(Cut), false, 1]
+        if(Cut < Times.Grabbed) {
+            -- Between his face and the viewers on its way
+            const Past = Round(0).Rotation + At(Vector3.new(5 * Scale, CasterHeight - 0.2 * Scale, 0))
+            if(Cut < Times.Passing) {
+                const Way = EaseOut(Clamp01((Cut - Times.Grab) / (Times.Passing - Times.Grab)))
+                return [RedRest(Cut):Lerp(Past, Way), false, Lerp(1, GRAB_SIZE, Way)]
+            }
+            return [Past:Lerp(Round(0), Clamp01((Cut - Times.Passing) / (Times.Grabbed - Times.Passing)) ^ 2.5), false, GRAB_SIZE]
+        }
+        if(Cut < Times.LetGo) {
+            return [Round(GripUp(Cut)) + (Cut < Times.Slam ? Shiver(Cut, 0.12) : Vector3.zero), true, GRAB_SIZE]
+        }
+        const Alpha = Along(Cut, Times.LetGo, Times.HandBack)
+        return [Round(GripUp(Times.LetGo)):Lerp(RedRest(Cut), Alpha), false, Lerp(GRAB_SIZE, 1, Alpha)]
+    }
+
+    -- The target: its root's place, and its pose. Standing, it faces him; down, on its back
+    const Stood = There * CFrame.new(0, TargetHeight, 0) * CFrame.Angles(0, math.pi, 0)
+    const Laid = There * CFrame.fromMatrix(Vector3.new(0, 0.55 * TargetScale, 0), Vector3.new(-1, 0, 0), Vector3.new(0, 0, -1), Vector3.new(0, -1, 0))
+    const FistHit = Times.Fist + Times.FistPunch + 0.12
+    const StepTarget = (Cut: number) => {
+        if(Cut < Times.RunFrom) {
+            PoseStandIn(TargetDouble, There * CFrame.new(0, TargetHeight, 0), CROUCH, CROUCH, 1, TargetScale)
+        } else if(Cut < Times.RunBack) {
+            const [Off, Way] = RunAt(Cut)
+            const Root = FloorAt(There * Off) + Vector3.new(0, TargetHeight, 0)
+            PoseStandIn(TargetDouble, CFrame.lookAt(Root, Root + Facing * Way), CROUCH, RunPose(Cut - Times.RunFrom), Clamp01((Cut - Times.RunFrom) / 0.14), TargetScale)
+        } else if(Cut < Times.Grab) {
+            -- Jarred by each bolt it holds off
+            const Held = Cut < Times.GuardTo - 0.2 ? Shiver(Cut, 0.05) : Vector3.zero
+            PoseStandIn(TargetDouble, Stood + Held, GUARD, STAND, Along(Cut, Times.GuardTo, Times.GuardTo + 0.35), TargetScale)
+        } else if(Cut < Times.Grabbed) {
+            -- Braced as the hand comes
+            PoseStandIn(TargetDouble, Stood, STAND, STAGGER, Along(Cut, Times.Grab, Times.Grab + 0.5), TargetScale)
+        } else if(Cut < Times.Slammed) {
+            const Held = Cut < Times.Slam ? Shiver(Cut, 0.12) : Vector3.zero
+            PoseStandIn(TargetDouble, Stood + Held + Vector3.new(0, GripUp(Cut), 0), STAGGER, GRIPPED, Clamp01((Cut - Times.Grabbed) / 0.12), TargetScale)
+        } else if(Cut < Times.WakeFrom) {
+            PoseStandIn(TargetDouble, Laid, DOWN, DOWN, 1, TargetScale)
+        } else if(Cut < FistHit) {
+            -- Stood up as Perseverance hits, held there by its spikes
+            const Alpha = Along(Cut, Times.WakeFrom, Times.WakeTo)
+            PoseStandIn(TargetDouble, Laid:Lerp(Stood, Alpha), DOWN, STAGGER, Alpha, TargetScale)
+        } else if(Cut < Times.LookFrom) {
+            PoseStandIn(TargetDouble, Laid, STAGGER, DOWN, Clamp01((Cut - FistHit) / 0.1), TargetScale)
+        } else {
+            -- Too hurt to get up: only its head, raised, trembling, to see what is coming
+            const Alpha = Along(Cut, Times.LookFrom + 0.2, Times.LookTo)
+            const Hit = Cut >= Times.Small
+            PoseStandIn(TargetDouble, Laid + Shiver(Cut, Hit ? 0.14 : 0.012 * Alpha), DOWN, LOOK, Alpha, TargetScale)
+        }
+    }
+
+    -- Justice's two hands in the air, kicked back by each shot; then his seven in the arch round
+    -- him, and gone to the target and back for Perseverance, in a ring all round it as the skill's
+    const PersCenter = There * Vector3.new(0, 2.5 * TargetScale, 0)
+    const PersWay = (Index: number): Vector3 => {
+        const Angle = math.pi / 2 + (Index - 0.5) * math.pi * 2 / HAND_COUNT
+        return Facing * Vector3.new(math.cos(Angle), Index % 2 == 0 ? 0.12 : -0.06, math.sin(Angle)).Unit
+    }
+    const SmallAt = (Index: number, Cut: number): CFrame => {
+        const Bob = Vector3.new(0, math.sin(Cut * 2 + Index) * 0.15, 0)
+        if(Cut < Times.JusticeGone) {
+            -- Since its own last shot
+            const Every = Times.ShotEvery * JUSTICE_HANDS
+            const Since = Cut - Times.ShotFrom - (Index - 1) * Times.ShotEvery
+            const Kick = Since >= 0 ? math.max(1 - (Since % Every) / 0.3, 0) : 0
+            const [Off] = RunAt(Cut)
+            return CFrame.lookAt(At(JusticeHand(Index) + Bob), There * (Off + Vector3.new(0, 1, 0))) * CFrame.new(0, 0, 1.6 * Kick)
+        }
+        const Pers = Cut - Times.Pers
+        if(Pers >= PERS_VANISH_AT and Cut < Times.PersBack) {
+            -- Out of sight between the two
+            if(Pers < PERS_APPEAR_AT) return Facing + At(Vector3.new(0, -300, 0))
+            const In = EaseOut(Clamp01((Pers - PERS_APPEAR_AT) / PERS_IN_TIME))
+            return PerseveranceHand(PersCenter, PersWay(Index), PERS_SIZE, Lerp(PERS_START_DISTANCE, PERS_HAND_DISTANCE, In))
+        }
+        const Where = At((ArchHand(Index) + Bob) * Scale)
+        const Upright = Facing * CFrame.Angles(0, 0, math.rad((Index - 4) * 9)) + Where
+        return Upright:Lerp(CFrame.lookAt(Where, ChestOf()), Along(Cut, Times.TurnRed, Times.SmallView))
+    }
+
+    -- One-offs, each as its time comes -----------------------------------------------------------
+
+    const Events: { At: number, Run: () => void, Keep: boolean }[] = []
+    -- Keep: done however late (what stays there after)
+    const On = (Time: number, Run: () => void, Keep: boolean = false) => {
+        Events:push({ At: Time, Run: Run, Keep: Keep })
+    }
+    -- The Ult's own Sound called Name, if there is one, heard from where Where is by then
+    -- PastEnd: not cut short as the cutscene ends. From: how far into it it starts
+    const Hear = (Name: string, Time: number, Where: () => Vector3, PastEnd: boolean = false, From: number = 0) => {
+        On(Time, () => {
+            const Found = UltSound(Name)
+            if(not Found) return
+            const Playing = PlaySound(Found, Where(), From + math.max(Now() - Time, 0))
+            if(not PastEnd) Heard:push(Playing)
+        })
+    }
+    -- Run again every Gap from From until To
+    const Every = (From: number, To: number, Gap: number, Run: () => void) => {
+        for(Time = From, To, Gap) On(Time, Run)
+    }
+    -- Going from From until To: Start begins it, and gives back what stops it
+    const During = (From: number, To: number, Start: () => Stop) => {
+        On(From, () => {
+            task.delay(math.max(To - Now(), 0), Start())
+        })
+    }
+    const AddSmall = (Index: number, Color: Color3, Size: number) => {
+        const Made = MakeHand(Index, SmallAt(Index, Now()), Color)
+        if(not Made) return
+        Made.Model:ScaleTo(Size)
+        SmallHands[Index] = Made
+    }
+
+    -- Justice: a bolt from a hand, into the ground behind the one running, or held off by its arms
+    -- The ground where one lands: broken open, glowing yellow, each HEAVY_EVERY-th much harder. It closes
+    -- again behind the one running
+    const Land = (To: Vector3, Heavy: boolean) => {
+        const Size = Heavy ? 1.6 : 1
+        Debris.Crater(To, Heavy ? [{ Radius: 2.2, Size: 1.2 }, { Radius: 3.7, Size: 1.6 }] : [{ Radius: 2, Size: 1.1 }], 1.5)
+        Debris.Spikes(To, Heavy ? 8 : 5, 5.5 * Size, YELLOW)
+        Debris.Rocks(To, { Count: Heavy ? 12 : 6, Small: 0.2, Big: 0.75 * Size, Out: 17 * Size, Up: 34 * Size, Wide: 1, Life: 1.3, Hot: YELLOW })
+        WaveRing(To, 11 * Size, 1.5 * Size, 0.35, YELLOW, 0.3)
+        Debris.Dust(To, 1.2, Heavy ? 8 : 4, 1.8 * Size, 3 * Size)
+        if(Heavy) Debris.Fissures(To, 0.6, 7, 5, 0.22, YELLOW, 1)
+    }
+    const Fire = (Index: number, Shot: number) => {
+        const From = SmallAt(Index, Shot).Position
+        const Held = Shot + BOLT_TIME > Times.Guard
+        const Side = math.random() * 2 - 1
+        const To = Held
+            ? There * (Vector3.new(Side * 0.8, TargetHeight + 0.4 + math.random(), 1.7) * TargetScale)
+            : FloorAt(There * BoltAt(Shot + BOLT_TIME, Side))
+        const Sound = FindPath(FindClassFolder("Sounds", "GTGaster"), "Justice/JusticeShoot")
+        if(Sound and Sound:IsA("Sound")) PlaySound(Sound, From)
+        const Way = CFrame.lookAt(From, To)
+        const Bolt = Glow(Enum.PartType.Block, YELLOW, Vector3.new(0.8, 0.8, 11), Way)
+        const Mesh = Instance.new("SpecialMesh")
+        Mesh.MeshType = Enum.MeshType.Sphere
+        Mesh.Parent = Bolt
+        Bolts:push(Bolt)
+        -- The flash at the hand
+        const Muzzle = Glow(Enum.PartType.Ball, Color3.fromRGB(255, 250, 170), Vector3.one * 1.8, CFrame.new(Way * Vector3.new(0, 0, -2)))
+        Bolts:push(Muzzle)
+        Tween(Muzzle, 0.09, { Size: Vector3.one * 0.4, Transparency: 1 })
+        task.delay(0.1, () => Muzzle:Destroy())
+        Tween(Bolt, BOLT_TIME, { CFrame: Way.Rotation + To - Way.LookVector * 5 }, Enum.EasingStyle.Linear)
+        task.delay(BOLT_TIME, () => {
+            Bolt:Destroy()
+            if(Ended) return
+            if(Held) {
+                Sparks(To, -Way.LookVector, Color3.fromRGB(255, 235, 110))
+                Seen?.Jolt(0.8, 0.06)
+                -- What it holds off goes into the ground round its feet
+                Debris.Rocks(Spot, { Count: 3, Small: 0.12, Big: 0.5, Out: 14, Up: 24, Wide: 1.8 * TargetScale, Life: 1, Hot: YELLOW })
+                Debris.Dust(Spot, 1.6 * TargetScale, 2, 1.8, 3)
+                return
+            }
+            const Heavy = math.floor((Shot - Times.ShotFrom) / Times.ShotEvery + 0.5) % HEAVY_EVERY == 0
+            Land(To, Heavy)
+            const Inner = Glow(Enum.PartType.Ball, WHITE, Vector3.one, CFrame.new(To))
+            const Outer = Glow(Enum.PartType.Ball, YELLOW, Vector3.one, CFrame.new(To))
+            Tween(Inner, 0.15, { Size: Vector3.one * 2.6, Transparency: 1 })
+            Tween(Outer, 0.15, { Size: Vector3.one * 4, Transparency: 1 })
+            task.delay(0.3, () => {
+                Inner:Destroy()
+                Outer:Destroy()
+            })
+            if(Shot < Times.Cast) Seen?.Jolt(Heavy ? 2.4 : 1.2, 0.08)
+        })
+    }
+    for(i = 1, JUSTICE_HANDS) On(Times.JusticeHands + (i - 1) * 0.15, () => AddSmall(i, YELLOW, JUSTICE_SIZE))
+    for(i = 1, SHOTS) {
+        const Shot = Times.ShotFrom + (i - 1) * Times.ShotEvery
+        On(Shot, () => Fire((i - 1) % JUSTICE_HANDS + 1, Shot))
+    }
+    On(Times.JusticeGone, DropSmall, true)
+    -- The ground giving way under it as it holds them off
+    const GuardTime = Times.GuardTo - Times.Guard
+    On(Times.Guard, () => {
+        Debris.Crater(Spot, [{ Radius: 3.2 * TargetScale, Size: 1.1 }, { Radius: 5 * TargetScale, Size: 1.5 }], GuardTime + 0.6)
+        Debris.Fissures(Spot, 1.2 * TargetScale, 10, 7, 0.2, YELLOW, GuardTime)
+    })
+    -- Dust off its feet as it runs
+    Every(Times.RunFrom, Times.RunOut, 0.09, () => {
+        const [Off] = RunAt(Now())
+        Debris.Dust(There * Off, 0.5, 3, 1.5, 1.2)
+        Debris.Rocks(There * Off, { Count: 2, Small: 0.12, Big: 0.35, Out: 9, Up: 16, Wide: 0.5, Life: 0.8 })
+    })
+
+    -- His lines, for everyone else: as chat messages, over his head
+    if(not ViewerHere) {
+        for(const Line of ULT_LINES) {
+            On(Line.At, () => {
+                if(not Caster) return
+                -- The server put out what is over a hidden one's head
+                const Speech = Caster:FindFirstChild("Head")?:FindFirstChild("Speech")
+                if(Speech and Speech:IsA("BillboardGui")) Speech.Enabled = true
+                SayOver(Caster, Line.Text, GTGasterConfig.Chat.Color, GTGasterConfig.Chat.Sound)
+            })
+        }
+    }
+
+    for(const Snap of ULT_SNAPS) Hear("Snap", Snap, HandOf)
+    On(Times.Clench + 0.1, () => {
+        for(const Way of [Vector3.xAxis, -Vector3.xAxis, Vector3.zAxis, -Vector3.zAxis]) Sparks(HandOf(), (Way + Vector3.yAxis).Unit * 0.6, PURPLE)
+        Seen?.Jolt(1.5, 0.15)
+    })
+    -- His shout, and all that comes with it up to the giant blaster, in one sound
+    Hear("Roar", ULT_SOUNDS.Roar, () => CasterAt.Position)
+    -- What he holds in, rising round him in the dark; his shout breaking the ground he stands on
+    During(Times.Dark, Times.Wide, () => Debris.Motes(Origin.Position, 6 * Scale, 11 * Scale, 40, 0.07 * Scale, PURPLE))
+    On(Times.Rage, () => {
+        Debris.Crater(Origin.Position, [{ Radius: 5 * Scale, Size: 1.7 }, { Radius: 8 * Scale, Size: 2.3 }])
+        Debris.Rocks(Origin.Position, { Count: 26, Small: 0.2, Big: 1.2, Out: 20, Up: 52, Wide: 5 * Scale, Life: 2.4 })
+        Debris.Dust(Origin.Position, 4 * Scale, 14, 5, 12)
+        Seen?.Flash(WHITE, 0.55, 0.25)
+        Seen?.Jolt(7, 0.5)
+    })
+    On(Times.Eyes, () => {
+        Seen?.Flash(PURPLE, 0.7, 0.4)
+        Seen?.Jolt(2, 0.5)
+    })
+    On(Times.Wave, () => {
+        DarkWave(Origin.Position)
+        Debris.Ripple(Origin.Position, 8 * Scale, 58, 3)
+        Debris.Fissures(Origin.Position, 3 * Scale, 34, 9, 0.4, PURPLE)
+        Seen?.Jolt(6, 0.7)
+    })
+    for(i = 1, HAND_COUNT) {
+        On(Times.Hands + (i - 1) * Times.HandGap, () => {
+            AddSmall(i, PURPLE, Scale * 1.15)
+        }, true)
+    }
+
+    -- The giants, each out of a pillar of light as the colours turn over
+    const Arrive = (Local: Vector3, Width: number, Color: Color3, Strength: number) => {
+        const Under = At(Vector3.new(Local.X, 0, Local.Z))
+        LightPillar(Under, Width, Color)
+        Debris.Crater(Under, [{ Radius: Width * 0.36, Size: Width * 0.15 }])
+        Debris.Fissures(Under, Width * 0.3, Width * 0.8, 6, Width * 0.022, Color)
+        Debris.Rocks(Under, { Count: 26, Small: 0.5, Big: Width * 0.12, Out: Width * 1.3, Up: 78, Wide: Width * 0.35, Life: 2.6, Hot: Color })
+        Debris.Dust(Under, Width * 0.35, 12, Width * 0.4, Width * 0.6)
+        Seen?.Invert()
+        Seen?.Jolt(Strength, 0.5)
+    }
+    On(Times.GiantView, () => {
+        Floating = MakeStones(Origin)
+    }, true)
+    On(Times.Red, () => Arrive(RED_AT, 24, RED, 5))
+    On(Times.Red + 0.08, () => {
+        RedHand = MakeGiantHand(RedRest(Now()), RED)
+    }, true)
+    On(Times.Cyan, () => Arrive(CYAN_AT, 24, CYAN, 5))
+    On(Times.Cyan + 0.08, () => {
+        CyanHand = MakeGiantHand(CyanRest(Now()), CYAN)
+    }, true)
+    On(Times.Blaster, () => Arrive(BLASTER_AT, 42, Color3.fromRGB(190, 110, 255), 8))
+    On(Times.Blaster + 0.04, () => {
+        Blaster = MakeGiantBlaster(Float(BLASTER_AT, Now(), 4))
+    }, true)
+    On(Times.BlasterEyes, () => {
+        if(Blaster) LightBlaster(Blaster, false, 0.1)
+    }, true)
+    On(Times.Shock, () => {
+        Shockwave(Origin.Position, Color3.fromRGB(190, 150, 255))
+        Debris.Ripple(Origin.Position, 9 * Scale, 74, 4.4)
+        Debris.Rocks(Origin.Position, { Count: 44, Small: 0.4, Big: 2.4, Out: 60, Up: 62, Wide: 14, Life: 2.8 })
+        Seen?.Flash(Color3.fromRGB(225, 205, 255), 0.35, 0.5)
+        Seen?.Jolt(13, 1.1)
+    })
+    On(Times.Shock, () => {
+        RemoveCracks = MakeCracks(Origin.Position, 46)
+    }, true)
+
+    -- Lightning off the giant blaster, down to the ground behind him
+    const Strike = (Color: Color3) => {
+        if(not Blaster) return
+        const Angle = math.random() * math.pi
+        const Out = 12 + math.random() * 22
+        const Where = FloorAt(At(Vector3.new(math.cos(Angle) * Out, 0, math.sin(Angle) * Out)))
+        Debris.Lightning(Blaster.Root.Position, Where, Color, 0.55)
+        Debris.Rocks(Where, { Count: 5, Small: 0.25, Big: 1, Out: 16, Up: 38, Wide: 1, Life: 1.6, Hot: Color })
+    }
+    Every(Times.Shock + 0.35, Times.Grab, 0.22, () => Strike(Color3.fromRGB(190, 110, 255)))
+
+    -- Grabbed, lifted, slammed
+    const Impact = (Strength: number) => {
+        const Under = workspace:Raycast(Spot + Vector3.new(0, 5, 0), Vector3.new(0, -11, 0), Params)?.Instance
+        PlayImpactEffect("Ground", CFrame.lookAt(Spot, Spot + Vector3.yAxis), Under and Under:IsA("BasePart") ? Under : nil)
+        Seen?.Jolt(Strength, 0.35)
+    }
+    Hear("Grab", ULT_SOUNDS.Grab, ChestOf)
+    Hear("Slam", ULT_SOUNDS.Slam, () => Spot)
+    On(Times.Grabbed - 0.08, () => {
+        Seen?.Jolt(5, 0.2)
+        Debris.Dust(Spot, 2, 10, 4, 7)
+        Debris.Rocks(Spot, { Count: 12, Small: 0.2, Big: 0.9, Out: 18, Up: 34, Wide: 2.5, Life: 2 })
+    })
+    -- Bits of the ground pulled up after it
+    Every(Times.Lift, Times.Lifted, 0.07, () => Debris.Rocks(Spot, { Count: 3, Small: 0.15, Big: 0.7, Out: 7, Up: 48, Wide: 2.5, Life: 1.6 }))
+    On(Times.Slammed, () => {
+        Impact(14)
+        Debris.Crater(Spot, [{ Radius: 7.5, Size: 2.2 }, { Radius: 10.5, Size: 3 }])
+        Debris.Ripple(Spot, 14, 46, 3.2)
+        Debris.Fissures(Spot, 3, 22, 8, 0.34, RED)
+        Debris.Rocks(Spot, { Count: 58, Small: 0.3, Big: 2.2, Out: 46, Up: 70, Wide: 4, Life: 3.5, Hot: RED })
+        Debris.Dust(Spot, 5, 18, 9, 18)
+        WaveRing(Spot, 95, 10, 0.8, WHITE, 0.3)
+        Seen?.Flash(WHITE, 0.4, 0.25)
+    })
+
+    -- Perseverance: gone from round him, there round the target, the spikes out and in, and back
+    const BurstAll = () => {
+        for(i = 1, HAND_COUNT) {
+            const Item = SmallHands[i] as Hand | nil
+            if(Item) SpawnBurst(Item.Model, 0.4, true, i == 1)
+        }
+    }
+    const Spike = (Index: number, Out: boolean) => {
+        const Item = SmallHands[Index] as Hand | nil
+        if(Item) SetSpike(Item.Model, Out)
+    }
+    Hear("Clench", ULT_SOUNDS.Clench, HandOf)
+    Hear("Spikes", ULT_SOUNDS.Spikes, () => PersCenter)
+    On(Times.Pers + PERS_VANISH_AT - 0.02, BurstAll)
+    On(Times.Pers + PERS_APPEAR_AT + 0.02, BurstAll)
+    for(i = 1, HAND_COUNT) {
+        On(Times.Pers + PERS_SPIKE_AT + (i - 1) * PERS_SPIKE_GAP, () => Spike(i, true))
+        On(Times.SpikesIn, () => Spike(i, false), true)
+    }
+    On(Times.Pers + PERS_SPIKE_AT + 0.08, () => {
+        Seen?.Jolt(6, 0.2)
+        for(i = 1, HAND_COUNT) Sparks(PersCenter, PersWay(i), PURPLE)
+        Debris.Rocks(Spot, { Count: 14, Small: 0.2, Big: 0.9, Out: 24, Up: 34, Wide: 3, Life: 2, Hot: PURPLE })
+        Debris.Dust(Spot, 3, 10, 4, 8)
+    })
+    On(Times.PersBack + 0.02, BurstAll)
+
+    -- FistDown
+    On(Times.Fist, () => {
+        NextFistId -= 1
+        FistId = NextFistId
+        const Top = Spot + Vector3.new(0, FIST_HEIGHT, 0)
+        PlayFist(FistId, CFrame.lookAt(Top, Spot, Facing * Vector3.xAxis), StartedAt + Times.Fist, { Punch: Times.FistPunch, PunchTime: Times.FistPunchTime, Distance: FIST_HEIGHT - FIST_REST, Gone: Times.FistGone }, 1)
+    })
+    Hear("Fist", ULT_SOUNDS.Fist, () => Spot)
+    On(FistHit, () => {
+        Impact(16)
+        Seen?.Invert()
+        Debris.Crater(Spot, [{ Radius: 14, Size: 3.8 }, { Radius: 18.5, Size: 4.6 }])
+        Debris.Ripple(Spot, 23, 62, 4.2)
+        Debris.Fissures(Spot, 8, 30, 9, 0.5, PURPLE)
+        Debris.Rocks(Spot, { Count: 70, Small: 0.4, Big: 3, Out: 62, Up: 84, Wide: 8, Life: 3.8, Hot: PURPLE })
+        Debris.Dust(Spot, 8, 22, 12, 24)
+        WaveRing(Spot, 130, 14, 0.9, WHITE, 0.25)
+    })
+
+    -- Everything red, then the beams
+    Hear("TurnRed", ULT_SOUNDS.TurnRed, () => CasterAt.Position)
+    Hear("SmallBeams", ULT_SOUNDS.SmallBeams, () => CasterAt.Position)
+    Hear("GiantBeams", ULT_SOUNDS.GiantBeams, () => CasterAt.Position)
+    for(const Again of ULT_BEAM_SOUNDS) Hear("GiantBeams", Again, () => CasterAt.Position, false, BEAM_SOUND_FROM)
+    On(Times.TurnRed, () => {
+        for(i = 1, HAND_COUNT) {
+            const Part = (SmallHands[i] as Hand | nil)?.Model:FindFirstChild("ChargeSpot")
+            if(not Part or not Part:IsA("BasePart")) continue
+            Tween(Part, 0.4, { Color: RED })
+            const Light = Part:FindFirstChildOfClass("PointLight")
+            if(Light) Tween(Light, 0.4, { Color: RED })
+        }
+        if(CyanHand) ColorGiantHand(CyanHand, RED)
+        if(Blaster) LightBlaster(Blaster, true, 0.6)
+        Debris.Tint(RED)
+        Seen?.Flash(RED, 0.6, 0.6)
+        Seen?.Jolt(4, 0.6)
+    }, true)
+    -- Embers off the whole of the ground, until the end
+    During(Times.TurnRed, Times.Final, () => Debris.Motes(Origin.Position:Lerp(Spot, 0.4), 42, 26, 70, 0.22, RED))
+    -- The light drawn into the giants as they charge, and lightning off the blaster
+    During(Times.GiantCharge, Times.Giant, () => Debris.Gather(() => RedHand?.Root.Position ?? At(RED_AT), 20, 20, 0.28, RED))
+    During(Times.GiantCharge, Times.Giant, () => Debris.Gather(() => CyanHand?.Root.Position ?? At(CYAN_AT), 20, 20, 0.28, RED))
+    During(Times.GiantCharge, Times.Giant, () => Debris.Gather(() => Blaster?.Root.Position ?? At(BLASTER_AT), 34, 34, 0.45, RED))
+    Every(Times.GiantCharge, Times.Final, 0.14, () => Strike(RED))
+    -- The ground where the beams land
+    On(Times.Small + 0.1, () => {
+        Debris.Fissures(Spot, 2, 18, 7, 0.32, RED)
+        Debris.Dust(Spot, 4, 12, 6, 12)
+    })
+    Every(Times.Small + 0.1, Times.Giant, 0.12, () => {
+        Debris.Rocks(Spot, { Count: 5, Small: 0.2, Big: 1.1, Out: 26, Up: 44, Wide: 2.5, Life: 1.5, Hot: RED })
+        for(_ = 1, 2) {
+            const Angle = math.random() * math.pi * 2
+            Sparks(Spot + Vector3.new(0, 1, 0), Vector3.new(math.cos(Angle), 0.5, math.sin(Angle)).Unit, RED)
+        }
+    })
+    On(Times.Giant + 0.06, () => {
+        Debris.Crater(Spot, [{ Radius: 24, Size: 5.4 }])
+        Debris.Fissures(Spot, 10, 40, 10, 0.65, RED)
+        Debris.Ripple(Spot, 12, 60, 4.6)
+        Debris.Dust(Spot, 10, 18, 12, 26)
+    })
+    During(Times.Giant + 0.06, Times.Final, () => Debris.Blaze(Spot + Vector3.new(0, 2, 0), 17, RED))
+    Every(Times.Giant + 0.06, Times.Final, 0.07, () => Debris.Rocks(Spot, { Count: 6, Small: 0.4, Big: 2.4, Out: 58, Up: 78, Wide: 8, Life: 1.6, Hot: RED }))
+    Every(Times.Giant + 0.4, Times.Final, 0.35, () => {
+        WaveRing(Spot, 85, 9, 0.6, RED, 0.35)
+        Debris.Ripple(Spot, 28, 58, 3.6)
+        Debris.Dust(Spot, 9, 10, 10, 24)
+    })
+    const Beam = (From: Vector3, Width: number, Time: number, Fired: number) => {
+        const To = Spot + Vector3.new(0, 1.2, 0)
+        StopBeams:push(DrawBeam(CFrame.lookAt(From, To), StartedAt + Fired, { Fire: 0, Hold: Time, Beam: Time, Grow: 0.12 }, (To - From).Magnitude + BEAM_PAST, Width))
+    }
+    On(Times.Small, () => {
+        for(i = 1, HAND_COUNT) {
+            const Item = SmallHands[i] as Hand | nil
+            if(Item) Beam(Item.Root.Position, SMALL_WIDTH, Times.Final - Times.Small, Times.Small)
+        }
+        Seen?.Flash(RED, 0.5, 0.3)
+        Seen?.Jolt(6, 0.9)
+    })
+    On(Times.Giant, () => {
+        if(RedHand) Beam((RedHand.Root.CFrame * CFrame.new(0, 0, 1.5)).Position, HAND_WIDTH, Times.GiantTime, Times.Giant)
+        if(CyanHand) Beam((CyanHand.Root.CFrame * CFrame.new(0, 0, -1.5)).Position, HAND_WIDTH, Times.GiantTime, Times.Giant)
+        if(Blaster) Beam(Blaster.Root.Position + (Spot - Blaster.Root.Position).Unit * 10, BLASTER_WIDTH, Times.GiantTime, Times.Giant)
+        Seen?.Flash(WHITE, 0.1, 0.5)
+        Seen?.Jolt(7, Times.GiantTime)
+    })
+    Hear("Explosion", ULT_SOUNDS.Explosion, () => Spot, true)
+    On(Times.Final, () => {
+        Seen?.Flash(WHITE, 0, 0.6)
+        Seen?.Jolt(12, 0.5)
+        Blast(Spot, RED)
+        Debris.Ripple(Spot, 10, 80, 5)
+        Debris.Rocks(Spot, { Count: 90, Small: 0.4, Big: 3.4, Out: 74, Up: 105, Wide: 12, Life: 3, Hot: RED })
+        Debris.Dust(Spot, 10, 24, 15, 30)
+        DropStandIn(TargetDouble)
+        if(Target) SetLocalHidden(Target, 0)
+        DropSmall()
+        DropGiants(false)
+    }, true)
+    table.sort(Events, (A, B) => A.At < B.At)
+
+    -- Every frame --------------------------------------------------------------------------------
+
+    let NextEvent = 1
+    let WasUnlit = false
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Finish()
+            return
+        }
+        while(NextEvent <= Events.length and Cut >= Events[NextEvent].At) {
+            const Event = Events[NextEvent]
+            NextEvent += 1
+            if(Event.Keep or Cut - Event.At < LATE) Event.Run()
+        }
+        if(Caster) SetLocalHidden(Caster, CasterDouble.Model ? 1 : 0)
+        const [From, To, Alpha] = PoseAt(CASTER_KEYS, Cut)
+        -- Trembling as it all charges
+        const Charging = (Cut >= Times.Dark and Cut < Times.Wave) or (Cut >= Times.GiantCharge and Cut < Times.Final)
+        PoseStandIn(CasterDouble, CasterAt + (Charging ? Shiver(Cut, 0.03) : Vector3.zero), From, To, Alpha, Scale)
+        if(Cut < Times.Final) {
+            if(Target) SetLocalHidden(Target, TargetDouble.Model ? 1 : 0)
+            StepTarget(Cut)
+        }
+        -- His face dark but for his eyes as they are seen near: the light of the hands and the blaster
+        -- off it, for the viewers
+        const Unlit = Seen ~= nil and Cut >= Times.EyesView and Cut < Times.LookFrom
+        if(Unlit ~= WasUnlit) {
+            WasUnlit = Unlit
+            const Lit: (Instance | nil)[] = [RedHand?.Open.Model, RedHand?.Fist.Model, CyanHand?.Open.Model, CyanHand?.Fist.Model, Blaster?.Model]
+            for(i = 1, HAND_COUNT) Lit[5 + i] = (SmallHands[i] as Hand | nil)?.Model
+            for(i = 1, 5 + HAND_COUNT) {
+                const Model = Lit[i]
+                if(not Model) continue
+                for(const [_, Light] of ipairs(Model:GetDescendants())) {
+                    if(Light:IsA("PointLight")) Light.Enabled = not Unlit
+                }
+            }
+        }
+        Eyes.Step(HeadOf(), HollowAt(Cut), EyesAt(Cut), Cut >= Times.EyesView)
+
+        const [PalmColor, Bright] = PalmAt(Cut)
+        Palm.CFrame = CFrame.new(HandOf())
+        Palm.Color = PalmColor
+        Palm.Transparency = Bright > 0 and Cut < Times.Final ? 0.25 : 1
+        Palm.Size = Vector3.one * (0.3 + 0.35 * Bright) * Scale
+        PalmLight.Color = PalmColor
+        PalmLight.Brightness = Cut < Times.Final ? 5 * Bright : 0
+
+        for(i = 1, HAND_COUNT) {
+            const Item = SmallHands[i] as Hand | nil
+            if(Item) Item.Root.CFrame = SmallAt(i, Cut)
+        }
+        Floating?.Step(Cut - Times.GiantView)
+        -- Turned onto the target, and pushed back a little by their own beams
+        const Aim = Along(Cut, Times.GiantCharge, Times.Giant)
+        const Firing = Cut >= Times.Giant ? EaseOut(Clamp01((Cut - Times.Giant) / 0.2)) : 0
+        const Rage = Firing > 0 ? Shiver(Cut, 0.3) : Vector3.zero
+        const Aimed = (Rest: CFrame, Turn: CFrame): CFrame => {
+            const Way = CFrame.lookAt(Rest.Position, Spot)
+            return Rest:Lerp(Way * Turn, Aim) - Way.LookVector * (2.5 * Firing) + Rage
+        }
+        if(RedHand) {
+            const [Where, Closed, Size] = RedAt(Cut)
+            PoseGiantHand(RedHand, Aimed(Where, Turned), Closed, Size)
+        }
+        if(CyanHand) PoseGiantHand(CyanHand, Aimed(CyanRest(Cut), CFrame.identity), false, 1)
+        if(Blaster) {
+            const Rest = Float(BLASTER_AT, Cut, 4)
+            const Down = CFrame.lookAt(Rest.Position, Spot)
+            PoseGiantBlaster(Blaster, Rest:Lerp(Down, Aim * 0.7) * CFrame.new(0, 0, 3 * Firing) + Rage, Along(Cut, Times.GiantCharge, Times.GiantCharge + 0.7))
+        }
+    })
+}

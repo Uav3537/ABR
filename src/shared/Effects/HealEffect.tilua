@@ -1,0 +1,104 @@
+import { AssetModels } from "../Common/AssetFolders"
+import { EffectsFolder } from "../Common/Folders"
+import { InRange } from "./EffectParts"
+
+-- A heal as each client sees it (server/Combat/Heal), as the original's: a green neon copy of
+-- the one healed over every part of them that shows (its CharacterEffects.createoverlay, sent
+-- as CharEffectRemote 3 with "Heal"), held a moment and faded, and green "+"s bursting out of
+-- their root with a green ring spreading (its HumanoidRootPart's Health and Health2 emitters,
+-- emitted as it heals). That alone: a skill that heals adds its own sound or number
+
+const TweenService = game:GetService("TweenService")
+
+const COLOR = Color3.new(0, 1, 0)
+-- The copy: OVERLAY_TRANSPARENCY, each part OVERLAY_GROW times its own size, held OVERLAY_HOLD
+-- then faded over OVERLAY_FADE (Linear), as the original's heal sends (0.1, 0.5, "Heal", 0.2)
+const OVERLAY_TRANSPARENCY = 0.5
+const OVERLAY_GROW = 1.025
+const OVERLAY_HOLD = 0.1
+const OVERLAY_FADE = 0.2
+-- A part with this attribute is never copied (the original's)
+const DONT_RENDER = "DontRender"
+
+-- The burst: these emitters (Assets.Models.Effects, the original's ReplicatedStorage.Effects),
+-- each letting off its EmitCount attribute's worth at once
+const BURST = ["Health", "Health2"]
+const BURST_COUNT = 20
+
+-- The copy over each character showing one now: a heal again meanwhile starts it over
+const Overlays: { [Model]: Model } = {}
+
+-- A green copy of every part of Character that shows, welded on
+function Overlay(Character: Model): Model {
+    Overlays[Character]?:Destroy()
+    const Copy = Instance.new("Model")
+    Copy.Name = "HealOverlay"
+    for(const [_, Part] of ipairs(Character:GetDescendants())) {
+        if(not Part:IsA("BasePart") or Part.Name == "HumanoidRootPart" or Part.Transparency >= 1) continue
+        if(Part:GetAttribute(DONT_RENDER) ~= nil) continue
+        const Piece = Part:Clone()
+        for(const [_, Child] of ipairs(Piece:GetChildren())) {
+            if(not Child:IsA("SpecialMesh")) Child:Destroy()
+        }
+        Piece.Anchored = false
+        Piece.CanCollide = false
+        Piece.CanQuery = false
+        Piece.CanTouch = false
+        Piece.CastShadow = false
+        Piece.Massless = true
+        Piece.Color = COLOR
+        Piece.Material = Enum.Material.Neon
+        Piece.Transparency = OVERLAY_TRANSPARENCY
+        const Mesh = Piece:FindFirstChildOfClass("SpecialMesh")
+        if(Mesh) {
+            Mesh.TextureId = ""
+            Mesh.Scale = Mesh.Scale * OVERLAY_GROW
+        } else {
+            Piece.Size = Piece.Size * OVERLAY_GROW
+        }
+        if(Piece:IsA("MeshPart")) Piece.TextureID = ""
+        Piece.CFrame = Part.CFrame
+        const Weld = Instance.new("WeldConstraint")
+        Weld.Part0 = Part
+        Weld.Part1 = Piece
+        Weld.Parent = Piece
+        Piece.Parent = Copy
+    }
+    Copy.Parent = EffectsFolder
+    Overlays[Character] = Copy
+    return Copy
+}
+
+-- The "+"s and the ring out of Root, each emitter put on it and gone once its last is
+function Burst(Root: BasePart) {
+    const Effects = AssetModels:FindFirstChild("Effects")
+    if(not Effects) return
+    for(const Name of BURST) {
+        const Template = Effects:FindFirstChild(Name)
+        if(not Template or not Template:IsA("ParticleEmitter")) continue
+        const Emitter = Template:Clone()
+        Emitter.Enabled = false
+        Emitter.Parent = Root
+        const Count = Emitter:GetAttribute("EmitCount")
+        Emitter:Emit(typeof Count == "number" ? Count as number : BURST_COUNT)
+        task.delay(Emitter.Lifetime.Max, () => Emitter:Destroy())
+    }
+}
+
+-- Character healed
+export function PlayHealEffect(Character: Model) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart") or not InRange(Root.Position)) return
+    Burst(Root)
+    const Copy = Overlay(Character)
+    task.delay(OVERLAY_HOLD, () => {
+        if(Copy.Parent == nil) return
+        for(const [_, Piece] of ipairs(Copy:GetChildren())) {
+            if(Piece:IsA("BasePart")) TweenService:Create(Piece, TweenInfo.new(OVERLAY_FADE, Enum.EasingStyle.Linear), { Transparency: 1 }):Play()
+        }
+        task.delay(OVERLAY_FADE, () => {
+            Copy:Destroy()
+            if(Overlays[Character] == Copy) Overlays[Character] = nil
+        })
+    })
+}

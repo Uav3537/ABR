@@ -1,0 +1,54 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- The shield and sword GTFrisk holds, as the original's: Models GTShield and GTSword
+-- (Assets.Models.GTFrisk), each an invisible Attach part welded to its mesh, the Attach jointed
+-- to an arm by a Motor6D at nothing (shield on the left arm, sword on the right), so his
+-- animations move them. Put in before the character is scaled, so they scale with him
+
+-- Each weapon's Model name and the arm it is jointed to, as the original's
+const WEAPONS: { Name: string, Arm: string }[] = [
+    { Name: "GTShield", Arm: "Left Arm" },
+    { Name: "GTSword", Arm: "Right Arm" },
+]
+
+-- Puts Name's Model in Character, jointed to Arm, once. Until Studio has the model, it holds none
+function Attach(Character: Model, Folder: Instance, Name: string, ArmName: string) {
+    if(Character:FindFirstChild(Name)) return
+    const Template = Folder:FindFirstChild(Name)
+    if(not Template or not Template:IsA("Model")) return
+    const Arm = Character:FindFirstChild(ArmName)
+    if(not Arm or not Arm:IsA("BasePart")) return
+    const Weapon = Template:Clone()
+    const Main = Weapon:FindFirstChild("Attach")
+    if(not Main or not Main:IsA("BasePart")) {
+        Weapon:Destroy()
+        return
+    }
+    for(const [_, Part] of ipairs(Weapon:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = false
+        Part.Massless = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+    }
+    Main.CFrame = Arm.CFrame
+    -- As the original's: <Arm>.Motor6D, from the arm to Attach, both at nothing
+    const Joint = Instance.new("Motor6D")
+    Joint.Part0 = Arm
+    Joint.Part1 = Main
+    Joint.Parent = Arm
+    Weapon.Parent = Character
+}
+
+export function AttachWeapons(Character: Model) {
+    const Folder = AssetModels:FindFirstChild("GTFrisk")
+    if(not Folder) return
+    for(const [_, Weapon] of ipairs(WEAPONS)) Attach(Character, Folder, Weapon.Name, Weapon.Arm)
+}
+
+-- What he holds in a phase: from the second, the sword alone, as the original's (seen live: its
+-- GTShield goes as he comes into it). His clients fade it out first (shared/SkillEffects/GTFrisk/Awakening)
+export function PhaseWeapons(Character: Model, Phase: number) {
+    if(Phase >= 2) Character:FindFirstChild("GTShield")?:Destroy()
+}

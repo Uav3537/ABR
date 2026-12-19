@@ -1,0 +1,646 @@
+import type { BodyPose } from "../GTGaster/CounterTimeline"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+
+-- XTFrisk's SoulRip (Overwrite3, ABR's own), shared by the server (server/Skills/XTFrisk/SoulRip),
+-- which holds both and kicks, and every client (shared/SkillEffects/XTFrisk/SoulRipEffect), which
+-- shows it with stand-ins. Times are seconds from the warning's end. Places are in studs at scale 1,
+-- from the ground under the caster (Origin), facing the target: X right, Y up, Z back, so the target
+-- is toward -Z. The same places hold in the black ball. The story is the user's, its staging redone
+-- (2026-12-20) so each step is its own:
+--   he crouches a way off, his hand drawn back, and is on it in one dash; a palm from its chest time
+--   slows, then the hand goes right through it (Thrust), held on red;
+--   it clutches his arm; he tugs twice (Tug, Pull), the soul coming with the second, and tears it
+--   free (Out); it drops to its knees;
+--   he looks at the soul, it reaching up for it, and throws it down; his foot comes down on it
+--   (Stomp), it holds, squashed and cracking, and gives (Shatter);
+--   he turns his back on it, then whips round into the kick (Kick), held until Launch
+
+export const XTFriskSoulRipTimes = {
+    Dash: 0.8,
+    -- He is before it, his hand a palm from its chest: slow motion until the last REACH_SNAP
+    Reach: 1.08,
+    Thrust: 2.2,
+    CritEnd: 2.95,
+    Tug: 3.3,
+    -- The second tug, the soul coming with it, then the tear, and it free
+    Pull: 3.75,
+    Rip: 4.15,
+    Out: 4.3,
+    -- The soul held up, then thrown down
+    Raise: 5.45,
+    Release: 5.8,
+    Land: 5.95,
+    -- His foot up, then down on it; it gives at Shatter
+    Lift: 6.4,
+    Stomp: 6.8,
+    Shatter: 7.6,
+    -- His back turned on it, then the kick wound up, and landing: both frozen on it (a hit stop,
+    -- still in the black) until Launch, when it is back in the world and the target is sent off
+    Turn: 8.25,
+    Whip: 8.95,
+    Kick: 9.15,
+    Launch: 9.75,
+    -- The camera goes back where it was; at End he can act
+    Return: 10.3,
+    End: 10.7,
+}
+const Times = XTFriskSoulRipTimes
+
+-- The last of his reach, back at full speed
+export const REACH_SNAP = 0.1
+-- How long his foot takes from the squashed soul to the ground as it gives
+const SHATTER_DROP = 0.05
+
+-- How far before him the target stands, in the cutscene and as it is kicked
+export const KICK_DISTANCE = 2.6
+-- How far back he dashes from
+export const DASH_FROM = 6.5
+-- His root to his left of the target's, so his right hand meets its chest
+const SIDE = -0.6
+-- Where the thrown soul lands, on the ground
+export const SOUL_FLOOR = Vector3.new(-0.1, 0, -1.5)
+
+-- Each R15 joint's turn in degrees (X, Y, Z): +X swings a limb forward (and tips the torso back, the
+-- head up; LowerTorso's tips the legs with it), +Y turns left, +Z takes the right arm or leg out to
+-- his right, whether hanging or raised (a left one out to his left with -Z). How high the body is
+-- comes from its legs (Grounded): the lowest foot or knee is always on the ground
+function J(X: number, Y: number, Z: number): BodyPose[string] {
+    return { Turn: Vector3.new(X, Y, Z), Move: Vector3.zero }
+}
+
+-- Pose with each foot it says nothing of kept level, whatever its leg does
+function Level(Pose: BodyPose): BodyPose {
+    const Turn = (Joint: string): number => (Pose[Joint] as BodyPose[string] | nil)?.Turn.X ?? 0
+    const Whole: BodyPose = { ...Pose }
+    for(const Side of ["Right", "Left"]) {
+        const Foot = `${Side}Foot`
+        if(Whole[Foot]) continue
+        Whole[Foot] = J(math.clamp(-Turn("LowerTorso") - Turn(`${Side}UpperLeg`) - Turn(`${Side}LowerLeg`), -60, 60), 0, 0)
+    }
+    return Whole
+}
+
+const STAND: BodyPose = {
+    RightUpperArm: J(-4, 0, 8),
+    LeftUpperArm: J(-4, 0, -8),
+    RightUpperLeg: J(0, 0, 4),
+    LeftUpperLeg: J(0, 0, -4),
+}
+-- Low, his right hand drawn back
+const CROUCHED: BodyPose = {
+    UpperTorso: J(-26, -34, 0),
+    Head: J(20, 32, 0),
+    RightUpperArm: J(-58, 0, 26),
+    RightLowerArm: J(70, 0, 0),
+    LeftUpperArm: J(62, 0, -8),
+    LeftLowerArm: J(50, 0, 0),
+    RightUpperLeg: J(-22, 0, 8),
+    RightLowerLeg: J(-48, 0, 0),
+    LeftUpperLeg: J(66, 0, -8),
+    LeftLowerLeg: J(-72, 0, 0),
+}
+const COILED: BodyPose = {
+    UpperTorso: J(-36, -44, 0),
+    Head: J(30, 42, 0),
+    RightUpperArm: J(-74, 0, 30),
+    RightLowerArm: J(84, 0, 0),
+    LeftUpperArm: J(74, 0, -8),
+    LeftLowerArm: J(40, 0, 0),
+    RightUpperLeg: J(-14, 0, 8),
+    RightLowerLeg: J(-72, 0, 0),
+    LeftUpperLeg: J(84, 0, -8),
+    LeftLowerLeg: J(-98, 0, 0),
+}
+const DASHING: BodyPose = {
+    LowerTorso: J(-34, 0, 0),
+    UpperTorso: J(-10, -30, 0),
+    Head: J(36, 28, 0),
+    RightUpperArm: J(-62, 0, 22),
+    RightLowerArm: J(50, 0, 0),
+    LeftUpperArm: J(-40, 0, -18),
+    RightUpperLeg: J(-28, 0, 4),
+    RightLowerLeg: J(-20, 0, 0),
+    LeftUpperLeg: J(96, 0, -4),
+    LeftLowerLeg: J(-84, 0, 0),
+}
+-- Before it, his hand coming up at its chest
+const REACHING: BodyPose = {
+    UpperTorso: J(-12, -8, 0),
+    Head: J(8, 6, 0),
+    RightUpperArm: J(56, 0, -8),
+    RightLowerArm: J(62, 0, 0),
+    LeftUpperArm: J(10, 0, -24),
+    LeftLowerArm: J(40, 0, 0),
+    RightUpperLeg: J(-32, 0, 6),
+    RightLowerLeg: J(-18, 0, 0),
+    LeftUpperLeg: J(52, 0, -6),
+    LeftLowerLeg: J(-58, 0, 0),
+}
+const NEARLY: BodyPose = {
+    UpperTorso: J(-14, 4, 0),
+    Head: J(8, -4, 0),
+    RightUpperArm: J(72, 0, -10),
+    RightLowerArm: J(40, 0, 0),
+    LeftUpperArm: J(-8, 0, -26),
+    LeftLowerArm: J(44, 0, 0),
+    RightUpperLeg: J(-34, 0, 6),
+    RightLowerLeg: J(-14, 0, 0),
+    LeftUpperLeg: J(52, 0, -6),
+    LeftLowerLeg: J(-56, 0, 0),
+}
+const THRUST: BodyPose = {
+    UpperTorso: J(-6, 42, 0),
+    Head: J(10, -38, 0),
+    RightUpperArm: J(96, 0, 36),
+    RightLowerArm: J(2, 0, 0),
+    LeftUpperArm: J(-52, 0, -26),
+    LeftLowerArm: J(50, 0, 0),
+    RightUpperLeg: J(-44, 0, 6),
+    RightLowerLeg: J(-4, 0, 0),
+    LeftUpperLeg: J(58, 0, -6),
+    LeftLowerLeg: J(-60, 0, 0),
+}
+-- Hauling on it, his weight thrown back
+const TUGGING: BodyPose = {
+    LowerTorso: J(10, 0, 0),
+    UpperTorso: J(4, 24, 0),
+    Head: J(-12, -22, 0),
+    RightUpperArm: J(84, 0, 8),
+    RightLowerArm: J(10, 0, 0),
+    LeftUpperArm: J(20, 0, -34),
+    LeftLowerArm: J(50, 0, 0),
+    RightUpperLeg: J(-20, 0, 8),
+    RightLowerLeg: J(-34, 0, 0),
+    LeftUpperLeg: J(42, 0, -8),
+    LeftLowerLeg: J(-30, 0, 0),
+}
+const HAULING: BodyPose = {
+    LowerTorso: J(16, 0, 0),
+    UpperTorso: J(8, 4, 0),
+    Head: J(-16, -4, 0),
+    RightUpperArm: J(66, 0, -4),
+    RightLowerArm: J(48, 0, 0),
+    LeftUpperArm: J(34, 0, -38),
+    LeftLowerArm: J(44, 0, 0),
+    RightUpperLeg: J(-18, 0, 10),
+    RightLowerLeg: J(-48, 0, 0),
+    LeftUpperLeg: J(46, 0, -10),
+    LeftLowerLeg: J(-26, 0, 0),
+}
+-- Torn free, the arm swung out behind him with it
+const TORN: BodyPose = {
+    LowerTorso: J(8, 0, 0),
+    UpperTorso: J(10, -62, 0),
+    Head: J(-6, 50, 0),
+    RightUpperArm: J(96, 0, 62),
+    RightLowerArm: J(26, 0, 0),
+    LeftUpperArm: J(36, 0, -30),
+    LeftLowerArm: J(30, 0, 0),
+    RightUpperLeg: J(-30, 0, 10),
+    RightLowerLeg: J(-22, 0, 0),
+    LeftUpperLeg: J(30, 0, -8),
+    LeftLowerLeg: J(-14, 0, 0),
+}
+-- Looking at it, held up beside his face
+const HOLDING: BodyPose = {
+    UpperTorso: J(2, -8, 0),
+    Head: J(-4, -24, 0),
+    RightUpperArm: J(58, 0, 30),
+    RightLowerArm: J(64, 0, 0),
+    LeftUpperArm: J(-6, 0, -8),
+    RightUpperLeg: J(-6, 0, 5),
+    LeftUpperLeg: J(6, 0, -5),
+}
+const RAISED: BodyPose = {
+    LowerTorso: J(6, 0, 0),
+    UpperTorso: J(16, -24, 0),
+    Head: J(-26, 18, 0),
+    RightUpperArm: J(146, 0, 14),
+    RightLowerArm: J(22, 0, 0),
+    LeftUpperArm: J(58, 0, -20),
+    LeftLowerArm: J(20, 0, 0),
+    RightUpperLeg: J(-24, 0, 5),
+    RightLowerLeg: J(-12, 0, 0),
+    LeftUpperLeg: J(26, 0, -5),
+    LeftLowerLeg: J(-20, 0, 0),
+}
+const THROWN: BodyPose = {
+    LowerTorso: J(-14, 0, 0),
+    UpperTorso: J(-40, 26, 0),
+    Head: J(8, -20, 0),
+    RightUpperArm: J(34, 0, 10),
+    RightLowerArm: J(8, 0, 0),
+    LeftUpperArm: J(-62, 0, -28),
+    LeftLowerArm: J(20, 0, 0),
+    RightUpperLeg: J(-8, 0, 5),
+    RightLowerLeg: J(-38, 0, 0),
+    LeftUpperLeg: J(64, 0, -5),
+    LeftLowerLeg: J(-52, 0, 0),
+}
+-- His right foot up over it
+const LIFTED: BodyPose = {
+    LowerTorso: J(6, 0, 0),
+    UpperTorso: J(-8, 0, 0),
+    Head: J(-26, 0, 0),
+    RightUpperArm: J(-24, 0, 34),
+    RightLowerArm: J(30, 0, 0),
+    LeftUpperArm: J(-10, 0, -38),
+    LeftLowerArm: J(30, 0, 0),
+    RightUpperLeg: J(112, 0, 2),
+    RightLowerLeg: J(-112, 0, 0),
+    LeftUpperLeg: J(-8, 0, -4),
+}
+-- On it, then his weight going on
+const PRESSED: BodyPose = {
+    UpperTorso: J(-18, 0, 0),
+    Head: J(-24, 0, 0),
+    RightUpperArm: J(-20, 0, 24),
+    RightLowerArm: J(36, 0, 0),
+    LeftUpperArm: J(-16, 0, -30),
+    LeftLowerArm: J(30, 0, 0),
+    RightUpperLeg: J(98, 0, 2),
+    RightLowerLeg: J(-98, 0, 0),
+    LeftUpperLeg: J(-14, 0, -4),
+    LeftLowerLeg: J(-6, 0, 0),
+}
+const BEARING: BodyPose = {
+    LowerTorso: J(0, 0, 0),
+    UpperTorso: J(-34, 0, 0),
+    Head: J(-18, 0, 0),
+    RightUpperArm: J(40, 0, -6),
+    RightLowerArm: J(56, 0, 0),
+    LeftUpperArm: J(-30, 0, -34),
+    LeftLowerArm: J(36, 0, 0),
+    RightUpperLeg: J(86, 0, 2),
+    RightLowerLeg: J(-86, 0, 0),
+    LeftUpperLeg: J(-14, 0, -4),
+    LeftLowerLeg: J(-14, 0, 0),
+}
+const STAMPED: BodyPose = {
+    LowerTorso: J(-8, 0, 0),
+    UpperTorso: J(-34, 0, 0),
+    Head: J(-10, 0, 0),
+    RightUpperArm: J(-38, 0, 38),
+    RightLowerArm: J(20, 0, 0),
+    LeftUpperArm: J(-34, 0, -42),
+    LeftLowerArm: J(20, 0, 0),
+    RightUpperLeg: J(62, 0, 4),
+    RightLowerLeg: J(-54, 0, 0),
+    LeftUpperLeg: J(-20, 0, -4),
+    LeftLowerLeg: J(-36, 0, 0),
+}
+-- Walking off from it, a foot ahead
+const LEAVING: BodyPose = {
+    UpperTorso: J(0, -6, 0),
+    Head: J(-14, 4, 0),
+    RightUpperArm: J(18, 0, 8),
+    RightLowerArm: J(10, 0, 0),
+    LeftUpperArm: J(-18, 0, -8),
+    RightUpperLeg: J(-16, 0, 3),
+    RightLowerLeg: J(-10, 0, 0),
+    LeftUpperLeg: J(22, 0, -3),
+    LeftLowerLeg: J(-8, 0, 0),
+}
+-- Stopped, his eyes back over his shoulder as he gathers himself
+const GLANCING: BodyPose = {
+    UpperTorso: J(-6, 22, 0),
+    Head: J(-4, 50, 0),
+    RightUpperArm: J(18, 0, 14),
+    RightLowerArm: J(24, 0, 0),
+    LeftUpperArm: J(-14, 0, -8),
+    LeftLowerArm: J(16, 0, 0),
+    RightUpperLeg: J(-8, 0, 3),
+    RightLowerLeg: J(-26, 0, 0),
+    LeftUpperLeg: J(26, 0, -3),
+    LeftLowerLeg: J(-34, 0, 0),
+}
+const CHAMBERED: BodyPose = {
+    UpperTorso: J(6, 20, 0),
+    Head: J(-8, -10, 0),
+    RightUpperArm: J(25, 0, 40),
+    RightLowerArm: J(50, 0, 0),
+    LeftUpperArm: J(35, 0, -40),
+    LeftLowerArm: J(55, 0, 0),
+    RightUpperLeg: J(100, 0, 14),
+    RightLowerLeg: J(-118, 0, 0),
+    LeftUpperLeg: J(0, 0, -3),
+    LeftLowerLeg: J(-12, 0, 0),
+}
+const KICKED: BodyPose = {
+    LowerTorso: J(26, 0, 0),
+    UpperTorso: J(12, -16, 0),
+    Head: J(-36, 14, 0),
+    RightUpperArm: J(-40, 0, 44),
+    RightLowerArm: J(14, 0, 0),
+    LeftUpperArm: J(50, 0, -46),
+    LeftLowerArm: J(40, 0, 0),
+    RightUpperLeg: J(72, 0, -6),
+    RightLowerLeg: J(-2, 0, 0),
+    LeftUpperLeg: J(-34, 0, -5),
+    LeftLowerLeg: J(-4, 0, 0),
+    RightFoot: J(-6, 0, 0),
+}
+-- After the kick, the leg thrown on through
+const FOLLOWED: BodyPose = {
+    LowerTorso: J(30, 0, 0),
+    UpperTorso: J(14, -22, 0),
+    Head: J(-38, 18, 0),
+    RightUpperArm: J(-50, 0, 50),
+    LeftUpperArm: J(44, 0, -54),
+    RightUpperLeg: J(88, 0, -8),
+    LeftUpperLeg: J(-36, 0, -5),
+    LeftLowerLeg: J(-8, 0, 0),
+    RightFoot: J(-10, 0, 0),
+}
+
+-- The target: startled, then flinching off his hand
+const STARTLED: BodyPose = {
+    UpperTorso: J(8, 0, 0),
+    Head: J(4, 0, 0),
+    RightUpperArm: J(24, 0, 22),
+    LeftUpperArm: J(24, 0, -22),
+    RightLowerArm: J(40, 0, 0),
+    LeftLowerArm: J(40, 0, 0),
+    RightUpperLeg: J(-20, 0, 6),
+    LeftUpperLeg: J(14, 0, -6),
+    RightLowerLeg: J(-8, 0, 0),
+}
+const FLINCHING: BodyPose = {
+    UpperTorso: J(22, 0, 0),
+    Head: J(-14, 0, 6),
+    RightUpperArm: J(30, 0, 48),
+    LeftUpperArm: J(-34, 0, -30),
+    RightLowerArm: J(70, 0, 0),
+    LeftLowerArm: J(50, 0, 0),
+    RightUpperLeg: J(-26, 0, 8),
+    LeftUpperLeg: J(16, 0, -8),
+    RightLowerLeg: J(-16, 0, 0),
+    LeftLowerLeg: J(-20, 0, 0),
+}
+-- Folded over his arm, off its feet
+const PIERCED: BodyPose = {
+    LowerTorso: J(-8, 0, 0),
+    UpperTorso: J(-14, 0, 0),
+    Head: J(26, 0, 0),
+    RightUpperArm: J(88, 0, 34),
+    LeftUpperArm: J(-26, 0, -22),
+    RightLowerArm: J(16, 0, 0),
+    LeftLowerArm: J(30, 0, 0),
+    RightUpperLeg: J(44, 0, 10),
+    LeftUpperLeg: J(26, 0, -10),
+    RightLowerLeg: J(-34, 0, 0),
+    LeftLowerLeg: J(-46, 0, 0),
+    RightFoot: J(-24, 0, 0),
+    LeftFoot: J(-24, 0, 0),
+}
+-- Both hands on his arm, hauling back
+const CLUTCHING: BodyPose = {
+    UpperTorso: J(-14, 0, 0),
+    Head: J(6, 0, 0),
+    RightUpperArm: J(52, 0, -18),
+    LeftUpperArm: J(52, 0, 18),
+    RightLowerArm: J(50, 0, 0),
+    LeftLowerArm: J(50, 0, 0),
+    RightUpperLeg: J(34, 0, 10),
+    LeftUpperLeg: J(34, 0, -10),
+    RightLowerLeg: J(-52, 0, 0),
+    LeftLowerLeg: J(-52, 0, 0),
+}
+-- Chest dragged out after the hand, the head and arms left behind
+const DRAGGED: BodyPose = {
+    LowerTorso: J(-12, 0, 0),
+    UpperTorso: J(24, 0, 0),
+    Head: J(28, 0, 0),
+    RightUpperArm: J(30, 0, 12),
+    LeftUpperArm: J(30, 0, -12),
+    RightLowerArm: J(60, 0, 0),
+    LeftLowerArm: J(60, 0, 0),
+    RightUpperLeg: J(10, 0, 10),
+    LeftUpperLeg: J(-10, 0, -10),
+    RightLowerLeg: J(-26, 0, 0),
+    LeftLowerLeg: J(-20, 0, 0),
+}
+const STRETCHED: BodyPose = {
+    LowerTorso: J(-16, 0, 0),
+    UpperTorso: J(38, 0, 0),
+    Head: J(42, 0, 0),
+    RightUpperArm: J(-24, 0, 42),
+    LeftUpperArm: J(-24, 0, -42),
+    RightLowerArm: J(34, 0, 0),
+    LeftLowerArm: J(34, 0, 0),
+    RightUpperLeg: J(-4, 0, 10),
+    LeftUpperLeg: J(-16, 0, -10),
+    RightLowerLeg: J(-30, 0, 0),
+    LeftLowerLeg: J(-16, 0, 0),
+}
+-- Let go of as it tears: reeling off it
+const REELING: BodyPose = {
+    LowerTorso: J(10, 0, 0),
+    UpperTorso: J(26, 0, 0),
+    Head: J(40, 0, 8),
+    RightUpperArm: J(40, 0, 56),
+    LeftUpperArm: J(40, 0, -56),
+    RightLowerArm: J(20, 0, 0),
+    LeftLowerArm: J(20, 0, 0),
+    RightUpperLeg: J(10, 0, 8),
+    LeftUpperLeg: J(-18, 0, -8),
+    RightLowerLeg: J(-34, 0, 0),
+    LeftLowerLeg: J(-20, 0, 0),
+}
+const KNEES = {
+    RightUpperLeg: J(8, 0, 8),
+    LeftUpperLeg: J(8, 0, -8),
+    RightLowerLeg: J(-98, 0, 0),
+    LeftLowerLeg: J(-98, 0, 0),
+    RightFoot: J(-50, 0, 0),
+    LeftFoot: J(-50, 0, 0),
+}
+-- On its knees without it
+const KNELT: BodyPose = {
+    ...KNEES,
+    UpperTorso: J(-22, 0, 4),
+    Head: J(-30, 0, 6),
+    RightUpperArm: J(20, 0, 8),
+    LeftUpperArm: J(20, 0, -8),
+}
+-- Its hand going up after the soul, then down after it
+const REACH_UP: BodyPose = {
+    ...KNEES,
+    UpperTorso: J(2, -22, 0),
+    Head: J(24, 14, 0),
+    RightUpperArm: J(8, 0, 14),
+    LeftUpperArm: J(128, 0, -6),
+    LeftLowerArm: J(8, 0, 0),
+}
+const REACH_DOWN: BodyPose = {
+    ...KNEES,
+    UpperTorso: J(-28, -24, 0),
+    Head: J(8, 18, 0),
+    LeftUpperArm: J(46, 0, -2),
+    LeftLowerArm: J(6, 0, 0),
+    RightUpperArm: J(34, 0, 10),
+}
+-- Its soul broken
+const BROKEN: BodyPose = {
+    ...KNEES,
+    LowerTorso: J(6, 0, 0),
+    UpperTorso: J(34, 0, -4),
+    Head: J(44, 0, -6),
+    RightUpperArm: J(-34, 0, 52),
+    LeftUpperArm: J(-34, 0, -52),
+    RightLowerArm: J(24, 0, 0),
+    LeftLowerArm: J(24, 0, 0),
+}
+const EMPTY: BodyPose = {
+    ...KNEES,
+    UpperTorso: J(-20, 0, 6),
+    Head: J(-42, 0, 10),
+    RightUpperArm: J(18, 0, 6),
+    LeftUpperArm: J(18, 0, -6),
+}
+-- Folded round his foot, taken off its knees
+const STRUCK: BodyPose = {
+    LowerTorso: J(-16, 0, 0),
+    UpperTorso: J(-42, 0, 0),
+    Head: J(-24, 0, 0),
+    RightUpperArm: J(96, 0, 26),
+    LeftUpperArm: J(56, 0, -44),
+    RightLowerArm: J(14, 0, 0),
+    LeftLowerArm: J(14, 0, 0),
+    RightUpperLeg: J(58, 0, 10),
+    LeftUpperLeg: J(44, 0, -10),
+    RightLowerLeg: J(-30, 0, 0),
+    LeftLowerLeg: J(-48, 0, 0),
+    RightFoot: J(-30, 0, 0),
+    LeftFoot: J(-30, 0, 0),
+}
+
+-- From At on, being Pose and standing at (X, Z), turned Yaw degrees (left positive) and Air off the
+-- ground; it is reached from the key before over Over, by Ease (Smooth when left out)
+type Key = { At: number, Over: number, Pose: BodyPose, X: number, Z: number, Yaw?: number, Air?: number, Ease?: (Alpha: number) => number }
+
+const Even = (Alpha: number): number => Alpha
+const Rising = (Alpha: number): number => Alpha * Alpha
+
+function Levelled(Keys: Key[]): Key[] {
+    return Keys:map((Key) => ({ ...Key, Pose: Level(Key.Pose) }))
+}
+
+const CASTER: Key[] = Levelled([
+    { At: 0, Over: 0, Pose: CROUCHED, X: SIDE, Z: DASH_FROM },
+    { At: Times.Dash - 0.06, Over: 0.5, Pose: COILED, X: SIDE, Z: DASH_FROM + 0.3 },
+    { At: Times.Dash + 0.07, Over: 0.09, Pose: DASHING, X: SIDE, Z: DASH_FROM - 1.4, Air: 0.2, Ease: Rising },
+    { At: Times.Reach - 0.07, Over: 0.14, Pose: DASHING, X: SIDE, Z: 0.9, Air: 0.2, Ease: Even },
+    { At: Times.Reach, Over: 0.07, Pose: REACHING, X: SIDE, Z: 0.3, Ease: EaseOut },
+    { At: Times.Thrust - REACH_SNAP, Over: Times.Thrust - REACH_SNAP - Times.Reach, Pose: NEARLY, X: SIDE, Z: 0, Ease: Even },
+    { At: Times.Thrust, Over: REACH_SNAP, Pose: THRUST, X: SIDE - 0.2, Z: -1.05, Ease: Rising },
+    { At: Times.Tug, Over: 0.14, Pose: TUGGING, X: SIDE, Z: -0.75, Ease: EaseOut },
+    { At: Times.Pull - 0.1, Over: 0.2, Pose: THRUST, X: SIDE - 0.1, Z: -0.8 },
+    { At: Times.Pull + 0.06, Over: 0.16, Pose: HAULING, X: SIDE, Z: -0.1, Ease: EaseOut },
+    { At: Times.Out, Over: Times.Out - Times.Rip, Pose: TORN, X: SIDE, Z: 0.35, Ease: EaseOut },
+    { At: Times.Out + 0.75, Over: 0.45, Pose: HOLDING, X: SIDE, Z: 0.35 },
+    { At: Times.Raise + 0.12, Over: 0.3, Pose: RAISED, X: SIDE, Z: 0.45 },
+    { At: Times.Release + 0.05, Over: 0.12, Pose: THROWN, X: SIDE, Z: 0.2, Ease: Rising },
+    { At: Times.Land + 0.28, Over: 0.2, Pose: STAND, X: SIDE, Z: 0.1 },
+    { At: Times.Lift + 0.12, Over: 0.24, Pose: LIFTED, X: SIDE, Z: -0.45 },
+    { At: Times.Stomp, Over: 0.09, Pose: PRESSED, X: SIDE, Z: -0.45, Ease: Rising },
+    { At: Times.Shatter - 0.05, Over: 0.6, Pose: BEARING, X: SIDE, Z: -0.45 },
+    { At: Times.Shatter + SHATTER_DROP, Over: SHATTER_DROP, Pose: STAMPED, X: SIDE, Z: -0.5, Ease: Even },
+    { At: Times.Turn + 0.25, Over: 0.4, Pose: LEAVING, X: SIDE, Z: 0.5, Yaw: -180 },
+    { At: Times.Whip - 0.2, Over: 0.3, Pose: GLANCING, X: SIDE, Z: 0.9, Yaw: -180 },
+    { At: Times.Whip + 0.1, Over: 0.14, Pose: CHAMBERED, X: -0.5, Z: 0.1, Yaw: -310, Ease: Rising },
+    { At: Times.Kick, Over: 0.1, Pose: KICKED, X: -0.45, Z: -1.15, Yaw: -360, Ease: Rising },
+    { At: Times.Launch + 0.1, Over: 0.1, Pose: FOLLOWED, X: -0.45, Z: -0.6, Yaw: -360 },
+    { At: Times.End, Over: 0.5, Pose: STAND, X: 0, Z: 0, Yaw: -360 },
+])
+
+const FROM = -KICK_DISTANCE
+-- Where it drops to its knees, clear of the soul thrown down between them
+const KNEEL_AT = FROM - 1.4
+const TARGET: Key[] = Levelled([
+    { At: 0, Over: 0, Pose: STAND, X: 0, Z: FROM },
+    { At: Times.Dash, Over: 0.4, Pose: STARTLED, X: 0, Z: FROM },
+    { At: Times.Thrust - REACH_SNAP, Over: Times.Thrust - REACH_SNAP - Times.Reach, Pose: FLINCHING, X: 0, Z: FROM - 0.1, Ease: EaseOut },
+    { At: Times.Thrust + 0.05, Over: 0.05, Pose: PIERCED, X: 0, Z: FROM - 0.8, Air: 0.35, Ease: EaseOut },
+    { At: Times.CritEnd + 0.12, Over: 0.2, Pose: CLUTCHING, X: 0, Z: FROM - 0.5 },
+    { At: Times.Tug + 0.04, Over: 0.12, Pose: DRAGGED, X: 0, Z: FROM - 0.1, Ease: EaseOut },
+    { At: Times.Pull - 0.12, Over: 0.2, Pose: CLUTCHING, X: 0, Z: FROM - 0.4 },
+    { At: Times.Pull + 0.08, Over: 0.16, Pose: STRETCHED, X: 0, Z: FROM, Ease: EaseOut },
+    { At: Times.Out + 0.06, Over: 0.12, Pose: REELING, X: 0, Z: FROM - 0.5, Ease: EaseOut },
+    { At: Times.Out + 0.5, Over: 0.34, Pose: KNELT, X: 0, Z: KNEEL_AT, Ease: Rising },
+    { At: Times.Raise + 0.2, Over: 0.32, Pose: REACH_UP, X: 0, Z: KNEEL_AT },
+    { At: Times.Land + 0.4, Over: 0.35, Pose: REACH_DOWN, X: 0, Z: KNEEL_AT },
+    { At: Times.Shatter + 0.07, Over: 0.07, Pose: BROKEN, X: 0, Z: KNEEL_AT, Ease: EaseOut },
+    { At: Times.Turn + 0.4, Over: 0.45, Pose: EMPTY, X: 0, Z: KNEEL_AT },
+    { At: Times.Kick + 0.04, Over: 0.04, Pose: STRUCK, X: 0, Z: KNEEL_AT - 0.25, Air: 0.5, Ease: EaseOut },
+])
+
+-- Y: how far up (down, below 0) its root is from where it is standing straight; Yaw in radians
+export type SoulRipState = { From: BodyPose, To: BodyPose, Alpha: number, X: number, Y: number, Z: number, Yaw: number }
+
+-- An R15 leg at scale 1: hip to knee, knee to sole, and how far a knee on the ground holds it up
+const THIGH = 0.92
+const SHIN = 1.27
+const KNEE = 0.45
+
+-- How much lower than standing straight the hips are with the lowest foot or knee on the ground
+function Grounded(From: BodyPose, To: BodyPose, Alpha: number): number {
+    const Turn = (Joint: string): number => {
+        const A = From[Joint] as BodyPose[string] | nil
+        const B = To[Joint] as BodyPose[string] | nil
+        return math.rad(Lerp(A ? A.Turn.X : 0, B ? B.Turn.X : 0, Alpha))
+    }
+    const Tip = Turn("LowerTorso")
+    let Lowest = 0
+    for(const Side of ["Right", "Left"]) {
+        const Hip = Tip + Turn(`${Side}UpperLeg`)
+        const Knee = THIGH * math.cos(Hip)
+        Lowest = math.max(Lowest, Knee + SHIN * math.cos(Hip + Turn(`${Side}LowerLeg`)), Knee + KNEE)
+    }
+    return THIGH + SHIN - Lowest
+}
+
+function StateOf(Keys: Key[], Cut: number): SoulRipState {
+    let Before = Keys[1]
+    let Next = Before
+    let Alpha = 0
+    for(const Key of Keys) {
+        Next = Key
+        if(Cut >= Key.At) {
+            Before = Key
+            continue
+        }
+        Alpha = (Key.Ease ?? Smooth)(Clamp01((Cut - (Key.At - Key.Over)) / Key.Over))
+        break
+    }
+    return {
+        From: Before.Pose,
+        To: Next.Pose,
+        Alpha: Alpha,
+        X: Lerp(Before.X, Next.X, Alpha),
+        Y: Lerp(Before.Air ?? 0, Next.Air ?? 0, Alpha) - Grounded(Before.Pose, Next.Pose, Alpha),
+        Z: Lerp(Before.Z, Next.Z, Alpha),
+        Yaw: math.rad(Lerp(Before.Yaw ?? 0, Next.Yaw ?? 0, Alpha)),
+    }
+}
+
+-- How he, and the target, are posed Cut seconds in
+export function CasterSoulRip(Cut: number): SoulRipState {
+    return StateOf(CASTER, Cut)
+}
+export function TargetSoulRip(Cut: number): SoulRipState {
+    return StateOf(TARGET, Cut)
+}
+
+-- How tall the soul under his foot is, of what it was, and how far its halves have come apart (0 to
+-- 1, in three jerks) before it gives
+export function SoulSquash(Cut: number): number {
+    if(Cut < Times.Stomp) return 1
+    const Hit = 0.22 * EaseOut((Cut - Times.Stomp) / 0.06)
+    return 1 - Hit - 0.2 * Smooth((Cut - Times.Stomp - 0.15) / (Times.Shatter - Times.Stomp - 0.15))
+}
+export function SoulCrack(Cut: number): number {
+    if(Cut < Times.Stomp) return 0
+    const Share = (Cut - Times.Stomp) / (Times.Shatter - Times.Stomp)
+    return Share < 0.3 ? 0.15 : Share < 0.65 ? 0.45 : 1
+}

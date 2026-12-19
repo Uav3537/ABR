@@ -1,0 +1,178 @@
+import { DefaultLayout, DefaultSettings, MAX_BUTTON_SIZE, MAX_FRIEND_ID, MIN_BUTTON_SIZE, UDimSchema } from "../../shared/State/SettingsState"
+import type { MobileLayout, PlayerSettings } from "../../shared/State/SettingsState"
+import { FireClient } from "./ClientSend"
+import { MakeFriendStandIn } from "./StandIn"
+
+-- Each player's settings (client/Settings), kept for good in a DataStore, one key per player
+-- (their UserId). Read as they join and sent to their client (Settings); written when the client
+-- sends them (SaveSettings, as the panel closes). Nothing is sent when none are saved: the
+-- client keeps its defaults.
+--
+-- FriendId makes the player's friend stand-in (server/Core/StandIn): as the read is done (0 should
+-- none be saved, or it fail), and again whenever the client sends another, test players too.
+--
+-- Writes to one key go at most once every WRITE_GAP seconds, as the store allows: what comes in
+-- meanwhile waits, and only the latest is written. Settings sent before the read is done win
+-- over what it reads, which is then not sent.
+--
+-- In Studio the store needs Game Settings > Security > "Enable Studio Access to API Services".
+-- Test players with no real account (UserId 0 or below) are never read or written
+
+const DataStoreService = game:GetService("DataStoreService")
+const Players = game:GetService("Players")
+
+const Store = DataStoreService:GetDataStore("Settings")
+
+const READ_TRIES = 3
+const WRITE_TRIES = 3
+-- Seconds between two tries
+const RETRY_AFTER = 3
+-- Seconds between two writes of one player's key
+const WRITE_GAP = 6
+-- How long the server's close waits for writes under way; Roblox gives it 30 seconds
+const CLOSE_TIMEOUT = 25
+
+-- By UserId: settings sent and not written yet, and whether a write loop is running
+const Unwritten: { [number]: PlayerSettings } = {}
+const Writing: { [number]: boolean } = {}
+-- When each player's key was last written (os.clock)
+const LastWrite: { [number]: number } = {}
+-- The player has sent settings since they joined: a read still under way is not used
+const SentSince: { [number]: boolean } = {}
+
+-- One volume as stored: a number from 0 to 1, or the default
+function Volume(Value: any, Default: number): number {
+    if(typeof Value ~= "number" or Value ~= Value) return Default
+    return math.clamp(Value, 0, 1)
+}
+
+-- One on/off as stored: a boolean, or the default (settings saved before it was there)
+function Toggle(Value: any, Default: boolean): boolean {
+    if(typeof Value ~= "boolean") return Default
+    return Value
+}
+
+-- A friend's UserId as stored: a whole number from 0 up, or 0
+function FriendId(Value: any): number {
+    if(typeof Value ~= "number" or Value ~= Value) return 0
+    return math.clamp(math.floor(Value), 0, MAX_FRIEND_ID)
+}
+
+-- The mobile layout as stored: each part's place that is a sound one, the default for the rest
+function Layout(Value: any): MobileLayout {
+    const Default = DefaultLayout()
+    if(typeof Value ~= "object") return Default
+    const Positions = Value.Positions
+    if(typeof Positions == "object") {
+        for(const [Part] of pairs(Default.Positions)) {
+            const At = Positions[Part]
+            if(UDimSchema:is(At)) Default.Positions[Part] = [At[1], At[2], At[3], At[4]]
+        }
+    }
+    const Size = Value.ButtonSize
+    if(typeof Size == "number" and Size == Size) Default.ButtonSize = math.clamp(math.round(Size), MIN_BUTTON_SIZE, MAX_BUTTON_SIZE)
+    Default.SkillsVertical = Toggle(Value.SkillsVertical, Default.SkillsVertical)
+    return Default
+}
+
+-- A stored value as settings: what is missing or broken is the default
+function FromStore(Value: any): PlayerSettings {
+    const Default = DefaultSettings()
+    if(typeof Value ~= "object") return Default
+    return {
+        Theme: Volume(Value.Theme, Default.Theme),
+        Effects: Volume(Value.Effects, Default.Effects),
+        Fov: Toggle(Value.Fov, Default.Fov),
+        Shake: Toggle(Value.Shake, Default.Shake),
+        MobileLmb: Toggle(Value.MobileLmb, Default.MobileLmb),
+        MobileSwipeDash: Toggle(Value.MobileSwipeDash, Default.MobileSwipeDash),
+        MobileRun: Toggle(Value.MobileRun, Default.MobileRun),
+        MobileJump: Toggle(Value.MobileJump, Default.MobileJump),
+        MobileLayout: Layout(Value.MobileLayout),
+        FriendId: FriendId(Value.FriendId),
+    }
+}
+
+function Stored(UserId: number): boolean {
+    return UserId > 0
+}
+
+-- Writes the player's latest unwritten settings until none are left
+function WriteLoop(UserId: number) {
+    if(Writing[UserId]) return
+    Writing[UserId] = true
+    while(Unwritten[UserId]) {
+        -- Held back until WRITE_GAP after the last write; only what is latest by then goes
+        const Since = os.clock() - (LastWrite[UserId] ?? -math.huge)
+        if(Since < WRITE_GAP) task.wait(WRITE_GAP - Since)
+        const Settings = Unwritten[UserId]
+        if(not Settings) break
+        LastWrite[UserId] = os.clock()
+        Unwritten[UserId] = nil
+        let Done = false
+        for(Try = 1, WRITE_TRIES) {
+            const Result = pcall(() => Store:SetAsync(`${UserId}`, Settings))
+            if(Result.success) {
+                Done = true
+                break
+            }
+            if(Try < WRITE_TRIES) task.wait(RETRY_AFTER)
+        }
+        -- Failed every try: dropped, unless something newer is waiting anyway
+        if(not Done) warn(`Settings: could not write ${UserId}'s settings`)
+    }
+    Writing[UserId] = nil
+}
+
+-- The settings the player's client sent, to keep
+export function SaveSettings(Player: Player, Settings: PlayerSettings) {
+    const UserId = Player.UserId
+    SentSince[UserId] = true
+    const Kept = FromStore(Settings)
+    task.spawn(() => MakeFriendStandIn(Player, Kept.FriendId))
+    if(not Stored(UserId)) return
+    Unwritten[UserId] = Kept
+    task.spawn(WriteLoop, UserId)
+}
+
+-- The player's saved settings, sent to their client: nil if none are saved or they can't be read
+function Read(Player: Player): PlayerSettings | nil {
+    const UserId = Player.UserId
+    if(not Stored(UserId)) return nil
+    for(Try = 1, READ_TRIES) {
+        const Result = pcall(() => Store:GetAsync(`${UserId}`))
+        if(Result.success) {
+            const [Value] = Result.data
+            if(Value == nil or Player.Parent == nil or SentSince[UserId]) return nil
+            const Loaded = FromStore(Value)
+            FireClient(Player, "Settings", Loaded)
+            return Loaded
+        }
+        if(Try < READ_TRIES) task.wait(RETRY_AFTER)
+    }
+    return nil
+}
+
+function OnJoin(Player: Player) {
+    const UserId = Player.UserId
+    SentSince[UserId] = nil
+    const Loaded = Read(Player)
+    -- Settings sent meanwhile made their own already
+    if(Player.Parent ~= nil and not SentSince[UserId]) MakeFriendStandIn(Player, Loaded ? Loaded.FriendId : 0)
+}
+
+Players.PlayerAdded:Connect(OnJoin)
+for(const Player of Players:GetPlayers()) task.spawn(OnJoin, Player)
+
+Players.PlayerRemoving:Connect((Player) => {
+    SentSince[Player.UserId] = nil
+})
+
+-- The server closing: waits up to CLOSE_TIMEOUT for the writes under way
+game:BindToClose(() => {
+    const Started = os.clock()
+    while(os.clock() - Started < CLOSE_TIMEOUT) {
+        if(next(Writing) == nil) return
+        task.wait(0.5)
+    }
+})

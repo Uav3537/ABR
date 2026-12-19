@@ -1,0 +1,125 @@
+import { MovesFolder } from "../../Common/Folders"
+import { PlaySound } from "../../Common/Sound"
+import { InRange } from "../../Effects/EffectParts"
+import { Chunks, Rubble } from "../../Effects/ImpactEffect"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FindClassFolder, AssetModels as Models } from "../../Common/AssetFolders"
+
+-- Asgore's fire geyser as each client sees it (server/Skills/Asgore/Geyser): its warning
+-- (the original's Warn, an exclamation mark flat on the ground) until it bursts, then its fire
+-- (the original's FireGeyser: its Emitter's fire) for PILLAR_TIME, its sounds (Assets.Sounds.
+-- Asgore.Fire's FirePillar and FireExplosion, played from where it bursts), with burning
+-- chunks thrown up out of the ground (the original's "GP" effect) and a ring of the ground pushed
+-- up round it ("DebrisEffect"). Its hits are the server's alone
+
+const Debris = game:GetService("Debris")
+
+-- How long the fire stays before it is taken away (the original's FireGeyser: 0.37 s)
+const PILLAR_TIME = 0.37
+-- The burning chunks, as the original's GP effect sent with it: 5, each thrown up to 45 degrees
+-- off straight up at 2 studs a frame, 0.1 to 4 across, given the fire of Effects.FireEffect
+const CHUNKS = 5
+const CHUNK_SPREAD = 45
+const CHUNK_SPEED = 2
+const CHUNK_SIZES = [0.1, 4]
+-- The ring of ground pushed up round it, as the original's DebrisEffect sent with it: chunks 3
+-- to 5 across, 7 studs out, for 3 s
+const RING_SIZE = 3
+const RING_RADIUS = 7
+const RING_TIME = 3
+
+const SOUNDS = ["FirePillar", "FireExplosion"]
+
+-- Assets.Sounds.Classes.Asgore.Default.Fire.<Name>, if Studio has it
+function GetSound(Name: string): Sound | nil {
+    const Found = FindClassFolder("Sounds", "Asgore")?:FindFirstChild("Fire")?:FindFirstChild(Name)
+    return Found and Found:IsA("Sound") ? Found : nil
+}
+
+-- Assets.Models.Asgore.<Name>, if Studio has it: GeyserWarn (the warning) and Geyser (the fire),
+-- each pivoted to stand on the ground at its pivot. With neither, nothing is drawn (the hits are
+-- the server's all the same)
+function GetTemplate(Name: string): PVInstance | nil {
+    const Found = Models:FindFirstChild("Asgore")?:FindFirstChild(Name)
+    if(Found and Found:IsA("PVInstance")) return Found
+    return nil
+}
+
+function Place(Name: string, At: CFrame): PVInstance | nil {
+    const Template = GetTemplate(Name)
+    if(not Template) return nil
+    const Model = Template:Clone()
+    const Parts: Instance[] = Model:GetDescendants()
+    Parts:push(Model)
+    for(const Child of Parts) {
+        if(not Child:IsA("BasePart")) continue
+        Child.Anchored = true
+        Child.CanCollide = false
+        Child.CanQuery = false
+        Child.CanTouch = false
+    }
+    Model:PivotTo(At)
+    Model.Parent = MovesFolder
+    return Model
+}
+
+-- What the ground under Floor is, for the look of what is thrown off it
+export function GroundPart(Floor: Vector3): BasePart | nil {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    const Ignored: Instance[] = []
+    for(const Name of ["Entities", "Sounds", "Moves", "Effects"]) {
+        const Folder = workspace:FindFirstChild(Name)
+        if(Folder) Ignored:push(Folder)
+    }
+    Params.FilterDescendantsInstances = Ignored
+    const Hit = workspace:Raycast(Floor + Vector3.new(0, 1, 0), Vector3.new(0, -5, 0), Params)
+    return Hit and Hit.Instance:IsA("BasePart") ? Hit.Instance : nil
+}
+
+-- It bursts at Floor: its fire and sounds for PILLAR_TIME, the burning chunks and the ring
+function Burst(Floor: CFrame) {
+    const Fire = Place("Geyser", Floor)
+    if(Fire) Debris:AddItem(Fire, PILLAR_TIME)
+    const At = Floor.Position
+    for(const Name of SOUNDS) {
+        const Sound = GetSound(Name)
+        if(Sound) PlaySound(Sound, At)
+    }
+    if(not InRange(At)) return
+    const Ground = GroundPart(At)
+    const Rng = Random.new()
+    const Particle = Models:FindFirstChild("Effects")?:FindFirstChild("FireEffect")?:FindFirstChild("Fire")
+    const Up = CFrame.new(At) * CFrame.Angles(math.pi / 2, 0, 0)
+    for(_ = 1, CHUNKS) {
+        const Tilt = CFrame.Angles(
+            math.rad(Rng:NextNumber(-CHUNK_SPREAD, CHUNK_SPREAD)),
+            math.rad(Rng:NextNumber(-CHUNK_SPREAD, CHUNK_SPREAD)),
+            math.rad(Rng:NextNumber(-CHUNK_SPREAD, CHUNK_SPREAD))
+        )
+        Rubble(At, (Up * Tilt).LookVector * CHUNK_SPEED, Ground, Rng, CHUNK_SIZES, Particle and Particle:IsA("ParticleEmitter") ? Particle : nil)
+    }
+    Chunks(CFrame.new(At) * CFrame.Angles(-math.pi / 2, 0, 0), RING_SIZE, RING_RADIUS, RING_TIME, 0)
+}
+
+-- A geyser's warning on the ground at Floor (facing as it does), bursting BurstIn seconds from
+-- StartedAt (GetServerTimeNow: a late packet only shortens the warning). Id is what the server
+-- calls it off by (its caster interrupted), the warning going and nothing bursting
+export function PlayGeyser(Id: number, Floor: CFrame, StartedAt: number, BurstIn: number) {
+    const Left = BurstIn - (workspace:GetServerTimeNow() - StartedAt)
+    if(Left < -PILLAR_TIME) return
+    const Warning = Left > 0 ? Place("GeyserWarn", Floor) : nil
+    if(Warning) Debris:AddItem(Warning, Left + 1)
+    let Done = false
+    OnCancel(Id, () => {
+        Done = true
+        Warning?:Destroy()
+    })
+    task.delay(math.max(Left, 0), function() {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        Warning?:Destroy()
+        Burst(Floor)
+    })
+}

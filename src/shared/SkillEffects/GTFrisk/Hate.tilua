@@ -1,0 +1,176 @@
+-- GTFrisk's Hate, from his second phase on: the right half of his head gone black, from the
+-- middle of his face round past his ear to the middle of the back, its eye a glowing red and
+-- that half of his mouth red, and a dim red light in the head for the eye's glow.
+--
+-- Drawn by tools/MakeHateFace.py (images/GTFriskHate), uploaded as the Decals GTFriskHate,
+-- GTFriskHateSide and GTFriskHateBack. A decal on the R6 head lies on the 90 degrees in front of
+-- it, whatever face it is on (seen with a numbered image), so the half is made of three pieces
+-- (PIECES), each a decal on a shell of its own: an unseen copy of the head's shape, welded to it,
+-- turned to face the piece's way, a little bigger than the head so it is drawn over it (and much
+-- bigger over an accessory worn on the face, a mask or a face mesh, which is left as it is, so it
+-- shows over that too). A Decal shows on a part however see-through the part is.
+--
+-- The server puts it on as the phase takes over (server/Skills/GTFrisk/Hate), for everyone.
+-- In his Awakening each client puts on its own as his LOVE goes up, under a puff of black smoke
+-- (PlayHateSmoke), until the server's comes and takes its place
+
+const Debris = game:GetService("Debris")
+const RunService = game:GetService("RunService")
+const ContentProvider = game:GetService("ContentProvider")
+
+-- Each piece: the image, and which way it faces, turned round the head's up from its front
+-- (positive to its left). Front: the middle of the face to 45 degrees right, the eye and the
+-- mouth on it (GTFriskHate, 101519265561702). Right: 45 to 135 degrees, all black
+-- (GTFriskHateSide, 131535748788858). Back: 135 degrees to the middle of the back
+-- (GTFriskHateBack, 134865337255539)
+const PIECES = [
+    { Name: "Front", Texture: "rbxassetid://85723787519683", Turn: 0 },
+    { Name: "Right", Texture: "rbxassetid://111414337359430", Turn: -math.pi / 2 },
+    { Name: "Back", Texture: "rbxassetid://139381863950559", Turn: math.pi },
+]
+-- The holder of the pieces, in the head
+const HATE_NAME = "Hate"
+const GLOW_NAME = "HateGlow"
+-- A client's own, until the server's comes
+const LOCAL_SUFFIX = "Local"
+-- Over the head's own decal (ZIndex 1)
+const HATE_Z_INDEX = 2
+-- The eye's glow on what is near it: red, faint, only just round the head
+const GLOW_COLOR = Color3.fromRGB(255, 0, 0)
+const GLOW_BRIGHTNESS = 1.5
+const GLOW_RANGE = 5
+-- What an accessory worn on the face is attached by
+const FACE_ATTACHMENTS = ["FaceCenterAttachment", "FaceFrontAttachment"]
+-- The shells against the head's own mesh: just over it, or, with an accessory on the face, over
+-- most of those as well. Placeholders, to be tuned by eye
+const SHELL_SCALE = 1.02
+const FACE_SHELL_SCALE = 1.12
+
+-- The smoke: puffs of it out of the front of the face, on its Hate side (the character's right),
+-- the face changing under it COVER_AT in, the last of it gone by SMOKE_LIFETIME's end after the
+-- last puff. SMOKE_AT is where it comes from, in the head's space, against its size
+const SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+const SMOKE_COLOR = Color3.fromRGB(10, 10, 10)
+const SMOKE_AT = Vector3.new(0.15, 0.05, -0.65)
+const SMOKE_PUFFS = [{ At: 0, Count: 18 }, { At: 0.1, Count: 14 }, { At: 0.22, Count: 10 }]
+const SMOKE_LIFETIME = NumberRange.new(0.5, 0.8)
+const COVER_AT = 0.15
+
+-- Each client fetches the images and the smoke's ahead: fetched only as Hate first comes, they
+-- would show only seconds later, the Awakening over by then
+if(RunService:IsClient()) {
+    const Content: string[] = [SMOKE_TEXTURE]
+    for(const Piece of PIECES) Content:push(Piece.Texture)
+    task.spawn(() => ContentProvider:PreloadAsync(Content))
+}
+
+function WearsOnFace(Character: Model): boolean {
+    for(const [_, Item] of ipairs(Character:GetChildren())) {
+        if(not Item:IsA("Accessory")) continue
+        const Handle = Item:FindFirstChild("Handle")
+        if(not Handle) continue
+        for(const Name of FACE_ATTACHMENTS) {
+            if(Handle:FindFirstChild(Name)) return true
+        }
+    }
+    return false
+}
+
+-- A shell over Head, unseen, turned Turn round its up, holding Texture on its front: Head's
+-- mesh Scale bigger. Its size is the head's turned with it, so its shape lies on the head's
+function MakeShell(Head: BasePart, Name: string, Texture: string, Turn: number, Scale: number): BasePart {
+    const Shell = Instance.new("Part")
+    Shell.Name = Name
+    const Across = math.abs(math.sin(Turn)) > 0.5
+    Shell.Size = Across ? Vector3.new(Head.Size.Z, Head.Size.Y, Head.Size.X) : Head.Size
+    Shell.CFrame = Head.CFrame * CFrame.Angles(0, Turn, 0)
+    Shell.Transparency = 1
+    Shell.CanCollide = false
+    Shell.CanQuery = false
+    Shell.CanTouch = false
+    Shell.Massless = true
+    Shell.CastShadow = false
+    const HeadMesh = Head:FindFirstChildOfClass("SpecialMesh")
+    const Mesh = HeadMesh ? HeadMesh:Clone() : Instance.new("SpecialMesh")
+    if(not HeadMesh) Mesh.MeshType = Enum.MeshType.Head
+    Mesh.Scale = Mesh.Scale * Scale
+    Mesh.Parent = Shell
+    const Weld = Instance.new("WeldConstraint")
+    Weld.Part0 = Head
+    Weld.Part1 = Shell
+    Weld.Parent = Shell
+    const Face = Instance.new("Decal")
+    Face.Texture = Texture
+    Face.Face = Enum.NormalId.Front
+    Face.ZIndex = HATE_Z_INDEX
+    Face.Parent = Shell
+    return Shell
+}
+
+-- Puts Hate on Character's head once. Local: a client's own, which the server's takes over from
+export function PutHate(Character: Model, Local: boolean = false) {
+    const Head = Character:FindFirstChild("Head")
+    if(not Head or not Head:IsA("BasePart") or Head:FindFirstChild(HATE_NAME)) return
+    const Suffix = Local ? LOCAL_SUFFIX : ""
+    if(Head:FindFirstChild(`${HATE_NAME}${Suffix}`)) return
+    const Scale = WearsOnFace(Character) ? FACE_SHELL_SCALE : SHELL_SCALE
+    const Holder = Instance.new("Folder")
+    Holder.Name = `${HATE_NAME}${Suffix}`
+    for(const Piece of PIECES) MakeShell(Head, Piece.Name, Piece.Texture, Piece.Turn, Scale).Parent = Holder
+    Holder.Parent = Head
+    const Glow = Instance.new("PointLight")
+    Glow.Name = `${GLOW_NAME}${Suffix}`
+    Glow.Color = GLOW_COLOR
+    Glow.Brightness = GLOW_BRIGHTNESS
+    Glow.Range = GLOW_RANGE
+    Glow.Shadows = false
+    Glow.Parent = Head
+    if(not Local) return
+    -- The server's coming: this client's own goes
+    let Watch: RBXScriptConnection | nil = nil
+    Watch = Head.ChildAdded:Connect((Item: Instance) => {
+        if(Item.Name ~= HATE_NAME) return
+        Holder:Destroy()
+        Glow:Destroy()
+        Watch?:Disconnect()
+    })
+}
+
+-- On a client: puffs of black smoke out of the front of Character's face, on its Hate side, the
+-- face turning to Hate under them
+export function PlayHateSmoke(Character: Model) {
+    const Head = Character:FindFirstChild("Head")
+    if(not Head or not Head:IsA("BasePart")) return
+    -- Facing out of the face, as the head does: the smoke goes forward, off the face
+    const From = Instance.new("Attachment")
+    From.Name = "HateSmoke"
+    From.Position = Head.Size * SMOKE_AT
+    From.Parent = Head
+    const Smoke = Instance.new("ParticleEmitter")
+    Smoke.Texture = SMOKE_TEXTURE
+    Smoke.Color = ColorSequence.new(SMOKE_COLOR)
+    Smoke.LightEmission = 0
+    Smoke.LightInfluence = 0
+    Smoke.Size = NumberSequence.new([NumberSequenceKeypoint.new(0, 0.8), NumberSequenceKeypoint.new(1, 2)])
+    Smoke.Transparency = NumberSequence.new([NumberSequenceKeypoint.new(0, 0.05), NumberSequenceKeypoint.new(0.6, 0.35), NumberSequenceKeypoint.new(1, 1)])
+    Smoke.Lifetime = SMOKE_LIFETIME
+    Smoke.EmissionDirection = Enum.NormalId.Front
+    Smoke.Speed = NumberRange.new(0.5, 2)
+    Smoke.SpreadAngle = Vector2.new(50, 50)
+    Smoke.Rotation = NumberRange.new(0, 360)
+    Smoke.RotSpeed = NumberRange.new(-60, 60)
+    Smoke.Drag = 3
+    Smoke.Rate = 0
+    Smoke.Enabled = false
+    Smoke.Parent = From
+    for(const Puff of SMOKE_PUFFS) {
+        task.delay(Puff.At, () => {
+            if(Smoke.Parent ~= nil) Smoke:Emit(Puff.Count)
+        })
+    }
+    task.delay(COVER_AT, () => {
+        if(Character.Parent ~= nil) PutHate(Character, true)
+    })
+    const Last = SMOKE_PUFFS[SMOKE_PUFFS.length - 1].At
+    Debris:AddItem(From, Last + SMOKE_LIFETIME.Max + 0.1)
+}

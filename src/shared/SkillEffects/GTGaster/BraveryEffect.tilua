@@ -1,0 +1,134 @@
+import { AssetModels } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { GetTemplate, InRange, Spawn, Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FindSpots } from "./BigBlastEffect"
+import { HAND_COUNT, PoseHand, QuadOut, UnposeHand } from "./Hands"
+
+-- GTGaster's Bravery (his Bravery page's, the original's Bravery ExplosiveBurst) as each
+-- client sees it (server/Skills/GTGaster/Souls). As it is pressed his seven hands come out in
+-- an arch in front of him (by his own client, whose physics the hands are), their ChargeSpots
+-- lit orange; then bombs (Assets.Models.GTGaster.BraveBomb) appear one by one round where he
+-- aims, each turning orange and going off in a small orange ball. Its hits are the server's
+
+const Players = game:GetService("Players")
+const Debris = game:GetService("Debris")
+
+const ORANGE = Color3.fromRGB(255, 85, 0)
+-- The hands get there, and their ChargeSpots are lit, over POSE_IN_TIME (Quad Out); they are
+-- put out over DARK_TIME as the hands go back, as the original's tweens (seen live, 2026-12-15)
+const POSE_IN_TIME = 0.35
+const DARK_TIME = 0.35
+-- The arch, seen live: HAND_SPACING studs apart across, Hand1 on his left, ARCH_FORWARD in
+-- front of the root, ARCH_HEIGHT over it in the middle, dropping as a half circle's cosine
+-- (a seventh of a turn a hand) toward the ends
+const HAND_SPACING = 10 / 7
+const ARCH_FORWARD = 4
+const ARCH_HEIGHT = 2
+
+-- Each bomb, as the original's: white, turning to BOMB_COLOR over BOMB_TINT_TIME (Quad Out)
+const BOMB_COLOR = Color3.fromRGB(255, 155, 0)
+const BOMB_TINT_TIME = 0.5
+-- Its blast, the original's CircleEffect2 (EffectsModule.positionalcircleeffect): a ball
+-- from BLAST_FROM studs swelling to BLAST_SIZE over BLAST_GROW (Quint), BLAST_HOLD on, then
+-- faded over BLAST_FADE
+const BLAST_COLOR = Color3.fromRGB(255, 81, 0)
+const BLAST_FROM = 0.8
+const BLAST_SIZE = 4
+const BLAST_GROW = 0.5
+const BLAST_HOLD = 0.1
+const BLAST_FADE = 0.35
+
+-- Where the Index-th hand goes, from the root (unscaled)
+export function ArchPosition(Index: number): Vector3 {
+    const Place = Index - (HAND_COUNT + 1) / 2
+    return Vector3.new(Place * HAND_SPACING, ARCH_HEIGHT * math.cos(Place * math.pi / HAND_COUNT), -ARCH_FORWARD)
+}
+
+-- Character's Bravery, Id's: started at StartedAt (the server's time), the hands going back at
+-- Hold from then. Called off (SkillCancel) before that, they go back there and then
+export function PlayBravery(Id: number, Character: Model, StartedAt: number, Hold: number) {
+    const Own = Character == Players.LocalPlayer.Character
+    if(Own) {
+        for(i = 1, HAND_COUNT) PoseHand(i, StartedAt, Hold, ArchPosition(i), POSE_IN_TIME, QuadOut)
+    }
+    const Spots = FindSpots(Character)
+    for(const Spot of Spots) {
+        Tween(Spot.Part, POSE_IN_TIME, { Color: ORANGE, Transparency: 0 }, Enum.EasingStyle.Quad)
+    }
+    let Done = false
+    const Back = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        for(const Spot of Spots) {
+            if(Spot.Part.Parent ~= nil) Tween(Spot.Part, DARK_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
+        }
+    }
+    OnCancel(Id, () => {
+        if(Own) {
+            for(i = 1, HAND_COUNT) UnposeHand(i)
+        }
+        Back()
+    })
+    task.delay(math.max(StartedAt + Hold - workspace:GetServerTimeNow(), 0), Back)
+}
+
+function GetBomb(): BasePart | nil {
+    const Found = AssetModels:FindFirstChild("GTGaster")?:FindFirstChild("BraveBomb")
+    return Found and Found:IsA("BasePart") ? Found : nil
+}
+
+-- The bomb's blast at At, Scale as big as the caster
+function Blast(At: Vector3, Scale: number) {
+    const Template = GetTemplate(["Combat", "Ball"])
+    if(not Template) return
+    const Part = Spawn(Template, BLAST_GROW + BLAST_HOLD + BLAST_FADE)
+    Part.Material = Enum.Material.Neon
+    Part.Color = BLAST_COLOR
+    Part.Transparency = 0
+    Part.Size = Vector3.one * BLAST_FROM * Scale
+    Part.CFrame = CFrame.new(At)
+    Tween(Part, BLAST_GROW, { Size: Vector3.one * BLAST_SIZE * Scale }, Enum.EasingStyle.Quint)
+    task.delay(BLAST_GROW + BLAST_HOLD, () => {
+        if(Part.Parent) Tween(Part, BLAST_FADE, { Transparency: 1 }, Enum.EasingStyle.Quint)
+    })
+}
+
+-- One bomb at At, put there at StartedAt (the server's time): going off at Fuse from then, gone
+-- at Life, Scale as big as the caster. Its emitters each let off their EmitCount EmitDelay in,
+-- as the original's attributes say (the fire as it goes off)
+export function PlayBraveBomb(At: Vector3, StartedAt: number, Fuse: number, Life: number, Scale: number) {
+    if(not InRange(At)) return
+    const Late = workspace:GetServerTimeNow() - StartedAt
+    if(Late >= Life) return
+    const Template = GetBomb()
+    if(not Template) return
+    const Bomb = Template:Clone()
+    Bomb.Anchored = true
+    Bomb.CanCollide = false
+    Bomb.CanQuery = false
+    Bomb.CanTouch = false
+    Bomb.Color = Color3.new(1, 1, 1)
+    Bomb.Transparency = 0
+    if(Scale ~= 1) Bomb.Size = Bomb.Size * Scale
+    Bomb.CFrame = CFrame.new(At)
+    Bomb.Parent = MovesFolder
+    Debris:AddItem(Bomb, Life - Late)
+    Tween(Bomb, BOMB_TINT_TIME, { Color: BOMB_COLOR }, Enum.EasingStyle.Quad)
+    for(const [_, Child] of ipairs(Bomb:GetDescendants())) {
+        if(not Child:IsA("ParticleEmitter")) continue
+        const Count = Child:GetAttribute("EmitCount")
+        const Delay = Child:GetAttribute("EmitDelay")
+        const Wait = (typeof Delay == "number" ? Delay : 0) - Late
+        if(Wait < 0) continue
+        task.delay(Wait, () => {
+            if(Child.Parent ~= nil) Child:Emit(typeof Count == "number" ? Count : 1)
+        })
+    }
+    task.delay(math.max(Fuse - Late, 0), () => {
+        if(Bomb.Parent == nil) return
+        Bomb.Transparency = 1
+        Blast(At, Scale)
+    })
+}

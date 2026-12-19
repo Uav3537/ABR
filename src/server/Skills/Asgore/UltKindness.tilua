@@ -1,0 +1,142 @@
+import type { KnockbackInfo, SkillCooldown } from "../../../shared/Classes/Stats"
+import type { UltScene } from "./Ult"
+import { KINDNESS_HEAL, KINDNESS_RADIUS, KINDNESS_TIMES, KindnessReachAt } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { GetTargetEntities } from "../../../shared/Common/Hitbox"
+import { CanHit, GetEntity, IsDead, MarkChanged } from "../../Core/Entity"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { HealBy } from "../../Combat/Heal"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { BlockUnbreakable } from "../../Combat/Block"
+import { Knockback, PlayHurtAnimation } from "../../Combat/Knockback"
+import { AsgoreAnimation, AsgoreSound } from "./Animations"
+import { GroundUnder } from "./Geyser"
+import { ClearAhead } from "./UltDetermination"
+import { PlayerState } from "../../Core/Ingame"
+
+-- The Soul Ult's Kindness (AsgoreUlt.txt, 3-5), on the server: the caster kneels with the spear
+-- planted, green light gathers into it and heals it (KINDNESS_HEAL, at once), then it rises, arms
+-- thrown wide, and a shockwave runs out over the ground to KINDNESS_RADIUS, pushing everyone it
+-- passes away from the caster, the one pinned thrown out of the ground first. No damage. As it is
+-- healed, its Mana and Stamina are filled and every skill but the Souls page's is ready again
+-- (Refresh)
+
+-- The one pinned (Ult's PIN_SINK deep) is thrown this far off and this high by the wave, over
+-- the rest of the cutscene, then knocked on that way
+const PIN_SINK = 1.5
+const THROWN = 14
+const THROWN_ARC = 4
+const THROWN_UP = 0.35
+-- Everyone the ring passes: pushed away from the caster, a little up
+const PUSH_UP = 0.35
+const KNOCKBACK: KnockbackInfo = { Strength: 110, AirTime: 0.6, SlideDivide: 1.03 }
+
+-- Mana and Stamina full, and every skill ready again but the Souls page's (its own, just used,
+-- and the rest it put on cooldown with it), their Uses too
+function Refresh(Player: Player, Character: Model) {
+    const Data = GetEntity(Character)
+    if(not Data or IsDead(Character)) return
+    const Stats = Data.Stats
+    Stats.Mana = Stats.MaxMana
+    Stats.Stamina = Stats.MaxStamina
+    const Now = workspace:GetServerTimeNow()
+    for(const Page of (Stats as any).Cooldowns as readonly { Name: string, Skills: SkillCooldown[] }[]) {
+        if(Page.Name == "Souls") continue
+        for(const Cooldown of Page.Skills) {
+            if(Cooldown.Value <= Now) continue
+            Cooldown.Start = Now
+            Cooldown.Value = Now
+        }
+    }
+    const State = PlayerState[Player]
+    if(State?.Type == "ingame") State.SkillUses = {}
+    MarkChanged(Character)
+}
+
+-- Everyone the caster can hit within KINDNESS_RADIUS of Center (not Skip), with how far out each is
+function InReach(Character: Model, Center: Vector3, Skip: Model): { Model: Model, Distance: number }[] {
+    const Found: { Model: Model, Distance: number }[] = []
+    for(const Owner of GetTargetEntities(Character, (Owner) => Owner ~= Skip)) {
+        const Root = Owner:FindFirstChild("HumanoidRootPart")
+        if(not Root or not Root:IsA("BasePart")) continue
+        const Distance = (Root.Position - Center).Magnitude
+        if(Distance > KINDNESS_RADIUS) continue
+        Found:push({ Model: Owner, Distance: Distance })
+    }
+    return Found
+}
+
+-- Pushed away from Center as the ring gets to it, if it still can be
+function PushAway(Character: Model, Victim: Model, Center: Vector3, Delay: number) {
+    task.delay(Delay, () => {
+        if(Victim.Parent == nil or IsDead(Victim) or not CanHit(Character, Victim) or IsInvulnerable(Victim)) return
+        -- An unbreakable block (SpearBlock) holds against it
+        if(BlockUnbreakable(Victim)) return
+        const Root = Victim:FindFirstChild("HumanoidRootPart")
+        if(not Root or not Root:IsA("BasePart")) return
+        let Away = Vector3.new(Root.Position.X - Center.X, 0, Root.Position.Z - Center.Z)
+        Away = Away.Magnitude > 1e-3 ? Away.Unit : Vector3.new(0, 0, -1)
+        PlayHurtAnimation(Victim)
+        Knockback(Victim, Away.X, PUSH_UP, Away.Z, KNOCKBACK)
+    })
+}
+
+export function PlayKindness(Scene: UltScene) {
+    const From = Scene.Now()
+    const At = (Time: number) => From + Time
+    const Forward = Scene.Forward
+    const Character = Scene.Character
+    const Target = Scene.Target
+    const Feet = GroundUnder(Scene.CasterAt.Position)
+    Scene.Stage("Kindness", CFrame.lookAt(Feet, Feet + Forward), 0)
+
+    const PrayAnim = AsgoreAnimation("Fire/Ult", "Pray")
+    const ReleaseAnim = AsgoreAnimation("Fire/Ult", "Release")
+    const PinnedAnim = AsgoreAnimation("Fire/Ult", "Pinned")
+    const JuggledAnim = AsgoreAnimation("Fire/Ult", "Juggled")
+    Scene.Cleanup = () => {
+        for(const Anim of [PrayAnim, ReleaseAnim]) {
+            if(Anim) StopAnimations(Character, [Anim], 0.2)
+        }
+        if(JuggledAnim) StopAnimations(Target, [JuggledAnim], 0.1)
+    }
+
+    -- Down on one knee, the spear planted; the light gathers (its clients draw it)
+    if(PrayAnim) PlayAnimation(Character, PrayAnim, Enum.AnimationPriority.Action2, 0.15, "None", "Restart")
+    if(not Scene.WaitUntil(At(KINDNESS_TIMES.Heal))) return
+    -- Healed as every heal looks (server/Combat/Heal: its glow), with its own sound (and its own
+    -- "+N", drawn by the cutscene)
+    HealBy(Character, KINDNESS_HEAL)
+    Refresh(Scene.Player, Character)
+    const HealSound = AsgoreSound("Fire/Ult", "Heal")
+    if(HealSound and not Scene.Skipped()) PlaySound(HealSound, Scene.Caster.Root.Position)
+
+    -- Up, arms wide, and the wave goes out
+    if(not Scene.WaitUntil(At(KINDNESS_TIMES.Rise))) return
+    if(ReleaseAnim) PlayAnimation(Character, ReleaseAnim, Enum.AnimationPriority.Action3, 0.08, "None", "Restart")
+    if(PrayAnim) StopAnimations(Character, [PrayAnim], 0.15)
+    if(not Scene.WaitUntil(At(KINDNESS_TIMES.Wave))) return
+    const WaveSound = AsgoreSound("Fire/Ult", "Shockwave")
+    if(WaveSound and not Scene.Skipped()) PlaySound(WaveSound, Feet)
+    for(const Other of InReach(Character, Feet, Target)) PushAway(Character, Other.Model, Feet, KindnessReachAt(Other.Distance))
+
+    -- The one pinned, out of the ground and off, slowing, over an arc
+    if(PinnedAnim) StopAnimations(Target, [PinnedAnim], 0.05)
+    if(JuggledAnim) PlayAnimation(Target, JuggledAnim, Enum.AnimationPriority.Action4, 0.1, "None", "Restart")
+    PlayHurtAnimation(Target)
+    const Out = Scene.PinnedAt.Position + Vector3.new(0, PIN_SINK, 0)
+    const Far = ClearAhead(Out, Forward, THROWN)
+    const ThrownAt = Scene.Now()
+    const ThrowTime = KINDNESS_TIMES.End - KINDNESS_TIMES.Wave
+    Scene.Held.Path = (Now: number) => {
+        const Alpha = math.clamp((Now - ThrownAt) / ThrowTime, 0, 1)
+        const Position = Out + Forward * Far * (1 - (1 - Alpha) * (1 - Alpha)) + Vector3.new(0, THROWN_ARC * math.sin(Alpha * math.pi * 0.5), 0)
+        return CFrame.lookAt(Position, Position - Forward)
+    }
+
+    if(not Scene.WaitUntil(At(KINDNESS_TIMES.End))) return
+    Scene.Held.Path = nil
+    Scene.After = () => {
+        if(not IsDead(Target)) Knockback(Target, Forward.X, THROWN_UP, Forward.Z, KNOCKBACK)
+    }
+}

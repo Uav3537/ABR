@@ -1,0 +1,363 @@
+import { AssetUIs } from "../shared/Common/AssetFolders"
+import { BUTTON_FRAME_HEIGHT } from "../shared/Classes/MobileControls"
+import { CopyLayout, DefaultLayout, FromUDim2, LayoutPosition, MAX_BUTTON_SIZE, MIN_BUTTON_SIZE } from "../shared/State/SettingsState"
+import type { LayoutPart, MobileLayout, PlayerSettings } from "../shared/State/SettingsState"
+import { PlaceBars, PlaceSkills, ReadProDefaults } from "../shared/UIs/MobileLayout"
+import type { ProDefaults } from "../shared/UIs/MobileLayout"
+
+-- The mobile layout editor, the original's MobileControlSettings (decompiled/ABL_dump/
+-- LocalScript_27): a picture of the touch buttons (shared/Classes/MobileControls), the skill
+-- cards and the bars over the whole screen, where they are in the player's layout. Each is dragged
+-- where it should go; a tap on the cards turns their row into a column and back; a pinch, or
+-- the - and + buttons, makes the buttons bigger or smaller. Reset puts everything back where it
+-- started, Cancel leaves the layout as it was, Done hands the new one over (client/Settings,
+-- which keeps it with the other settings). Built here in code, all of it, and gone as it closes.
+-- Buttons a setting has off (LMB, Run, Jump, or Dash with swipe dashing) are drawn faded: they
+-- can still be placed for when they are on
+
+const Players = game:GetService("Players")
+const UserInputService = game:GetService("UserInputService")
+
+-- The HUD's look (animations/HudSetup)
+const FONT = Font.fromEnum(Enum.Font.GothamBold)
+const PANEL = Color3.fromRGB(20, 20, 24)
+const BUTTON = Color3.fromRGB(48, 48, 56)
+const STROKE = Color3.fromRGB(70, 70, 80)
+const DIM_TEXT = Color3.fromRGB(150, 150, 160)
+const ACCENT = Color3.fromRGB(1, 162, 255)
+
+-- Over every other Gui of the game's
+const DISPLAY_ORDER = 100
+-- A press has to move this many pixels to be a drag rather than a tap
+const DRAG_START = 6
+-- How much each - and + changes the buttons' size
+const SIZE_STEP = 5
+-- How many cards the picture of the row shows
+const CARD_COUNT = 6
+-- A faded button's look
+const FADED = 0.65
+-- Places are kept to this many decimals
+const PLACES = 1e-4
+
+type ButtonPart = Exclude<LayoutPart, "Skills" | "Bars">
+const BUTTONS: ButtonPart[] = ["Lock", "Teleport", "Dash", "Block", "Next", "Last", "LMB", "Run", "Jump", "Special"]
+
+-- The Pro's frame as the asset has it, with its cards' row, bars and page's name, for the picture
+type ProShape = { Frame: Frame, Skills: GuiObject, Bars: GuiObject, Page: GuiObject | nil }
+
+function FindProShape(): ProShape | nil {
+    const Frame = AssetUIs:FindFirstChild("Pro")?:FindFirstChild("Frame")
+    if(not Frame or not Frame:IsA("Frame")) return nil
+    const Skills = Frame:FindFirstChild("Skills")
+    const Bars = Frame:FindFirstChild("Container")
+    const Page = Frame:FindFirstChild("Page")
+    if(not Skills or not Skills:IsA("GuiObject") or not Bars or not Bars:IsA("GuiObject")) return nil
+    return { Frame: Frame, Skills: Skills, Bars: Bars, Page: Page and Page:IsA("GuiObject") ? Page : nil }
+}
+
+function Round(Value: number): number {
+    return math.round(Value / PLACES) * PLACES
+}
+
+function Corner(Parent: Instance, Radius: UDim) {
+    const Made = Instance.new("UICorner")
+    Made.CornerRadius = Radius
+    Made.Parent = Parent
+}
+
+function Stroke(Parent: Instance, Color: Color3) {
+    const Made = Instance.new("UIStroke")
+    Made.Color = Color
+    Made.Thickness = 1.5
+    Made.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    Made.Parent = Parent
+}
+
+function Label(Parent: Instance, Text: string, Size: UDim2): TextLabel {
+    const Made = Instance.new("TextLabel")
+    Made.BackgroundTransparency = 1
+    Made.Size = Size
+    Made.FontFace = FONT
+    Made.TextColor3 = Color3.new(1, 1, 1)
+    Made.TextScaled = true
+    Made.Text = Text
+    Made.Parent = Parent
+    return Made
+}
+
+function ToolButton(Parent: Instance, Text: string, Width: number, Order: number): TextButton {
+    const Made = Instance.new("TextButton")
+    Made.Size = UDim2.fromOffset(Width, 34)
+    Made.BackgroundColor3 = BUTTON
+    Made.AutoButtonColor = true
+    Made.FontFace = FONT
+    Made.TextColor3 = Color3.new(1, 1, 1)
+    Made.TextSize = 16
+    Made.Text = Text
+    Made.LayoutOrder = Order
+    Corner(Made, UDim.new(0, 6))
+    Stroke(Made, STROKE)
+    Made.Parent = Parent
+    return Made
+}
+
+-- The editor open now, if one is: a second open closes it first
+let Close: (() => void) | nil = nil
+
+-- Opens the editor on Settings' layout. OnDone gets the new layout when Done is pressed; nothing
+-- happens on Cancel. Settings' other values only say which buttons are faded
+export function OpenMobileLayoutEditor(Settings: PlayerSettings, OnDone: (Layout: MobileLayout) => void) {
+    Close?.()
+    const PlayerGui = Players.LocalPlayer:FindFirstChild("PlayerGui")
+    const Shape = FindProShape()
+    if(not PlayerGui or not Shape) return
+    const Layout = CopyLayout(Settings.MobileLayout)
+    const Defaults: ProDefaults = ReadProDefaults(Shape.Skills, Shape.Page)
+    const Faded: { [string]: boolean } = {
+        LMB: not Settings.MobileLmb,
+        Dash: Settings.MobileSwipeDash,
+        Run: not Settings.MobileRun,
+        Jump: not Settings.MobileJump,
+    }
+    const Connections = Trove.new()
+
+    const Gui = Instance.new("ScreenGui")
+    Gui.Name = "MobileLayoutEditor"
+    Gui.DisplayOrder = DISPLAY_ORDER
+    Gui.ResetOnSpawn = false
+    Gui.IgnoreGuiInset = false
+    Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    Connections:Add(Gui)
+
+    -- Takes every touch, so none goes through to the world or the game's Guis
+    const Backdrop = Instance.new("Frame")
+    Backdrop.Size = UDim2.fromScale(1, 1)
+    Backdrop.BackgroundColor3 = Color3.new(0, 0, 0)
+    Backdrop.BackgroundTransparency = 0.45
+    Backdrop.Active = true
+    Backdrop.Parent = Gui
+
+    -- The Pro's frame, as big and where the asset has it
+    const ProFrame = Instance.new("Frame")
+    ProFrame.BackgroundTransparency = 1
+    ProFrame.Size = Shape.Frame.Size
+    ProFrame.Position = Shape.Frame.Position
+    ProFrame.AnchorPoint = Shape.Frame.AnchorPoint
+    ProFrame.Parent = Gui
+
+    -- The page's name: not dragged, it follows the cards as the Pro's does
+    const Page = Label(ProFrame, "Page", Shape.Page ? Shape.Page.Size : UDim2.new(0.45, 0, 0.04, 30))
+    Page.AnchorPoint = Shape.Page ? Shape.Page.AnchorPoint : Vector2.new(0.5, 0)
+    Page.TextColor3 = DIM_TEXT
+
+    const Skills = Instance.new("Frame")
+    Skills.Name = "Skills"
+    Skills.BackgroundColor3 = ACCENT
+    Skills.BackgroundTransparency = 0.8
+    Skills.Active = true
+    Stroke(Skills, ACCENT)
+    const List = Instance.new("UIListLayout")
+    List.SortOrder = Enum.SortOrder.LayoutOrder
+    List.Padding = UDim.new(0.01, 0)
+    List.Parent = Skills
+    for(i = 1, CARD_COUNT) {
+        const Card = Instance.new("Frame")
+        Card.Size = UDim2.fromScale(1, 1)
+        Card.BackgroundColor3 = BUTTON
+        Card.LayoutOrder = i
+        const Ratio = Instance.new("UIAspectRatioConstraint")
+        Ratio.Parent = Card
+        Corner(Card, UDim.new(0.15, 0))
+        Label(Card, tostring(i), UDim2.fromScale(1, 1))
+        Card.Parent = Skills
+    }
+    Skills.Parent = ProFrame
+
+    const Bars = Instance.new("Frame")
+    Bars.Name = "Bars"
+    Bars.Size = Shape.Bars.Size
+    Bars.AnchorPoint = Shape.Bars.AnchorPoint
+    Bars.BackgroundColor3 = PANEL
+    Bars.BackgroundTransparency = 0.3
+    Bars.Active = true
+    Stroke(Bars, ACCENT)
+    Label(Bars, "Bars", UDim2.fromScale(1, 0.6)).Position = UDim2.fromScale(0, 0.2)
+    Bars.Parent = ProFrame
+
+    -- The touch buttons' frame, as MobileControls makes ContextActionService's
+    const ButtonFrame = Instance.new("Frame")
+    ButtonFrame.BackgroundTransparency = 1
+    ButtonFrame.Size = UDim2.new(1, 0, 0, BUTTON_FRAME_HEIGHT)
+    ButtonFrame.Position = UDim2.fromScale(0, 1)
+    ButtonFrame.AnchorPoint = Vector2.new(0, 1)
+    ButtonFrame.Parent = Gui
+
+    const Buttons: { [string]: Frame } = {}
+    for(const Part of BUTTONS) {
+        const Button = Instance.new("Frame")
+        Button.Name = Part
+        Button.BackgroundColor3 = BUTTON
+        Button.BackgroundTransparency = Faded[Part] ? FADED : 0.1
+        Button.Active = true
+        Corner(Button, UDim.new(0.5, 0))
+        Stroke(Button, Color3.new(1, 1, 1))
+        const Title = Label(Button, Part, UDim2.fromScale(0.8, 0.4))
+        Title.Position = UDim2.fromScale(0.1, 0.3)
+        if(Faded[Part]) Title.TextTransparency = FADED
+        Button.Parent = ButtonFrame
+        Buttons[Part] = Button
+    }
+
+    -- The tools along the top: the buttons' size, Reset, Cancel and Done, and what to do
+    const Tools = Instance.new("Frame")
+    Tools.BackgroundColor3 = PANEL
+    Tools.BackgroundTransparency = 0.15
+    Tools.AutomaticSize = Enum.AutomaticSize.XY
+    Tools.AnchorPoint = Vector2.new(0.5, 0)
+    Tools.Position = UDim2.new(0.5, 0, 0, 8)
+    Tools.ZIndex = 5
+    Corner(Tools, UDim.new(0, 8))
+    const Padding = Instance.new("UIPadding")
+    Padding.PaddingTop = UDim.new(0, 6)
+    Padding.PaddingBottom = UDim.new(0, 6)
+    Padding.PaddingLeft = UDim.new(0, 8)
+    Padding.PaddingRight = UDim.new(0, 8)
+    Padding.Parent = Tools
+    const ToolList = Instance.new("UIListLayout")
+    ToolList.FillDirection = Enum.FillDirection.Horizontal
+    ToolList.VerticalAlignment = Enum.VerticalAlignment.Center
+    ToolList.SortOrder = Enum.SortOrder.LayoutOrder
+    ToolList.Padding = UDim.new(0, 6)
+    ToolList.Parent = Tools
+    const Smaller = ToolButton(Tools, "-", 34, 1)
+    const SizeText = Label(Tools, "", UDim2.fromOffset(90, 34))
+    SizeText.LayoutOrder = 2
+    SizeText.TextScaled = false
+    SizeText.TextSize = 16
+    const Bigger = ToolButton(Tools, "+", 34, 3)
+    const Reset = ToolButton(Tools, "Reset", 70, 4)
+    const Cancel = ToolButton(Tools, "Cancel", 70, 5)
+    const Done = ToolButton(Tools, "Done", 70, 6)
+    Done.BackgroundColor3 = ACCENT
+    Tools.Parent = Gui
+
+    const Hint = Label(Gui, "Drag to move  ·  Tap the skills to turn them  ·  Pinch to resize the buttons", UDim2.new(0.8, 0, 0, 16))
+    Hint.AnchorPoint = Vector2.new(0.5, 0)
+    Hint.Position = UDim2.new(0.5, 0, 0, 58)
+    Hint.TextColor3 = DIM_TEXT
+
+    -- Everything where Layout says
+    const Draw = () => {
+        PlaceSkills(Layout, Defaults, Skills, Page)
+        PlaceBars(Layout, Bars)
+        for(const Part of BUTTONS) {
+            const Button = Buttons[Part]
+            Button.Position = LayoutPosition(Layout, Part)
+            Button.Size = UDim2.fromOffset(Layout.ButtonSize, Layout.ButtonSize)
+        }
+        SizeText.Text = `Size: ${Layout.ButtonSize}`
+    }
+
+    const SetSize = (Size: number) => {
+        Layout.ButtonSize = math.clamp(math.round(Size), MIN_BUTTON_SIZE, MAX_BUTTON_SIZE)
+        Draw()
+    }
+
+    -- Whether Item's middle is on the screen
+    const OnScreen = (Item: GuiObject): boolean => {
+        const Middle = Item.AbsolutePosition + Item.AbsoluteSize / 2
+        const From = Backdrop.AbsolutePosition
+        const To = From + Backdrop.AbsoluteSize
+        return Middle.X >= From.X and Middle.X <= To.X and Middle.Y >= From.Y and Middle.Y <= To.Y
+    }
+
+    -- The press dragging something now: what, from where, and whether it has moved yet
+    type Drag = { Input: InputObject, Item: GuiObject, Part: LayoutPart, Start: Vector3, From: UDim2, Moved: boolean, Tap: (() => void) | nil }
+    let Dragging: Drag | nil = nil
+    const IsPress = (Input: InputObject) => Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch
+    const IsDragInput = (Held: Drag, Input: InputObject) => Input.UserInputType == Enum.UserInputType.MouseMovement
+        ? Held.Input.UserInputType == Enum.UserInputType.MouseButton1
+        : Input == Held.Input
+
+    const Draggable = (Item: GuiObject, Part: LayoutPart, Tap?: () => void) => {
+        Connections:Add(Item.InputBegan:Connect((Input: InputObject) => {
+            if(Dragging or not IsPress(Input)) return
+            Dragging = { Input: Input, Item: Item, Part: Part, Start: Input.Position, From: Item.Position, Moved: false, Tap: Tap }
+        }))
+    }
+    Draggable(Skills, "Skills", () => {
+        Layout.SkillsVertical = not Layout.SkillsVertical
+        Draw()
+    })
+    Draggable(Bars, "Bars")
+    for(const Part of BUTTONS) Draggable(Buttons[Part], Part)
+
+    Connections:Add(UserInputService.InputChanged:Connect((Input: InputObject) => {
+        const Held = Dragging
+        if(not Held or not IsDragInput(Held, Input)) return
+        const Delta = Input.Position - Held.Start
+        if(not Held.Moved and Vector2.new(Delta.X, Delta.Y).Magnitude < DRAG_START) return
+        Held.Moved = true
+        const Parent = Held.Item.Parent as GuiObject
+        const Size = Parent.AbsoluteSize
+        if(Size.X <= 0 or Size.Y <= 0) return
+        const Before = Held.Item.Position
+        const Next = UDim2.new(
+            Round(Held.From.X.Scale + Delta.X / Size.X), Held.From.X.Offset,
+            Round(Held.From.Y.Scale + Delta.Y / Size.Y), Held.From.Y.Offset,
+        )
+        Held.Item.Position = Next
+        -- Kept where it can still be seen and pressed
+        if(not OnScreen(Held.Item)) {
+            Held.Item.Position = Before
+            return
+        }
+        Layout.Positions[Held.Part] = FromUDim2(Next)
+    }))
+    Connections:Add(UserInputService.InputEnded:Connect((Input: InputObject) => {
+        const Held = Dragging
+        if(not Held) return
+        const Ended = Input == Held.Input or (IsPress(Input) and Input.UserInputType == Held.Input.UserInputType)
+        if(not Ended) return
+        Dragging = nil
+        if(not Held.Moved) Held.Tap?.()
+    }))
+
+    -- Two fingers: the buttons' size, from what it was as they came down
+    let PinchFrom = Layout.ButtonSize
+    Connections:Add(UserInputService.TouchPinch:Connect((_Touches: Vector2[], Scale: number, _Velocity: number, State: Enum.UserInputState) => {
+        if(Dragging and Dragging.Moved) return
+        if(State == Enum.UserInputState.Begin) {
+            Dragging = nil
+            PinchFrom = Layout.ButtonSize
+            return
+        }
+        if(State == Enum.UserInputState.Change) SetSize(PinchFrom * Scale)
+    }))
+
+    Connections:Add(Smaller.Activated:Connect(() => SetSize(Layout.ButtonSize - SIZE_STEP)))
+    Connections:Add(Bigger.Activated:Connect(() => SetSize(Layout.ButtonSize + SIZE_STEP)))
+    Connections:Add(Reset.Activated:Connect(() => {
+        const Fresh = DefaultLayout()
+        Layout.Positions = Fresh.Positions
+        Layout.ButtonSize = Fresh.ButtonSize
+        Layout.SkillsVertical = Fresh.SkillsVertical
+        Draw()
+    }))
+
+    const CloseThis = () => {
+        if(Close ~= CloseThis) return
+        Close = nil
+        Connections:Clean()
+    }
+    Close = CloseThis
+    Connections:Add(Cancel.Activated:Connect(CloseThis))
+    Connections:Add(Done.Activated:Connect(() => {
+        const Final = CopyLayout(Layout)
+        CloseThis()
+        OnDone(Final)
+    }))
+
+    Draw()
+    Gui.Parent = PlayerGui
+}

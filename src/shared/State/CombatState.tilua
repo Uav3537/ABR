@@ -1,0 +1,44 @@
+import { z } from "zod"
+-- What the server tells a player of their own PvP state (server/Combat/PvP): their mode, and each
+-- player they are tagged with. Sent to that player alone, never to everyone
+
+-- A tag's total at which it is Engaged
+export const ENGAGE_TAG = 5
+-- Seconds without a hit before a link drops a stage
+export const STAGE_TIME = 60
+
+export const PlayerSchema = z.custom<Player>((Value) => typeof Value == "Instance" and (Value as Instance):IsA("Player"))
+
+-- None: no one engaged, nothing on a death. Warning: an engagement has gone a minute without a
+-- hit, still nothing on a death. PvP: engaged with one player. Teaming: engaged, with more than one
+export const CombatModeSchema = z.enum(["None", "Warning", "PvP", "Teaming"])
+export type CombatMode = z.infer<typeof CombatModeSchema>
+
+-- How a tag with one player stands. Building: under 5 so far. Engaged: 5 or more, hit within a
+-- minute. Warning: engaged, but a minute without a hit
+export const CombatStageSchema = z.enum(["Building", "Engaged", "Warning"])
+export type CombatStage = z.infer<typeof CombatStageSchema>
+
+-- Tag: what the two have done to each other, together. Taken: what this player took from them.
+-- Until: the server's time (GetServerTimeNow) the tag drops a stage without another hit
+export const CombatLinkSchema = z.object({
+    Player: PlayerSchema,
+    Stage: CombatStageSchema,
+    Tag: z.number(),
+    Taken: z.number(),
+    Until: z.number(),
+})
+export type CombatLink = z.infer<typeof CombatLinkSchema>
+
+export type CombatInfo = { Mode: CombatMode, Links: CombatLink[] }
+
+-- The latest the server sent this client
+export let Combat: CombatInfo = { Mode: "None", Links: [] }
+
+-- Fires after each change, for whatever shows it
+export const CombatChanged = Signal.new()
+
+export function SetCombat(Mode: CombatMode, Links: CombatLink[]) {
+    Combat = { Mode: Mode, Links: Links }
+    CombatChanged:Fire()
+}

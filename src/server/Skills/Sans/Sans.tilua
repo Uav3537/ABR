@@ -1,0 +1,15 @@
+import type { SansConfig } from "../../../shared/Classes/Configs/Sans"
+import type { SkillHandlers } from "../Skills"
+import { Bones } from "./Bones"
+import { Blasters } from "./Blasters"
+import { Telekinesis } from "./Telekinesis"
+
+-- Sans's skills on the server: each page of SansConfig.Pages by its name, holding one handler
+-- per skill in the order the page lists them.
+-- Each runs once the skill is allowed, its Mana and cooldown already taken. Damage is dealt
+-- through server/Combat/Damage, with the skill's DamageInfo
+export const SansSkills = {
+    Bones: Bones,
+    Blasters: Blasters,
+    Telekinesis: Telekinesis,
+} as const satisfies SkillHandlers<typeof SansConfig>

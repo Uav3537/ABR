@@ -1,0 +1,148 @@
+-- Hit detection against the entities' own bodies: only the parts of an R6 or an R15 rig, by
+-- name, can be hit, and only on an entity that has every part of one of the two. A query (a
+-- raycast, a blockcast, an overlap) is given GetTargets as its Include filter, and each part it
+-- finds is traced back to its entity with GetEntityOf
+
+const Debris = game:GetService("Debris")
+
+-- How long a cast's copy stays in the workspace after it is made
+const LIFETIME = 1
+
+-- A template from Assets.Hitbox: a Model or a single part
+export type HitboxShape = PVInstance
+
+-- The body of each rig, as the model's direct children
+const R6_PARTS = ["HumanoidRootPart", "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg"]
+const R15_PARTS = [
+    "HumanoidRootPart", "Head", "UpperTorso", "LowerTorso",
+    "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand",
+    "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot",
+]
+
+-- Every one of Names on Model as a BasePart, or nil when any is missing
+function FindAll(Model: Model, Names: string[]): BasePart[] | nil {
+    const Parts: BasePart[] = []
+    for(const Name of Names) {
+        const Part = Model:FindFirstChild(Name)
+        if(not Part or not Part:IsA("BasePart")) return nil
+        Parts:push(Part)
+    }
+    return Parts
+}
+
+-- The parts of Model that can be hit: its whole R6 body, else its whole R15 body, else nil
+-- (it can't be hit at all)
+export function GetBodyParts(Model: Model): BasePart[] | nil {
+    return FindAll(Model, R6_PARTS) ?? FindAll(Model, R15_PARTS)
+}
+
+-- Every entity: a Model in one of workspace.Entities' folders. Only those two levels are looked
+-- through, never GetDescendants: the dummies alone hold tens of thousands of instances, and
+-- this runs every frame (Controller's lock hint)
+export function GetEntities(): Model[] {
+    const List: Model[] = []
+    const Entities = workspace:FindFirstChild("Entities")
+    if(not Entities) return List
+    for(const [_, Folder] of ipairs(Entities:GetChildren())) {
+        for(const [_, Model] of ipairs(Folder:GetChildren())) {
+            if(Model:IsA("Model")) List:push(Model)
+        }
+    }
+    return List
+}
+
+-- Every entity with a whole body (GetBodyParts) but Except that Allow lets through (all of
+-- them, without Allow)
+export function GetTargetEntities(Except?: Model, Allow?: (Victim: Model) => boolean): Model[] {
+    const List: Model[] = []
+    for(const Victim of GetEntities()) {
+        if(Victim == Except or not GetBodyParts(Victim)) continue
+        if(Allow and not Allow(Victim)) continue
+        List:push(Victim)
+    }
+    return List
+}
+
+-- The body parts of every entity GetTargetEntities gives: what a query's Include filter is set to
+export function GetTargets(Except?: Model, Allow?: (Victim: Model) => boolean): BasePart[] {
+    const List: BasePart[] = []
+    for(const Victim of GetTargetEntities(Except, Allow)) {
+        for(const Part of GetBodyParts(Victim) as BasePart[]) List:push(Part)
+    }
+    return List
+}
+
+-- The entity Part is a body part of (GetBodyParts), or nil for any other part
+export function GetEntityOf(Part: Instance): Model | nil {
+    const Entities = workspace:FindFirstChild("Entities")
+    const Model = Part.Parent
+    if(not Entities or not Model or not Model:IsA("Model") or Model.Parent?.Parent ~= Entities) return nil
+    const Parts = GetBodyParts(Model)
+    if(not Parts) return nil
+    for(const Body of Parts) {
+        if(Body == Part) return Model
+    }
+    return nil
+}
+
+-- Copies Shape Offset studs in front of where Root faces and returns the parts of every other
+-- entity it touches, each once. The copy is left in the workspace for LIFETIME, then destroyed
+export function Cast(Shape: HitboxShape, Root: BasePart, Offset: number, Except: Model): BasePart[] {
+    const Clone = Shape:Clone() as PVInstance
+    Clone:PivotTo(Root.CFrame * CFrame.new(0, 0, -Offset))
+    Clone.Parent = workspace
+    Debris:AddItem(Clone, LIFETIME)
+
+    const Hit: BasePart[] = []
+    const Targets = GetTargets(Except)
+    if(Targets.length == 0) return Hit
+
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+
+    const Parts: BasePart[] = []
+    if(Clone:IsA("BasePart")) Parts:push(Clone)
+    for(const [_, Part] of ipairs(Clone:GetDescendants())) {
+        if(Part:IsA("BasePart")) Parts:push(Part)
+    }
+
+    const Seen: { [BasePart]: boolean } = {}
+    for(const Part of Parts) {
+        for(const [_, Found] of ipairs(workspace:GetPartsInPart(Part, Params))) {
+            if(Seen[Found]) continue
+            Seen[Found] = true
+            Hit:push(Found)
+        }
+    }
+    return Hit
+}
+
+-- What a single-target hit takes: the entity, and the part of it that was found
+export type Picked = { Victim: Model, Part: BasePart }
+
+-- The one entity a single-target hit takes from Parts, the parts a query of its hitbox found:
+-- Locked (the attacker's lock) when any of its parts is among them, else the entity with the
+-- part nearest Center, the hitbox's middle. Parts that aren't an entity's body (GetEntityOf),
+-- or that Allow turns down, are passed over. Part is that entity's part nearest Center
+export function PickOne(Parts: BasePart[], Center: Vector3, Locked?: Model, Allow?: (Victim: Model, Part: BasePart) => boolean): Picked | nil {
+    let Nearest: Picked | nil = nil
+    let NearestDistance = math.huge
+    let LockedHit: Picked | nil = nil
+    let LockedDistance = math.huge
+    for(const Part of Parts) {
+        const Victim = GetEntityOf(Part)
+        if(not Victim) continue
+        if(Allow and not Allow(Victim, Part)) continue
+        const Distance = (Part.Position - Center).Magnitude
+        if(Locked ~= nil and Victim == Locked and Distance < LockedDistance) {
+            LockedHit = { Victim: Victim, Part: Part }
+            LockedDistance = Distance
+        }
+        if(Distance < NearestDistance) {
+            Nearest = { Victim: Victim, Part: Part }
+            NearestDistance = Distance
+        }
+    }
+    return LockedHit ?? Nearest
+}

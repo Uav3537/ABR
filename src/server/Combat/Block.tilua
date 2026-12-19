@@ -1,0 +1,247 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import type { DamageInfo } from "../../shared/Classes/Stats"
+import { Face, Knockback as Push } from "../../shared/Knockback/Knockback"
+import { Stun } from "./Stun"
+import { AllowPush } from "../Movement/Movement"
+import { GetEntity } from "../Core/Entity"
+import { DUMMY_CLASS } from "../../shared/Classes/Stats"
+import { BREAK_PUSH, BREAK_PUSH_TIME, BREAK_STUN, PERFECT_PUSH, PERFECT_PUSH_TIME, PERFECT_STUN, PERFECT_WINDOW, SHIELD_NAME } from "../../shared/Knockback/Guard"
+import { FireAll, FireClient } from "../Core/ClientSend"
+import { AssetModels } from "../../shared/Common/AssetFolders"
+import { IsKnockbackImmune } from "./KnockbackImmune"
+import { DismissHands } from "../Skills/GTGaster/Hands"
+
+-- Who is blocking, on the server alone: a player's character while its block key is down
+-- (server/Handler's Input), never a dummy. Every hit asks here first (server/Combat/Damage): a
+-- blocking victim takes none of it. A BreakBlock hit, or one blocked with nothing left to pay
+-- for it, breaks the block instead, which still takes none of the hit. The first swing's hit
+-- (Melee) within PERFECT_WINDOW of the block going up is perfectly blocked, a finisher's too:
+-- free, and the attacker is pushed back and stunned. All of it is decided here alone: every
+-- client, the swinger's too, only shows what it is told
+
+const Players = game:GetService("Players")
+
+-- What a class holds up while it blocks: Assets.Models.<Class>.Block (SHIELD_NAME), put in the
+-- character as the original does (its Block animation brings it up), its root jointed to the
+-- character's. The push, stun and perfect window are shared/Knockback/Guard's
+
+-- What the blocker's owner (server/Handler) does when a hit is blocked: what it costs is
+-- paid, and false when that leaves nothing, which breaks the block. OnBreak, once the block is
+-- broken: the block is already over by then.
+-- Unbreakable (a skill's block, Asgore's SpearBlock): every hit is blocked as a plain one, a
+-- BreakBlock hit and one that goes past other blocks too (BlockUnbreakable), and its owner pays
+-- nothing for it (server/Handler). It has no perfect window, no
+-- flash going up and no shield: the skill shows its own
+export type Guard = {
+    OnBlock: () => boolean,
+    OnBreak: () => void,
+    Unbreakable?: boolean,
+}
+
+-- A block up: who to tell, when it went up (os.clock()), and whether a hit has been perfectly
+-- blocked by it already, as only the first one is
+type Raised = {
+    Guard: Guard,
+    StartedAt: number,
+    PerfectUsed: boolean,
+}
+
+-- Each goes once its character is destroyed (InstanceMap)
+const Blocking: { [Model]: Raised } = InstanceMap()
+
+-- The class's shield template, if it has one
+function GetShieldTemplate(Character: Model): Model | nil {
+    const Data = GetEntity(Character)
+    if(not Data or Data.Class == DUMMY_CLASS) return nil
+    const Found = AssetModels:FindFirstChild(Data.Class)?:FindFirstChild(SHIELD_NAME)
+    return Found and Found:IsA("Model") and Found.PrimaryPart ~= nil ? Found : nil
+}
+
+-- The shield goes at once, or with a FadeOut (GTGaster's) kept that long out of the way, under
+-- another name, for every client to shrink its parts away (client/Handler's ShieldFade)
+function HideShield(Character: Model) {
+    const Shield = Character:FindFirstChild(SHIELD_NAME)
+    if(not Shield or not Shield:IsA("Model")) return
+    const FadeOut = Shield:GetAttribute("FadeOut")
+    if(typeof FadeOut ~= "number" or FadeOut <= 0) {
+        Shield:Destroy()
+        return
+    }
+    Shield.Name = `${SHIELD_NAME}Fading`
+    FireAll("ShieldFade", Shield)
+    task.delay(FadeOut, () => Shield:Destroy())
+}
+
+-- Puts the class's shield in the character, sized as it is, its Base joint holding its root to
+-- the character's, and every client shows it appearing (shared/Effects/EffectParts' Spawn)
+function ShowShield(Character: Model) {
+    HideShield(Character)
+    const Template = GetShieldTemplate(Character)
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Template or not Root or not Root:IsA("BasePart")) return
+    const Shield = Template:Clone()
+    Shield.Name = SHIELD_NAME
+    const Scale = Character:GetScale()
+    if(Scale ~= 1) Shield:ScaleTo(Scale)
+    for(const [_, Part] of ipairs(Shield:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = false
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.Massless = true
+    }
+    const ShieldRoot = Shield.PrimaryPart as BasePart
+    ShieldRoot.CFrame = Root.CFrame
+    const Base = ShieldRoot:FindFirstChild("Base")
+    if(Base and Base:IsA("Motor6D")) {
+        Base.Part0 = Root
+    } else {
+        const Weld = Instance.new("Motor6D")
+        Weld.Name = "Base"
+        Weld.Part0 = Root
+        Weld.Part1 = ShieldRoot
+        Weld.Parent = ShieldRoot
+    }
+    Shield.Parent = Character
+    FireAll("ShieldSpawn", Shield)
+}
+
+-- Guard while blocking, nil once let go. Going up, it flashes for everyone for as long as a
+-- hit would be perfectly blocked, and the class's shield comes up; it goes as the block does
+export function SetBlocking(Character: Model, Active: Guard | nil) {
+    if(not Active) {
+        Blocking[Character] = nil
+        HideShield(Character)
+        return
+    }
+    Blocking[Character] = { Guard: Active, StartedAt: os.clock(), PerfectUsed: false }
+    if(Active.Unbreakable) return
+    FireAll("BlockStart", Character.Name)
+    ShowShield(Character)
+}
+
+export function IsBlocking(Character: Model | nil): boolean {
+    return Character ~= nil and Blocking[Character] ~= nil
+}
+
+-- Drawn and heard round the blocker by every client (shared/Effects/HitEffects)
+export function PlayGuardEffect(Victim: Model, Kind: "Block" | "Break" | "Perfect") {
+    FireAll("BlockEffect", Victim.Name, Kind)
+}
+
+-- The way from Attacker to Victim across the ground, as a unit: Attacker's facing when the
+-- two stand on one spot. Nil when neither gives one
+function WayBetween(Attacker: Model, Victim: Model): Vector3 | nil {
+    const From = Attacker:FindFirstChild("HumanoidRootPart")
+    const Root = Victim:FindFirstChild("HumanoidRootPart")
+    if(not From or not From:IsA("BasePart") or not Root or not Root:IsA("BasePart")) return nil
+    let Way = Vector3.new(Root.Position.X - From.Position.X, 0, Root.Position.Z - From.Position.Z)
+    if(Way.Magnitude < 1e-3) Way = Vector3.new(From.CFrame.LookVector.X, 0, From.CFrame.LookVector.Z)
+    if(Way.Magnitude < 1e-3) return nil
+    return Way.Unit
+}
+
+-- Victim pushed Distance along Way (a unit, across the ground) over Time, turned to face
+-- Facing. A player's character is simulated by its own client, so that client pushes it, any
+-- dash or run of its own dropped first (client/Controller); a dummy is the server's
+export function PushAlong(Victim: Model, Way: Vector3, Facing: Vector3, Distance: number, Time: number) {
+    -- Nothing moves one that is knockback immune (server/Combat/KnockbackImmune)
+    if(IsKnockbackImmune(Victim)) return
+    const Pushed = Way * Distance
+    const VictimPlayer = Players:GetPlayerFromCharacter(Victim)
+    if(VictimPlayer) {
+        AllowPush(VictimPlayer, Distance, Time)
+        FireClient(VictimPlayer, "Knockback", Facing, Pushed, Time, false, true)
+    } else {
+        Face(Victim, Facing)
+        Push(Victim, Pushed, Time, false, true)
+    }
+}
+
+-- Pushed Distance back from the attacker over Time, across the ground, turned to face them
+export function PushBack(Attacker: Model, Victim: Model, Distance: number, Time: number) {
+    const Way = WayBetween(Attacker, Victim)
+    const From = Attacker:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(not Way or not From) return
+    PushAlong(Victim, Way, From.Position, Distance, Time)
+}
+
+-- A and B pushed apart, each Distance over Time, turned to face the other: along one line, the
+-- way from A to B as the server has them now, so the two always go opposite ways, however each
+-- one's own view of the other was off (a dash running through)
+export function PushApart(A: Model, B: Model, Distance: number, Time: number) {
+    const Way = WayBetween(A, B)
+    const RootA = A:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const RootB = B:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(not Way or not RootA or not RootB) return
+    PushAlong(B, Way, RootA.Position, Distance, Time)
+    PushAlong(A, -Way, RootB.Position, Distance, Time)
+}
+
+-- What a hit came to against a block: Open when there was none. Blocked or Broken, the block
+-- took it, so none of it is dealt
+export type GuardResult = "Open" | "Blocked" | "Broken" | "Perfect"
+
+-- A hit or grab that goes past any other block (IgnoreBlock, a catch) meets Victim's block: an
+-- unbreakable one (a skill's, as SpearBlock) takes it all the same, shown as Blocked, and this is
+-- true: it does nothing to Victim. False with no block, or one it goes past
+export function BlockUnbreakable(Victim: Model): boolean {
+    const Raised = Blocking[Victim]
+    if(not Raised or not Raised.Guard.Unbreakable) return false
+    Raised.Guard.OnBlock()
+    PlayGuardEffect(Victim, "Block")
+    FireAll("DamageNumber", Victim.Name, 0, "Blocked")
+    return true
+}
+
+-- A hit with Info from Attacker meets Victim's block, if it has one. Perfect, see above.
+-- Blocked, the blocker's owner pays for it (not a FreeBlock one) and the Block sound plays. A BreakBlock hit, or one the owner has nothing left to pay for, ends the block
+-- instead, with the BreakBlock sound, a push back and a stun
+export function CheckGuard(Attacker: Model, Victim: Model, Info: DamageInfo): GuardResult {
+    const Raised = Blocking[Victim]
+    if(not Raised) return "Open"
+    const Active = Raised.Guard
+    -- Perfect: costs nothing, and the attacker is the one pushed back and stunned. The block
+    -- stays up. As the original, the blocker shows the BlockBreak effect, heard as PerfectBlock
+    if(Info.Melee and not Active.Unbreakable and not Raised.PerfectUsed and os.clock() - Raised.StartedAt <= PERFECT_WINDOW) {
+        Raised.PerfectUsed = true
+        PlayGuardEffect(Victim, "Perfect")
+        PushBack(Victim, Attacker, PERFECT_PUSH, PERFECT_PUSH_TIME)
+        Stun(Attacker, PERFECT_STUN)
+        -- GTGaster's hands go as his swing is perfectly blocked (server/Skills/GTGaster/Hands)
+        DismissHands(Attacker)
+        return "Perfect"
+    }
+    if(Active.Unbreakable) {
+        Active.OnBlock()
+        PlayGuardEffect(Victim, "Block")
+        return "Blocked"
+    }
+    if(not Info.BreakBlock and (Info.FreeBlock or Active.OnBlock())) {
+        PlayGuardEffect(Victim, "Block")
+        return "Blocked"
+    }
+    Blocking[Victim] = nil
+    HideShield(Victim)
+    Active.OnBreak()
+    PlayGuardEffect(Victim, "Break")
+    PushBack(Attacker, Victim, BREAK_PUSH, BREAK_PUSH_TIME)
+    Stun(Victim, BREAK_STUN)
+    return "Broken"
+}
+
+-- A hit that breaks Victim's block and lands all the same (Asgore's Geyser): the block ends
+-- with the BreakBlock effect and sound, but with no push back nor stun of its own, the hit's
+-- own following. Open when there was no block, Broken when it broke. A block that can't be
+-- broken (a skill's, as SpearBlock) is left up: Unbreakable, for the hit to meet as any other
+export function BreakThrough(Victim: Model): "Open" | "Broken" | "Unbreakable" {
+    const Raised = Blocking[Victim]
+    if(not Raised) return "Open"
+    if(Raised.Guard.Unbreakable) return "Unbreakable"
+    Blocking[Victim] = nil
+    HideShield(Victim)
+    Raised.Guard.OnBreak()
+    PlayGuardEffect(Victim, "Break")
+    return "Broken"
+}

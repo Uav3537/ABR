@@ -1,0 +1,639 @@
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+
+-- XTFrisk's Rally (Overwrite2, ABR's own, the user's), shared by the server (server/Skills/XTFrisk/
+-- Rally), which holds both, hits and throws, and every client (RallyEffect), which shows it with
+-- stand-ins. Times are seconds from the press. Places are in studs at scale 1 (times the caster's
+-- scale), from the ground under the caster (Origin), facing the way he faced: X right, Y up, Z back;
+-- his, his friend's and the target's are given from where each stands at its own height. The story is
+-- the user's, its staging redone (2026-12-19) so each exchange is its own:
+--   his left hand on the ground, he spins round it and kicks (KICK_AT); missed, he spins on round,
+--   slows, and stands (MissEnd), stunned all the while;
+--   kicked, all of it is held on the blow (KICK_HOLD), then the target flies to his right, into his
+--   friend's hands (Catch);
+--   three whole exchanges: the friend swings it round by the legs and throws it, slings it over its
+--   head, whips it round; he sends it back with a spinning kick, a punch, a backflip kick;
+--   then the two close in on it and it is struck from both sides, nearer, higher and faster each time;
+--   his friend kicks it up, it hangs there, and he flies at it: his last hit, held (KJ to KJEnd);
+--   the friend catches it, swings it round FINAL_TURNS, faster and faster, and throws it on the way
+--   it was going, but down (Throw)
+
+-- The kick ------------------------------------------------------------------------------------
+
+-- His hand is on the ground at PLANT_AT; he spins round it once in SPIN_PERIOD, clockwise from above,
+-- his right leg sweeping before him from his left to his right at KICK_AT
+const PLANT_AT = 0.15
+export const KICK_AT = 0.42
+const SPIN_PERIOD = 0.5
+const SPIN_RATE = 2 * math.pi / SPIN_PERIOD
+-- Missed: once round, then slowing to a stop over MISS_SLOW, then standing up over MISS_STAND
+const MISS_SLOW = 0.45
+const MISS_STAND = 0.3
+-- Kicked: held on the blow this long (which also covers the news of it getting to each client),
+-- then his spin slows over RECOVER as he comes up, facing his friend
+const KICK_HOLD = 0.2
+const RECOVER = 0.35
+-- The target's way to the friend's hands, set off this far up
+const LAUNCH_TIME = 0.42
+const LAUNCH_UP = math.rad(22)
+
+-- Where his left hand is on the ground, from where he stood; how far he leans to his left, over it;
+-- and where his left hand is from his root, so leaning (R15, SPIN_POSE's straight left arm)
+const PIVOT = Vector3.new(-0.6, 0, 0.3)
+const SPIN_ROLL = math.rad(60)
+const SPIN_HAND = Vector3.new(-2.85, 0.35, 0)
+
+-- His root, leaning over his hand on the ground, turned Theta round it
+function SpinAt(Theta: number, Scale: number): CFrame {
+    return CFrame.new(PIVOT * Scale) * CFrame.Angles(0, Theta, 0) * CFrame.Angles(0, 0, SPIN_ROLL) * CFrame.new(-SPIN_HAND * Scale)
+}
+
+-- How far round he is Cut seconds in, spinning at full speed: his leg straight ahead at KICK_AT
+function ThetaAt(Cut: number): number {
+    return math.pi / 2 + SPIN_RATE * (KICK_AT - Cut)
+}
+
+-- The exchanges ---------------------------------------------------------------------------------
+
+-- His hits after the kick: each deals its damage on the server, so their number is part of the
+-- skill's total. The last is his flying kick
+export const HITS = 14
+-- The first ones, whole, the friend holding the target between them
+export const WHOLE = 3
+
+-- One exchange, in seconds: the friend holds it (or, past WHOLE, is locked on its own blow) for
+-- Hold; it flies to him in In; he is locked on his blow for Stick; it flies back in Out
+type Exchange = { Hold: number, In: number, Stick: number, Out: number }
+function ExchangeAt(K: number): Exchange {
+    if(K == 1) return { Hold: 0.74, In: 0.3, Stick: 0.14, Out: 0.26 }
+    if(K == 2) return { Hold: 0.58, In: 0.25, Stick: 0.13, Out: 0.2 }
+    if(K == 3) return { Hold: 0.42, In: 0.22, Stick: 0.12, Out: 0.15 }
+    if(K == HITS) return { Hold: 0.12, In: 0.6, Stick: 0.36, Out: 0.2 }
+    -- Down to the user's 0.1 s a round trip
+    const Share = 0.36 * (0.1 / 0.36) ^ ((K - WHOLE - 1) / (HITS - WHOLE - 2))
+    return { Hold: Share * 0.2, In: Share * 0.3, Stick: Share * 0.22, Out: Share * 0.28 }
+}
+
+const KickEnd = KICK_AT + KICK_HOLD
+const Catch = KickEnd + LAUNCH_TIME
+-- Each time the target is in the friend's hands or on its blow, let go of by it, his own hits, and
+-- each of those let go of
+export const FRIEND_TIMES: number[] = []
+export const RELEASE_TIMES: number[] = []
+export const HIT_TIMES: number[] = []
+const STUCK_UNTIL: number[] = []
+let Clock = Catch
+for(K = 1, HITS) {
+    const Each = ExchangeAt(K)
+    FRIEND_TIMES:push(Clock)
+    RELEASE_TIMES:push(Clock + Each.Hold)
+    HIT_TIMES:push(Clock + Each.Hold + Each.In)
+    STUCK_UNTIL:push(Clock + Each.Hold + Each.In + Each.Stick)
+    Clock += Each.Hold + Each.In + Each.Stick + Each.Out
+}
+const FinalCatch = Clock
+-- The friend's last swing: FINAL_TURNS round (half a turn more than two, so it lets go facing the
+-- way the target was going)
+const FINAL_SPIN = 0.62
+const FINAL_TURNS = 2.5
+const Throw = FinalCatch + FINAL_SPIN
+-- He is down and himself again this long after the throw
+const SETTLE = 0.95
+-- The throw at the end: down by this, from the way it was going
+export const THROW_DOWN = math.rad(30)
+
+export const XTFriskRallyTimes = {
+    Plant: PLANT_AT,
+    Kick: KICK_AT,
+    KickEnd: KickEnd,
+    -- Missed: he is let go
+    MissEnd: PLANT_AT + SPIN_PERIOD + MISS_SLOW + MISS_STAND,
+    -- In the friend's hands
+    Catch: Catch,
+    -- The fast ones: from the friend's first blow on
+    Fast: FRIEND_TIMES[WHOLE + 1],
+    -- Kicked up by the friend, hanging
+    Lob: FRIEND_TIMES[HITS],
+    -- His flying kick, and let go of after it
+    KJ: HIT_TIMES[HITS],
+    KJEnd: STUCK_UNTIL[HITS],
+    -- In the friend's hands again, and thrown down
+    FinalCatch: FinalCatch,
+    Throw: Throw,
+    -- He can act
+    End: Throw + SETTLE,
+}
+const Times = XTFriskRallyTimes
+
+-- Which of his blows the two are locked on Cut seconds in (0: the first kick), nil between them
+export function StuckOn(Cut: number): number | nil {
+    if(Cut >= KICK_AT and Cut < KickEnd) return 0
+    for(K = 1, HITS) {
+        if(Cut >= HIT_TIMES[K] and Cut < STUCK_UNTIL[K]) return K
+    }
+    return nil
+}
+
+-- Poses -------------------------------------------------------------------------------------------
+
+-- A pose: each joint's turn in degrees (X, Y, Z), in its parent part's axes: +X swings a limb
+-- forward (a lower one, a knee back at -X), +Y turns it left, +Z raises a right limb out to the
+-- side (a left one at -Z). Joints: Waist, Neck, RShoulder, LShoulder, RElbow, LElbow, RHip, LHip,
+-- RKnee, LKnee; an R6 rig has no Waist, elbows or knees, and leaves them out
+export type RallyPose = { [string]: Vector3 }
+
+-- Where a stand-in is and how it is posed: From to To by Alpha
+export type RallyState = { At: CFrame, From: RallyPose, To: RallyPose, Alpha: number }
+
+const V = (X: number, Y: number, Z: number) => Vector3.new(X, Y, Z)
+const JOINTS = ["Waist", "Neck", "RShoulder", "LShoulder", "RElbow", "LElbow", "RHip", "LHip", "RKnee", "LKnee"]
+const REST: RallyPose = {}
+
+function BlendPose(From: RallyPose, To: RallyPose, Alpha: number): RallyPose {
+    const Made: RallyPose = {}
+    for(const Joint of JOINTS) {
+        const A = (From[Joint] as Vector3 | nil) ?? Vector3.zero
+        const B = (To[Joint] as Vector3 | nil) ?? Vector3.zero
+        Made[Joint] = A:Lerp(B, Alpha)
+    }
+    return Made
+}
+
+-- The same pose, left for right
+function Mirror(Pose: RallyPose): RallyPose {
+    const Made: RallyPose = {}
+    for(const [Joint, Turn] of pairs(Pose)) {
+        const Other = string.sub(Joint, 1, 1) == "R" ? "L" : "R"
+        const Name = Joint == "Waist" or Joint == "Neck" ? Joint : `${Other}${string.sub(Joint, 2)}`
+        Made[Name] = V(Turn.X, -Turn.Y, -Turn.Z)
+    }
+    return Made
+}
+
+-- Leaning over his straight left arm, his right leg swung out level, his left tucked
+const SPIN_POSE: RallyPose = {
+    Neck: V(0, 0, -40),
+    LShoulder: V(0, 0, -60),
+    RShoulder: V(10, 0, 100),
+    RElbow: V(20, 0, 0),
+    RHip: V(0, 0, 35),
+    LHip: V(30, 0, -5),
+    LKnee: V(-70, 0, 0),
+}
+
+-- Fists up, knees bent, weight forward
+const READY: RallyPose = {
+    Waist: V(-8, 0, 0), Neck: V(6, 0, 0),
+    RShoulder: V(35, 0, 12), RElbow: V(95, 0, 0), LShoulder: V(60, 0, -8), LElbow: V(80, 0, 0),
+    RHip: V(-18, 0, 10), RKnee: V(-28, 0, 0), LHip: V(42, 0, -6), LKnee: V(-48, 0, 0),
+}
+-- Folded up to spin
+const TUCK: RallyPose = {
+    Waist: V(-25, 0, 0), Neck: V(-20, 0, 0),
+    RShoulder: V(50, 0, 5), RElbow: V(110, 0, 0), LShoulder: V(50, 0, -5), LElbow: V(110, 0, 0),
+    RHip: V(105, 0, 6), RKnee: V(-115, 0, 0), LHip: V(85, 0, -6), LKnee: V(-100, 0, 0),
+}
+-- Gathered on the ground before he jumps
+const GATHERED: RallyPose = {
+    RHip: V(70, 0, 8), RKnee: V(-105, 0, 0), LHip: V(98, 0, -8), LKnee: V(-112, 0, 0),
+    RShoulder: V(-70, 0, 25), LShoulder: V(-70, 0, -25), Waist: V(-25, 0, 0), Neck: V(55, 0, 0),
+}
+
+-- The friend (R6): hands out to catch, and after letting go of what it swung round, or slung down
+-- (while it holds the target, HeldArms)
+const CATCH: RallyPose = { RShoulder: V(88, 0, 22), LShoulder: V(88, 0, -22), RHip: V(-28, 0, 10), LHip: V(38, 0, -10), Neck: V(5, 0, 0) }
+const LET_GO: RallyPose = { RShoulder: V(120, 0, 38), LShoulder: V(120, 0, -38), RHip: V(-35, 0, 10), LHip: V(45, 0, -10), Neck: V(5, 0, 0) }
+const SLUNG: RallyPose = { RShoulder: V(50, 0, -12), LShoulder: V(50, 0, 12), RHip: V(-48, 0, 12), LHip: V(62, 0, -10), Neck: V(20, 0, 0) }
+
+-- The target: sent back, its limbs trailing before it; folded round a blow from the front; bent back
+-- over one from behind; thrown head first; held by the legs, laid out; limp, hanging
+const SENT: RallyPose = {
+    Waist: V(-28, 0, 0), Neck: V(-25, 0, 0),
+    RShoulder: V(95, 0, 18), LShoulder: V(80, 0, -24), RElbow: V(15, 0, 0), LElbow: V(25, 0, 0),
+    RHip: V(72, 0, 10), LHip: V(50, 0, -12), RKnee: V(-20, 0, 0), LKnee: V(-35, 0, 0),
+}
+-- (its right limbs, the camera's side, are kept out of the way of what hit it)
+const FOLDED: RallyPose = {
+    Waist: V(-48, 0, 0), Neck: V(-38, 0, 0),
+    RShoulder: V(205, 0, 30), LShoulder: V(112, 0, -28), RElbow: V(10, 0, 0), LElbow: V(20, 0, 0),
+    RHip: V(38, 0, 16), LHip: V(88, 0, -14), RKnee: V(-25, 0, 0), LKnee: V(-25, 0, 0),
+}
+const ARCHED: RallyPose = {
+    Waist: V(38, 0, 0), Neck: V(45, 0, 0),
+    RShoulder: V(-60, 0, 48), LShoulder: V(-72, 0, -42), RElbow: V(25, 0, 0), LElbow: V(15, 0, 0),
+    RHip: V(-42, 0, 14), LHip: V(-25, 0, -16), RKnee: V(-60, 0, 0), LKnee: V(-75, 0, 0),
+}
+const THROWN: RallyPose = {
+    Waist: V(12, 0, 0), Neck: V(25, 0, 0),
+    RShoulder: V(160, 0, 32), LShoulder: V(148, 0, -40), RElbow: V(15, 0, 0), LElbow: V(25, 0, 0),
+    RHip: V(-15, 0, 12), LHip: V(8, 0, -14), RKnee: V(-25, 0, 0), LKnee: V(-45, 0, 0),
+}
+const LAID: RallyPose = {
+    Waist: V(6, 0, 0), Neck: V(10, 0, 0),
+    RShoulder: V(172, 0, 20), LShoulder: V(165, 0, -26), RElbow: V(10, 0, 0), LElbow: V(12, 0, 0),
+    RHip: V(0, 0, 4), LHip: V(0, 0, -4),
+}
+const LIMP: RallyPose = {
+    Waist: V(30, 0, 0), Neck: V(40, 0, 0),
+    RShoulder: V(-40, 0, 58), LShoulder: V(-30, 0, -66), RElbow: V(20, 0, 0), LElbow: V(25, 0, 0),
+    RHip: V(-30, 0, 12), LHip: V(-12, 0, -14), RKnee: V(-35, 0, 0), LKnee: V(-55, 0, 0),
+}
+
+-- Blows -------------------------------------------------------------------------------------------
+
+-- A blow. Reach: how far before its striker's root it lands; Up: how far over it. Turn: the root's,
+-- in degrees (X back, Y to the left, Z tilted to the left). Wound up, the striker is Back behind where
+-- it lands it from, and Low under it. Spin: whole turns more on the way to the blow; Flip: after it
+type Moment = { Turn: Vector3, Pose: RallyPose }
+type Blow = { Reach: number, Up: number, Back: number, Low: number, Wind: Moment, Hit: Moment, Through: Moment, Spin: Vector3, Flip: Vector3 }
+
+-- Turned away and folded up, once round, his heel going through it
+const SPIN_KICK: Blow = {
+    Reach: 3.8, Up: 0.1, Back: 2.2, Low: -0.5, Spin: V(0, 1, 0), Flip: Vector3.zero,
+    Wind: { Turn: V(-12, -70, 0), Pose: TUCK },
+    Hit: {
+        Turn: V(0, 85, 38),
+        Pose: { RHip: V(0, 0, 58), LHip: V(15, 0, -12), LKnee: V(-65, 0, 0), RShoulder: V(-25, 0, 55), RElbow: V(20, 0, 0), LShoulder: V(50, 0, -70), LElbow: V(60, 0, 0), Neck: V(0, -55, -25), Waist: V(0, -10, 8) },
+    },
+    Through: {
+        Turn: V(0, 160, 14),
+        Pose: { RHip: V(15, 0, 35), RKnee: V(-35, 0, 0), LHip: V(5, 0, -8), LKnee: V(-35, 0, 0), RShoulder: V(10, 0, 70), LShoulder: V(40, 0, -40), LElbow: V(80, 0, 0), Neck: V(0, -60, 0) },
+    },
+}
+-- A punch off his back leg, his whole body behind it
+const LUNGE_PUNCH: Blow = {
+    Reach: 3.5, Up: 0.15, Back: 4, Low: 0.5, Spin: Vector3.zero, Flip: Vector3.zero,
+    Wind: {
+        Turn: V(-8, -60, 0),
+        Pose: { RShoulder: V(-55, 0, 25), RElbow: V(115, 0, 0), LShoulder: V(85, 0, -35), LElbow: V(15, 0, 0), RHip: V(15, 0, 22), RKnee: V(-60, 0, 0), LHip: V(62, 0, -18), LKnee: V(-72, 0, 0), Waist: V(-10, -25, 0), Neck: V(0, 65, 0) },
+    },
+    Hit: {
+        Turn: V(-22, 38, 0),
+        Pose: { RShoulder: V(112, 0, 34), LShoulder: V(-50, 0, -28), LElbow: V(105, 0, 0), RHip: V(-48, 0, 8), RKnee: V(-10, 0, 0), LHip: V(78, 0, -8), LKnee: V(-62, 0, 0), Waist: V(-5, 18, 0), Neck: V(12, -48, 0) },
+    },
+    Through: {
+        Turn: V(-30, 55, 0),
+        Pose: { RShoulder: V(112, 0, 15), RElbow: V(15, 0, 0), LShoulder: V(-65, 0, -35), LElbow: V(95, 0, 0), RHip: V(-55, 0, 10), RKnee: V(-15, 0, 0), LHip: V(85, 0, -8), LKnee: V(-70, 0, 0), Waist: V(-10, 22, 0), Neck: V(18, -60, 0) },
+    },
+}
+-- Down low, then over backwards, his foot going up through it
+const FLIP_KICK: Blow = {
+    Reach: 3.2, Up: 0.9, Back: 0.5, Low: 0.9, Spin: Vector3.zero, Flip: V(1, 0, 0),
+    Wind: {
+        Turn: V(-28, 0, 0),
+        Pose: { RShoulder: V(-50, 0, 30), RElbow: V(30, 0, 0), LShoulder: V(-50, 0, -30), LElbow: V(30, 0, 0), RHip: V(75, 0, 8), RKnee: V(-95, 0, 0), LHip: V(95, 0, -8), LKnee: V(-105, 0, 0), Waist: V(-25, 0, 0), Neck: V(40, 0, 0) },
+    },
+    Hit: {
+        Turn: V(62, 0, 0),
+        Pose: { RHip: V(48, 0, 0), LHip: V(-8, 0, -6), LKnee: V(-55, 0, 0), RShoulder: V(165, 0, 30), LShoulder: V(165, 0, -30), Waist: V(18, 0, 0), Neck: V(-35, 0, 0) },
+    },
+    Through: {
+        Turn: V(150, 0, 0),
+        Pose: { RHip: V(70, 0, 5), RKnee: V(-60, 0, 0), LHip: V(60, 0, -5), LKnee: V(-90, 0, 0), RShoulder: V(120, 0, 25), LShoulder: V(120, 0, -25), Neck: V(10, 0, 0) },
+    },
+}
+-- The fast ones: short, each from another limb
+const QUICK_KICK: Blow = {
+    Reach: 3.6, Up: 0.1, Back: 0.7, Low: 0, Spin: Vector3.zero, Flip: Vector3.zero,
+    Wind: { Turn: V(-5, 35, 10), Pose: { RHip: V(95, 0, 20), RKnee: V(-120, 0, 0), LHip: V(-10, 0, -5), LKnee: V(-25, 0, 0), RShoulder: V(40, 0, 25), RElbow: V(70, 0, 0), LShoulder: V(45, 0, -20), LElbow: V(90, 0, 0), Neck: V(0, -25, 0) } },
+    Hit: { Turn: V(0, 80, 38), Pose: { RHip: V(0, 0, 55), LHip: V(10, 0, -10), LKnee: V(-60, 0, 0), RShoulder: V(-25, 0, 45), LShoulder: V(40, 0, -60), LElbow: V(60, 0, 0), Neck: V(0, -55, -22) } },
+    Through: { Turn: V(0, 70, 25), Pose: { RHip: V(30, 0, 40), RKnee: V(-60, 0, 0), LHip: V(5, 0, -8), LKnee: V(-45, 0, 0), RShoulder: V(10, 0, 30), LShoulder: V(45, 0, -35), LElbow: V(80, 0, 0), Neck: V(0, -45, -10) } },
+}
+const QUICK_PUNCH: Blow = {
+    Reach: 3.2, Up: 0.15, Back: 1, Low: 0, Spin: Vector3.zero, Flip: Vector3.zero,
+    Wind: { Turn: V(0, -45, 0), Pose: { RShoulder: V(-40, 0, 20), RElbow: V(120, 0, 0), LShoulder: V(80, 0, -20), LElbow: V(40, 0, 0), RHip: V(10, 0, 8), RKnee: V(-40, 0, 0), LHip: V(45, 0, -8), LKnee: V(-60, 0, 0), Neck: V(0, 40, 0) } },
+    Hit: { Turn: V(-20, 42, 0), Pose: { RShoulder: V(110, 0, 38), LShoulder: V(-45, 0, -25), LElbow: V(105, 0, 0), RHip: V(-40, 0, 6), RKnee: V(-15, 0, 0), LHip: V(60, 0, -6), LKnee: V(-60, 0, 0), Neck: V(10, -45, 0), Waist: V(0, 12, 0) } },
+    Through: { Turn: V(-12, 20, 0), Pose: { RShoulder: V(85, 0, 20), RElbow: V(40, 0, 0), LShoulder: V(0, 0, -15), LElbow: V(100, 0, 0), RHip: V(-20, 0, 6), RKnee: V(-30, 0, 0), LHip: V(50, 0, -6), LKnee: V(-60, 0, 0), Neck: V(6, -20, 0) } },
+}
+const QUICK_FRONT: Blow = {
+    Reach: 3.3, Up: 0, Back: 0.8, Low: 0.2, Spin: Vector3.zero, Flip: Vector3.zero,
+    Wind: { Turn: V(-10, 0, 0), Pose: { RHip: V(110, 0, 4), RKnee: V(-125, 0, 0), LHip: V(-15, 0, -5), LKnee: V(-20, 0, 0), RShoulder: V(30, 0, 25), RElbow: V(80, 0, 0), LShoulder: V(40, 0, -25), LElbow: V(80, 0, 0) } },
+    Hit: { Turn: V(32, 0, 0), Pose: { RHip: V(62, 0, 0), LHip: V(-25, 0, -6), LKnee: V(-45, 0, 0), RShoulder: V(-45, 0, 40), LShoulder: V(-45, 0, -40), Neck: V(-25, 0, 0), Waist: V(8, 0, 0) } },
+    Through: { Turn: V(15, 0, 0), Pose: { RHip: V(70, 0, 4), RKnee: V(-75, 0, 0), LHip: V(-10, 0, -5), LKnee: V(-35, 0, 0), RShoulder: V(0, 0, 30), LShoulder: V(0, 0, -30) } },
+}
+function MirrorBlow(Of: Blow): Blow {
+    const Other = (At: Moment): Moment => ({ Turn: V(At.Turn.X, -At.Turn.Y, -At.Turn.Z), Pose: Mirror(At.Pose) })
+    return { Reach: Of.Reach, Up: Of.Up, Back: Of.Back, Low: Of.Low, Spin: Of.Spin, Flip: Of.Flip, Wind: Other(Of.Wind), Hit: Other(Of.Hit), Through: Other(Of.Through) }
+}
+const WHOLE_BLOWS: Blow[] = [SPIN_KICK, LUNGE_PUNCH, FLIP_KICK]
+const QUICK: Blow[] = [QUICK_KICK, MirrorBlow(QUICK_PUNCH), QUICK_FRONT, MirrorBlow(QUICK_KICK), QUICK_PUNCH]
+-- His last: a flying side kick: side on, leaning away, his right leg straight at it
+const FLYING_KICK: Blow = {
+    Reach: 4, Up: 0.35, Back: 0, Low: 0, Spin: Vector3.zero, Flip: Vector3.zero,
+    Wind: { Turn: V(-30, 30, 0), Pose: { RHip: V(110, 0, 15), RKnee: V(-125, 0, 0), LHip: V(70, 0, -8), LKnee: V(-110, 0, 0), RShoulder: V(-30, 0, 35), RElbow: V(40, 0, 0), LShoulder: V(60, 0, -40), LElbow: V(50, 0, 0), Neck: V(25, -20, 0), Waist: V(-15, 0, 0) } },
+    Hit: { Turn: V(0, 88, 58), Pose: { RHip: V(0, 0, 32), LHip: V(55, 0, -8), LKnee: V(-110, 0, 0), RShoulder: V(-20, 0, 35), LShoulder: V(0, 0, -120), LElbow: V(15, 0, 0), Neck: V(0, -50, -45), Waist: V(0, 0, 10) } },
+    Through: { Turn: V(0, 95, 50), Pose: { RHip: V(0, 0, 40), LHip: V(60, 0, -8), LKnee: V(-115, 0, 0), RShoulder: V(-30, 0, 50), LShoulder: V(0, 0, -110), LElbow: V(25, 0, 0), Neck: V(0, -50, -40) } },
+}
+
+-- Tracks ------------------------------------------------------------------------------------------
+
+type EaseName = "In" | "Out" | "Smooth" | "Linear"
+function Eased(Alpha: number, Ease: EaseName): number {
+    if(Ease == "In") return Alpha * Alpha * Alpha
+    if(Ease == "Out") return EaseOut(Alpha)
+    if(Ease == "Smooth") return Smooth(Alpha)
+    return Alpha
+}
+
+-- A moment of his track or the friend's, T from the press, eased into from the one before by Ease,
+-- Arc studs over the straight way there. Grip: how the friend holds the target: X how far from its
+-- shoulders, Y degrees round over its head from straight before it, Z 0 upright to 1 laid out
+type Key = { T: number, At: Vector3, Turn: Vector3, Pose: RallyPose, Ease: EaseName, Arc: number, Grip: Vector3 }
+type Sampled = { At: Vector3, Turn: Vector3, Pose: RallyPose, Grip: Vector3 }
+-- Held close, as it is caught; and by the legs
+const CLOSE = 2.1
+const BY_LEGS = 4.5
+
+-- Adds a key whose Turn is the nearest way round to Turn from the one before, Spin whole turns on
+function Push(Track: Key[], T: number, At: Vector3, Turn: Vector3, Pose: RallyPose, Ease: EaseName, More: { Spin?: Vector3, Arc?: number, Grip?: Vector3 } = {}) {
+    const Last = Track[Track.length] as Key | nil
+    const Near = (From: number, To: number): number => To + 360 * math.floor((From - To) / 360 + 0.5)
+    const Way = Last ? V(Near(Last.Turn.X, Turn.X), Near(Last.Turn.Y, Turn.Y), Near(Last.Turn.Z, Turn.Z)) + (More.Spin ?? Vector3.zero) * 360 : Turn
+    Track:push({ T: T, At: At, Turn: Way, Pose: Pose, Ease: Ease, Arc: More.Arc ?? 0, Grip: More.Grip ?? V(CLOSE, 0, 0) })
+}
+
+function Sample(Track: Key[], T: number): Sampled {
+    let From = Track[1]
+    if(T <= From.T) return From
+    for(const To of Track) {
+        if(T < To.T) {
+            const X = (T - From.T) / (To.T - From.T)
+            const Alpha = Eased(X, To.Ease)
+            return {
+                At: From.At:Lerp(To.At, Alpha) + V(0, To.Arc * 4 * X * (1 - X), 0),
+                Turn: From.Turn:Lerp(To.Turn, Alpha),
+                Pose: BlendPose(From.Pose, To.Pose, Alpha),
+                Grip: From.Grip:Lerp(To.Grip, Alpha),
+            }
+        }
+        From = To
+    }
+    return From
+}
+
+function TurnOf(Turn: Vector3): CFrame {
+    return CFrame.Angles(0, math.rad(Turn.Y), 0) * CFrame.Angles(math.rad(Turn.X), 0, 0) * CFrame.Angles(0, 0, math.rad(Turn.Z))
+}
+
+-- He faces his friend, to his right; the friend and the target face him
+const FACE_FRIEND = CFrame.Angles(0, -math.pi / 2, 0)
+const FACE_HIM = CFrame.Angles(0, math.pi / 2, 0)
+
+-- Places ------------------------------------------------------------------------------------------
+
+-- Where the friend stands to catch it, the first time and the last (the user's); it is up in the air
+-- for the last, so what it throws down has somewhere to go
+const FRIEND_AT = 32
+const FINAL_UP = 3.5
+-- Where the target is as each of the whole ones lands on it, and where the friend waits for it
+const WHOLE_HITS = [V(4.4, 0.5, 0), V(7.5, 0.2, 0), V(10, 1.2, 0)]
+const WHOLE_FRIEND = [V(FRIEND_AT, 0, 0), V(29, 0, 0), V(26, 0, 0)]
+-- The fast ones: the middle of them, how far to each side of it it is struck at the first and at the
+-- last, and how high it is by then
+const FAST_X = 16
+const FAST_SWING_FROM = 2.6
+const FAST_SWING_TO = 0.8
+const FAST_UP_FROM = 1
+const FAST_UP_TO = 7
+-- Where it hangs, kicked up, as he gets to it, and where he gathers himself to jump
+const HANG_AT = V(14.5, 12.5, 0)
+const GATHER_AT = V(3.5, 0, 0)
+
+-- Where the target is on his K-th hit, and on the friend's blow before it (past WHOLE)
+function ContactOf(K: number): Vector3 {
+    if(K <= WHOLE) return WHOLE_HITS[K]
+    if(K == HITS) return HANG_AT
+    const Share = (K - WHOLE - 1) / (HITS - WHOLE - 2)
+    return V(FAST_X - Lerp(FAST_SWING_FROM, FAST_SWING_TO, Share), Lerp(FAST_UP_FROM, FAST_UP_TO, Share), 0)
+}
+function FriendContactOf(K: number): Vector3 {
+    const At = ContactOf(math.min(K, HITS - 1))
+    return V(2 * FAST_X - At.X, At.Y, 0)
+}
+
+-- The friend's shoulders over its root, and its body holding what is Pitch degrees round from before it
+const SHOULDER_UP = 0.5
+function HeldArms(Pitch: number): RallyPose {
+    return { RShoulder: V(90 + Pitch, 0, -10), LShoulder: V(90 + Pitch, 0, 10), RHip: V(48, 0, 14), LHip: V(-22, 0, -14), Neck: V(-12, 0, 0) }
+}
+
+-- Blow Of landing at Contact at Hit, by a striker facing Side (1: +X), wound up by WindAt, locked on it
+-- to Until, through it over Out
+function PushBlow(Track: Key[], Of: Blow, Contact: Vector3, Side: number, WindAt: number, Hit: number, Until: number, Out: number) {
+    const At = Contact - V(Of.Reach * Side, Of.Up, 0)
+    Push(Track, WindAt, At - V(Of.Back * Side, Of.Low, 0), Of.Wind.Turn, Of.Wind.Pose, "Out")
+    Push(Track, Hit, At, Of.Hit.Turn, Of.Hit.Pose, "In", { Spin: Of.Spin })
+    Push(Track, Until, At + V(0.15 * Side, 0, 0), Of.Hit.Turn, Of.Hit.Pose, "Linear")
+    Push(Track, Until + Out, At + V(0.5 * Side, 0, 0), Of.Through.Turn, Of.Through.Pose, "Out")
+}
+
+-- How long before each of the whole ones he is in place, and wound up
+const PLACED = 0.6
+const WOUND = 0.17
+
+function MakeCaster(): Key[] {
+    const Track: Key[] = []
+    Push(Track, Catch, Vector3.zero, Vector3.zero, READY, "Linear")
+    for(K = 1, WHOLE) {
+        const Of = WHOLE_BLOWS[K]
+        const Contact = ContactOf(K)
+        Push(Track, HIT_TIMES[K] - PLACED, V(Contact.X - Of.Reach - Of.Back, 0, 0), Vector3.zero, READY, "Smooth", { Arc: K > 1 ? 1 : 0 })
+        PushBlow(Track, Of, Contact, 1, HIT_TIMES[K] - WOUND, HIT_TIMES[K], STUCK_UNTIL[K], 0.18)
+    }
+    -- The flip after the last of them taken on round, onto his feet
+    Push(Track, Times.Fast + 0.05, WHOLE_HITS[WHOLE] - V(2.5, 1, 0), Vector3.zero, READY, "Smooth", { Spin: FLIP_KICK.Flip })
+    for(K = WHOLE + 1, HITS - 1) {
+        PushBlow(Track, QUICK[(K - WHOLE - 1) % QUICK.length + 1], ContactOf(K), 1, Lerp(RELEASE_TIMES[K], HIT_TIMES[K], 0.15), HIT_TIMES[K], STUCK_UNTIL[K], (FRIEND_TIMES[K + 1] - STUCK_UNTIL[K]) * 0.9)
+    }
+    -- Down as it goes up past him, gathered on the ground, then up at it
+    const At = HANG_AT - V(FLYING_KICK.Reach, FLYING_KICK.Up, 0)
+    Push(Track, Times.Lob + 0.26, GATHER_AT, Vector3.zero, READY, "Smooth", { Arc: 1 })
+    Push(Track, Times.KJ - 0.3, GATHER_AT - V(0.4, 1, 0), V(-35, 0, 0), GATHERED, "Out")
+    Push(Track, Times.KJ - 0.1, GATHER_AT:Lerp(At, 0.62), FLYING_KICK.Wind.Turn, FLYING_KICK.Wind.Pose, "In")
+    Push(Track, Times.KJ, At, FLYING_KICK.Hit.Turn, FLYING_KICK.Hit.Pose, "Linear")
+    Push(Track, Times.KJEnd, At + V(0.5, 0, 0), FLYING_KICK.Hit.Turn, FLYING_KICK.Hit.Pose, "Linear")
+    Push(Track, Times.KJEnd + 0.25, At + V(1.5, 0, 0), FLYING_KICK.Through.Turn, FLYING_KICK.Through.Pose, "Out")
+    -- Back down where he stood (CasterRally turns him back the way he faced)
+    Push(Track, Times.End - 0.3, Vector3.zero, Vector3.zero, READY, "Smooth", { Arc: 1.5 })
+    Push(Track, Times.End - 0.05, Vector3.zero, Vector3.zero, REST, "Smooth")
+    return Track
+}
+
+function MakeFriend(): Key[] {
+    const Track: Key[] = []
+    const CAUGHT = { Grip: V(CLOSE, 0, 0) }
+    Push(Track, KickEnd, WHOLE_FRIEND[1], V(-8, 0, 0), CATCH, "Linear")
+    for(K = 1, WHOLE) {
+        const From = FRIEND_TIMES[K]
+        const Let = RELEASE_TIMES[K]
+        const Hold = Let - From
+        const At = WHOLE_FRIEND[K]
+        -- Pushed back by it as it is caught
+        const Slid = At + V(1.6, 0, 0)
+        if(K > 1) Push(Track, From - 0.08, At, V(-8, 0, 0), CATCH, "Smooth", { Arc: 0.6 })
+        Push(Track, From, At, V(-5, 0, 0), HeldArms(0), "Smooth", CAUGHT)
+        if(K == 2) {
+            -- Slung down past its feet, up behind it and over its head, off the ground
+            Push(Track, From + Hold * 0.3, Slid, V(14, 0, 0), HeldArms(0), "Out", CAUGHT)
+            Push(Track, From + Hold * 0.62, Slid + V(-0.5, 2.6, 0), V(12, 0, 0), HeldArms(-130), "Smooth", { Grip: V(BY_LEGS, -130, 1) })
+            Push(Track, Let, Slid + V(-2, 1.6, 0), V(-25, 0, 0), HeldArms(-345), "Linear", { Grip: V(BY_LEGS, -345, 1) })
+            -- The same arms, counted from 0 again
+            Push(Track, Let, Slid + V(-2, 1.6, 0), V(-25, 0, 0), HeldArms(15), "Linear")
+            Push(Track, Let + 0.16, Slid + V(-2.6, 0, 0), V(-38, 0, 0), SLUNG, "Out")
+        } else {
+            -- Swung round by the legs
+            Push(Track, From + Hold * 0.26, Slid, V(12, -25, 0), HeldArms(0), "Out", CAUGHT)
+            Push(Track, From + Hold * 0.52, Slid, V(14, 100, 0), HeldArms(4), "In", { Grip: V(BY_LEGS, 4, 1) })
+            Push(Track, Let, Slid - V(0.6, 0, 0), V(8, 0, 0), HeldArms(4), "Linear", { Grip: V(BY_LEGS, 4, 1), Spin: V(0, 1, 0) })
+            Push(Track, Let + 0.2, Slid - V(1.2, 0, 0), V(-18, 25, 0), LET_GO, "Out")
+        }
+    }
+    for(K = WHOLE + 1, HITS - 1) {
+        const Hit = FRIEND_TIMES[K]
+        const WindAt = K == WHOLE + 1 ? Hit - 0.1 : Lerp(STUCK_UNTIL[K - 1], Hit, 0.15)
+        PushBlow(Track, QUICK[(K + 1) % QUICK.length + 1], FriendContactOf(K), -1, WindAt, Hit, RELEASE_TIMES[K], (HIT_TIMES[K] - RELEASE_TIMES[K]) * 0.9)
+    }
+    -- Kicks it up, over backwards, and back to where it catches it, up in the air
+    PushBlow(Track, FLIP_KICK, FriendContactOf(HITS), -1, Lerp(STUCK_UNTIL[HITS - 1], Times.Lob, 0.15), Times.Lob, RELEASE_TIMES[HITS], 0.2)
+    const Final = V(FRIEND_AT, FINAL_UP, 0)
+    Push(Track, Times.KJ, Final, V(-8, 0, 0), CATCH, "Smooth", { Arc: 1, Spin: FLIP_KICK.Flip })
+    Push(Track, Times.FinalCatch - 0.04, Final, V(-8, 0, 0), CATCH, "Linear")
+    Push(Track, Times.FinalCatch, Final, V(-5, 0, 0), HeldArms(0), "Linear", CAUGHT)
+    Push(Track, Times.FinalCatch + FINAL_SPIN * 0.22, Final + V(1.4, 0, 0), V(14, -30, 0), HeldArms(0), "Out", CAUGHT)
+    Push(Track, Times.FinalCatch + FINAL_SPIN * 0.45, Final + V(1, 0, 0), V(16, 140, 0), HeldArms(6), "In", { Grip: V(BY_LEGS, 6, 1) })
+    Push(Track, Times.Throw, Final, V(0, 180, 0), HeldArms(6), "Linear", { Grip: V(BY_LEGS, 6, 1), Spin: V(0, FINAL_TURNS - 0.5, 0) })
+    Push(Track, Times.Throw + 0.2, Final + V(0.8, 0, 0), V(-35, 180, 0), SLUNG, "Out")
+    return Track
+}
+
+const CASTER_TRACK = MakeCaster()
+const FRIEND_TRACK = MakeFriend()
+
+-- The friend's root as Now has it. FriendHeight: how high it stands, at its scale
+function FriendRoot(Now: Sampled, FriendHeight: number, Scale: number): CFrame {
+    return CFrame.new(Now.At * Scale + V(0, FriendHeight, 0)) * FACE_HIM * TurnOf(Now.Turn)
+}
+
+-- The target's root in the friend's hands Cut seconds in, as it is swung
+function HeldAt(Cut: number, FriendHeight: number, Scale: number): CFrame {
+    const Now = Sample(FRIEND_TRACK, Cut)
+    return FriendRoot(Now, FriendHeight, Scale) * CFrame.new(0, SHOULDER_UP * Scale, 0)
+        * CFrame.Angles(math.rad(Now.Grip.Y), 0, 0) * CFrame.new(0, 0, -Now.Grip.X * Scale) * CFrame.Angles(-math.pi / 2 * Now.Grip.Z, 0, 0)
+}
+
+-- Where the friend lets go of it at the end (for the server, where its knockback starts)
+export function ThrowFrom(FriendHeight: number, Scale: number): Vector3 {
+    return HeldAt(Times.Throw - 1e-3, FriendHeight, Scale).Position
+}
+
+-- What each does ------------------------------------------------------------------------------------
+
+-- His kick and, missed, the rest of it. Height: how high his root stands, at his Scale
+export function CasterKick(Cut: number, Height: number, Scale: number): RallyState {
+    const Standing = CFrame.new(0, Height, 0)
+    if(Cut < PLANT_AT) {
+        const A = Smooth(Cut / PLANT_AT)
+        return { At: Standing:Lerp(SpinAt(ThetaAt(PLANT_AT), Scale), A), From: REST, To: SPIN_POSE, Alpha: A }
+    }
+    const Round = PLANT_AT + SPIN_PERIOD
+    if(Cut < Round) return { At: SpinAt(ThetaAt(Cut), Scale), From: SPIN_POSE, To: SPIN_POSE, Alpha: 0 }
+    const Slow = math.min(Cut - Round, MISS_SLOW)
+    const Theta = ThetaAt(Round) - SPIN_RATE * (Slow - Slow * Slow / (2 * MISS_SLOW))
+    const A = Smooth((Cut - Round - MISS_SLOW) / MISS_STAND)
+    return { At: SpinAt(Theta, Scale):Lerp(Standing, A), From: SPIN_POSE, To: REST, Alpha: A }
+}
+
+-- Him, once his kick has landed
+export function CasterRally(Cut: number, Height: number, Scale: number): RallyState {
+    if(Cut < KICK_AT) return CasterKick(Cut, Height, Scale)
+    if(Cut < Catch) {
+        -- Held on the blow; then out of his spin, up and facing his friend
+        const Since = math.max(Cut - KickEnd, 0)
+        const T = math.min(Since, RECOVER)
+        const Theta = ThetaAt(KICK_AT) - SPIN_RATE * (T - T * T / (2 * RECOVER))
+        const A = Smooth(Since / LAUNCH_TIME)
+        return { At: SpinAt(Theta, Scale):Lerp(CFrame.new(0, Height, 0) * FACE_FRIEND, A), From: SPIN_POSE, To: READY, Alpha: A }
+    }
+    const Now = Sample(CASTER_TRACK, Cut)
+    -- Down again at the end, facing the way he did
+    const DownFrom = Times.KJEnd + 0.25
+    const Facing = FACE_FRIEND:Lerp(CFrame.identity, Smooth((Cut - DownFrom) / (Times.End - 0.15 - DownFrom)))
+    return { At: CFrame.new(Now.At * Scale + V(0, Height, 0)) * Facing * TurnOf(Now.Turn), From: Now.Pose, To: Now.Pose, Alpha: 0 }
+}
+
+-- The friend: Shown is how much of it shows (0 to 1)
+export function FriendRally(Cut: number, FriendHeight: number, Scale: number): RallyState & { Shown: number } {
+    const Shown = Clamp01((Cut - KickEnd) / 0.12) * (1 - Clamp01((Cut - Times.Throw - 0.35) / 0.3))
+    const Now = Sample(FRIEND_TRACK, Cut)
+    return { At: FriendRoot(Now, FriendHeight, Scale), From: Now.Pose, To: Now.Pose, Alpha: 0, Shown: Shown }
+}
+
+-- The target out of the friend's hands: From to To, X (0 to 1) of the way, Arc studs over the line.
+-- Its turn is from facing him
+type Flying = { At: Vector3, Turn: Vector3, Pose: RallyPose }
+function Between(From: Flying, To: Flying, X: number, Arc: number, Ease: EaseName = "Linear"): RallyState {
+    const Along = Clamp01(X)
+    const Alpha = Eased(Along, Ease)
+    const At = From.At:Lerp(To.At, Alpha) + V(0, Arc * 4 * Along * (1 - Along), 0)
+    return { At: CFrame.new(At) * FACE_HIM * TurnOf(From.Turn:Lerp(To.Turn, Alpha)), From: From.Pose, To: To.Pose, Alpha: Smooth(Along) }
+}
+
+-- How it is turned struck by him, and by the friend
+const STRUCK_TURN = V(-14, 0, 0)
+const RETURN_TURN = V(16, 0, 0)
+-- Driven along by a blow while the two are locked on it
+const DRIVEN = 0.4
+
+-- The one kicked, from From (its root as it was kicked) until the throw. Height: what its places are
+-- counted from (his root's)
+export function TargetRally(Cut: number, From: Vector3, Height: number, FriendHeight: number, Scale: number): RallyState {
+    const Lift = V(0, Height, 0)
+    if(Cut < Catch) {
+        if(Cut < KickEnd) return { At: CFrame.new(From) * FACE_HIM * TurnOf(STRUCK_TURN), From: FOLDED, To: FOLDED, Alpha: 0 }
+        -- Off up to his right, LAUNCH_UP up as it sets off, over twice, into the friend's hands
+        const To = HeldAt(Catch, FriendHeight, Scale).Position
+        const X = Clamp01((Cut - KickEnd) / LAUNCH_TIME)
+        const S = Lerp(X, EaseOut(X), 0.35)
+        const Across = V(To.X - From.X, 0, To.Z - From.Z)
+        const Up = Across.Magnitude * math.tan(LAUNCH_UP)
+        const Y = From.Y + Up * S + (To.Y - From.Y - Up) * S * S
+        const Along = From:Lerp(To, S)
+        return { At: CFrame.new(Along.X, Y, Along.Z) * FACE_HIM * TurnOf(STRUCK_TURN:Lerp(V(715, 0, 0), S)), From: FOLDED, To: SENT, Alpha: Smooth(X * 3) }
+    }
+    if(Cut >= Times.FinalCatch) return { At: HeldAt(Cut, FriendHeight, Scale), From: SENT, To: LAID, Alpha: Smooth((Cut - Times.FinalCatch) / (FINAL_SPIN * 0.45)) }
+
+    let K = 1
+    while(K < HITS and Cut >= FRIEND_TIMES[K + 1]) K += 1
+    const Whole = K <= WHOLE
+    const Let = RELEASE_TIMES[K]
+    const Hit = HIT_TIMES[K]
+    const Contact = ContactOf(K) * Scale + Lift
+    if(Cut < Hit) {
+        const X = (Cut - Let) / (Hit - Let)
+        if(Whole) {
+            if(Cut < Let) return { At: HeldAt(Cut, FriendHeight, Scale), From: SENT, To: LAID, Alpha: Smooth((Cut - FRIEND_TIMES[K]) / (Let - FRIEND_TIMES[K]) * 2) }
+            -- Head first out of its hands, over once on the way
+            const Start: Flying = { At: HeldAt(Let - 1e-3, FriendHeight, Scale).Position, Turn: V(-90, 0, 0), Pose: LAID }
+            return Between(Start, { At: Contact, Turn: STRUCK_TURN - V(360, 0, 0), Pose: THROWN }, X, 0.8 * Scale)
+        }
+        const Returned: Flying = { At: FriendContactOf(K) * Scale + Lift, Turn: RETURN_TURN, Pose: ARCHED }
+        const Start: Flying = { At: Returned.At - V(DRIVEN * Scale, 0, 0), Turn: RETURN_TURN, Pose: ARCHED }
+        if(Cut < Let) return Between(Returned, Start, (Cut - FRIEND_TIMES[K]) / (Let - FRIEND_TIMES[K]), 0)
+        -- Kicked up for his last: fast, then slower and slower, over once, limp
+        if(K == HITS) return Between(Start, { At: Contact, Turn: STRUCK_TURN + V(360, 0, 0), Pose: LIMP }, X, 0, "Out")
+        return Between(Start, { At: Contact, Turn: STRUCK_TURN, Pose: ARCHED }, X, 0)
+    }
+    const Until = STUCK_UNTIL[K]
+    const Pushed: Flying = { At: Contact + V(DRIVEN * Scale, 0, 0), Turn: STRUCK_TURN, Pose: FOLDED }
+    if(Cut < Until) {
+        -- Folding round it at once, then driven along as it holds
+        const State = Between({ At: Contact, Turn: STRUCK_TURN, Pose: FOLDED }, Pushed, (Cut - Hit) / (Until - Hit), 0)
+        return { At: State.At, From: Whole ? THROWN : K == HITS ? LIMP : ARCHED, To: FOLDED, Alpha: Clamp01((Cut - Hit) / 0.03) }
+    }
+    const Next = K < HITS ? FRIEND_TIMES[K + 1] : Times.FinalCatch
+    const X = (Cut - Until) / (Next - Until)
+    if(K < WHOLE or K == HITS) {
+        const Into = HeldAt(Next, FriendHeight, Scale).Position
+        return Between(Pushed, { At: Into, Turn: V(355, 0, 0), Pose: SENT }, X, K == HITS ? 0 : 1.2 * Scale)
+    }
+    return Between(Pushed, { At: FriendContactOf(K + 1) * Scale + Lift, Turn: RETURN_TURN, Pose: SENT }, X, 0)
+}

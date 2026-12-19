@@ -1,0 +1,148 @@
+import { InstanceMap } from "../Common/InstanceMap"
+import { PathCFrame, PathLength, Upright } from "./KnockbackPath"
+import { PlayKnockbackEffect } from "../Effects/KnockbackEffect"
+import { StopPush } from "./Knockback"
+import { CommonFolder } from "../Common/AssetFolders"
+
+-- A path that reaches this client later than this after launch has missed its burst
+const EFFECT_LATE = 0.5
+
+-- A knockback as each client sees it: the server's path, played here every frame, so it moves
+-- smoothly rather than at the rate the server's moves of it arrive. The server plays the same
+-- path on its side, which is where the root really is
+
+const RunService = game:GetService("RunService")
+const ContentProvider = game:GetService("ContentProvider")
+
+-- The knockback's and the hurt animations, which the server plays, fetched here ahead of time:
+-- one fetched only as it is played shows the standing pose until it arrives
+task.spawn(function() {
+    const Animations = CommonFolder("Animations")
+    const List: Instance[] = []
+    for(const Name of ["Knockback", "Hurt"]) {
+        for(const [_, Child] of ipairs(Animations:WaitForChild(Name):GetChildren())) {
+            if(Child:IsA("Animation")) List:push(Child)
+        }
+    }
+    ContentProvider:PreloadAsync(List)
+})
+
+type Playing = {
+    StartedAt: number,
+    Rotation: CFrame,
+    Samples: readonly Vector3[],
+    -- Which way is up for the root at each sample: none for one upright all through
+    Ups: readonly Vector3[] | nil,
+    Length: number,
+    -- Where it was shown as the path arrived, against where the path had it then, eased out
+    -- over BLEND_TIME from BlendFrom (os.clock)
+    Offset: Vector3,
+    FromRotation: CFrame,
+    BlendFrom: number,
+}
+
+-- What this client shows of a part the server moves runs a little behind the server, so the
+-- path, which is where the server has it now, starts a little off from it: rather than jump
+-- there, it is eased onto the path over this long. Further off than BLEND_MAX, it jumps
+const BLEND_TIME = 0.15
+const BLEND_MAX = 15
+
+function Placed(Path: Playing, Time: number): CFrame {
+    const Target = PathCFrame(Path.Samples, Time, Path.Rotation, Path.Ups)
+    const U = math.clamp((os.clock() - Path.BlendFrom) / BLEND_TIME, 0, 1)
+    if(U >= 1) return Target
+    const Eased = 1 - (1 - U) * (1 - U)
+    return CFrame.new(Target.Position + Path.Offset * (1 - Eased)) * Path.FromRotation:Lerp(Target.Rotation, Eased)
+}
+
+-- By root, so a new knockback on it takes over from the one before
+const Paths: { [BasePart]: Playing } = InstanceMap()
+let Connection: RBXScriptConnection | nil = nil
+
+function Step() {
+    const Now = workspace:GetServerTimeNow()
+    let Any = false
+    for(const [Root, Path] of pairs(Paths)) {
+        const Time = Now - Path.StartedAt
+        -- Over once it has run its length and eased onto it: a path as short as a getup's
+        -- stand-up, a single spot, is still eased onto from how it was shown
+        if(Root.Parent == nil or (Time > Path.Length and os.clock() - Path.BlendFrom >= BLEND_TIME)) {
+            -- Left where the path ends, which is where the server put it too
+            if(Root.Parent ~= nil) Root.CFrame = PathCFrame(Path.Samples, Path.Length, Path.Rotation, Path.Ups)
+            Paths[Root] = nil
+            continue
+        }
+        Any = true
+        Root.CFrame = Placed(Path, math.min(Time, Path.Length))
+    }
+    if(not Any and Connection) {
+        Connection:Disconnect()
+        Connection = nil
+    }
+}
+
+-- The server ended the knockback early (server/Combat/Knockback CancelKnockback: a forced getup,
+-- or a grab). Its own tracks are stopped there, but a pose held at speed 0 (lying there) can
+-- stay on this client's copy of them: every knockback track still playing on the character is
+-- cut here too, so it stands at once
+export function StopKnockback(Root: BasePart) {
+    Paths[Root] = nil
+    -- Stood up where it is, as the server stands it: one laid against a wall or on a slope is tilted
+    Root.CFrame = Upright(Root.CFrame)
+    const Character = Root.Parent
+    const Loader = Character?:FindFirstChildOfClass("Humanoid")?:FindFirstChildOfClass("Animator")
+    const Folder = CommonFolder("Animations"):WaitForChild("Knockback")
+    if(not Loader) return
+    const Ids: { [string]: boolean } = {}
+    for(const [_, Anim] of ipairs(Folder:GetChildren())) {
+        if(Anim:IsA("Animation")) Ids[Anim.AnimationId] = true
+    }
+    for(const [_, Track] of ipairs(Loader:GetPlayingAnimationTracks())) {
+        if(not Track.Animation or not Ids[Track.Animation.AnimationId]) continue
+        if(Track.Speed == 0) Track:AdjustSpeed(1)
+        Track:Stop(0)
+    }
+    -- A track cut at once with nothing else playing leaves its last pose on the joints: the
+    -- Animator writes no more once none is playing (a dummy, with no idle under it, stayed lying
+    -- through Patience's pull, seen in a play test 2026-12-16). Put back to standing by hand, now
+    -- and a frame on, whatever else plays: a track cut is still listed as playing frames after,
+    -- so the list can't tell, and anything that does play writes its own pose over this anyway
+    if(not Character) return
+    const Stand = () => {
+        for(const [_, Joint] of ipairs(Character:GetDescendants())) {
+            if(Joint:IsA("Motor6D")) Joint.Transform = CFrame.identity
+        }
+    }
+    Stand()
+    task.spawn(() => {
+        RunService.Heartbeat:Wait()
+        if(Character.Parent ~= nil) Stand()
+    })
+}
+
+-- StartedAt is when the server launched it, in GetServerTimeNow: a late packet only skips the start
+-- Burst: the burst where it launches plays with it (a launch, not the push as it gets up)
+-- Ups: which way is up for the root at each sample (straight up all through when left out)
+-- Color: the burst's colour (white when left out)
+export function PlayKnockback(Root: BasePart, StartedAt: number, Rotation: CFrame, Samples: readonly Vector3[], Burst: boolean, Ups?: readonly Vector3[], Color?: Color3) {
+    -- The burst where it launches, looking the way it first flies
+    if(Burst and Samples.length >= 2 and workspace:GetServerTimeNow() - StartedAt < EFFECT_LATE) {
+        const Way = Samples[2] - Samples[1]
+        if(Way.Magnitude > 1e-3) PlayKnockbackEffect(CFrame.lookAt(Samples[1], Samples[1] + Way), Color)
+    }
+    -- A push from a hit still going (a player's own, which this client moves) stops here
+    const Character = Root.Parent
+    if(Character and Character:IsA("Model")) StopPush(Character)
+    const Length = PathLength(Samples)
+    const Shown = Root.CFrame
+    const Start = PathCFrame(Samples, math.min(workspace:GetServerTimeNow() - StartedAt, Length), Rotation, Ups)
+    let Offset = Shown.Position - Start.Position
+    if(Offset.Magnitude > BLEND_MAX or Offset ~= Offset) Offset = Vector3.zero
+    const FromRotation = Offset == Vector3.zero ? Start.Rotation : Shown.Rotation
+    Paths[Root] = {
+        StartedAt: StartedAt, Rotation: Rotation, Samples: Samples, Ups: Ups, Length: Length,
+        Offset: Offset, FromRotation: FromRotation, BlendFrom: os.clock(),
+    }
+    if(not Connection) Connection = RunService.RenderStepped:Connect(Step)
+    Step()
+}

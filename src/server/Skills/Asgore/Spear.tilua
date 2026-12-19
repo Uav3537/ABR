@@ -1,0 +1,163 @@
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { FireAll } from "../../Core/ClientSend"
+
+-- A thrown weapon, for any skill that throws one: Asgore's Spear, and GTFrisk's sword (Hate2).
+-- It flies straight from where it is thrown, as far as the first solid thing in its way (cast once as it is thrown, as Sans's
+-- Bone is), and is gone once its Lifetime is up. Every client clones and moves its own from
+-- what is sent here (shared/SkillEffects/Asgore/SpearEffect); the hits on entities are the server's,
+-- swept along its path each frame so a fast one can't pass through anyone. What a hit does is
+-- the skill's (OnHit)
+
+const RunService = game:GetService("RunService")
+
+export type SpearSettings = {
+    -- Studs a second
+    Speed: number,
+    -- Seconds it flies at most, before it is gone
+    Lifetime: number,
+    -- The box swept along its path for hits: Z along the way it flies
+    Size: Vector3,
+    -- Once it stops in someone: seconds it stays stuck in them as it is, then how long it
+    -- takes to fade out there
+    StuckTime: number,
+    StuckFadeTime: number,
+    -- What it looks like (shared/SkillEffects/Asgore/SpearEffect's LOOKS): Asgore's spear when left out
+    Look?: SpearLook,
+}
+
+export type SpearLook = "Spear" | "GTSword"
+
+-- The thrower's own held spear (server/Skills/Asgore/HeldSpear), which the thrown one
+-- leaves from: every client hides it as the throw goes, the thrown one setting off from where
+-- that client shows it in the hand, so it doesn't jump, and brings it back HideFor seconds
+-- later, faded in over ShowTime
+export type SpearHand = {
+    HideFor: number,
+    ShowTime: number,
+}
+
+-- What a hit on Victim does, the skill's: true once it has stopped in them (left stuck there),
+-- false to fly on through (dodged). Each entity is given to it once at most
+export type SpearHit = (Victim: Model, Way: Vector3) => boolean
+
+-- How far into whoever it hits it is left stuck, past where it touched them
+const SINK = 1
+
+type Spear = {
+    Attacker: Model,
+    Id: number,
+    -- Where it started, facing the way it flies
+    Start: CFrame,
+    -- How far it flies before the map stops it
+    Reach: number,
+    StartedAt: number,
+    Settings: SpearSettings,
+    OnHit: SpearHit,
+    -- Where it was at the last step: the next sweep starts here
+    At: Vector3,
+    Hit: { [Model]: boolean },
+    -- Whether what it was thrown inside of has been looked for yet
+    Started: boolean,
+}
+
+const Active: Spear[] = []
+let NextId = 0
+
+-- Throws a Spear for Attacker, who it never hits, from From along Way. With Hand, it is the
+-- one Attacker holds. Returns its id
+export function ThrowSpear(Attacker: Model, From: Vector3, Way: Vector3, Settings: SpearSettings, OnHit: SpearHit, Hand?: SpearHand): number {
+    const Unit = Way.Magnitude > 1e-3 ? Way.Unit : Vector3.new(0, 0, -1)
+    const Start = CFrame.lookAt(From, From + Unit)
+    const Reach = BeamLength(From, Unit, Settings.Speed * Settings.Lifetime)
+    NextId += 1
+    const Id = NextId
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("Spear", Id, Start, Settings.Speed, StartedAt, Settings.Lifetime, Reach, Hand and Attacker or nil, Hand?.HideFor ?? 0, Hand?.ShowTime ?? 0, Settings.Look ?? "Spear")
+    Active:push({
+        Attacker: Attacker,
+        Id: Id,
+        Start: Start,
+        Reach: Reach,
+        StartedAt: StartedAt,
+        Settings: Settings,
+        OnHit: OnHit,
+        At: From,
+        Hit: {},
+        Started: false,
+    })
+    return Id
+}
+
+-- Brings Attacker's held weapon, hidden by its throw (Hand), back in hand on every client now,
+-- faded in over ShowTime, rather than when the throw said
+export function ShowHeldWeapon(Attacker: Model, ShowTime: number) {
+    FireAll("HeldWeaponShow", Attacker, ShowTime)
+}
+
+RunService.Heartbeat:Connect(function() {
+    if(Active.length == 0) return
+    const Now = workspace:GetServerTimeNow()
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    const OverlapParamsFor = OverlapParams.new()
+    OverlapParamsFor.FilterType = Enum.RaycastFilterType.Include
+
+    for(i = Active.length, 1, -1) {
+        const Spear = Active[i]
+        const Time = math.max(Now - Spear.StartedAt, 0)
+        const Flown = math.min(Spear.Settings.Speed * math.min(Time, Spear.Settings.Lifetime), Spear.Reach)
+        const To = Spear.Start.Position + Spear.Start.LookVector * Flown
+        const Path = To - Spear.At
+        let Done = Time >= Spear.Settings.Lifetime or Spear.Attacker.Parent == nil
+
+        if(not Done and Path.Magnitude > 1e-4) {
+            -- Everyone it can still hit: not its own, not one it has hit, not one with no health
+            -- left, not one a 1v1 keeps apart from its thrower
+            const Targets = GetTargets(Spear.Attacker, (Owner) => not Spear.Hit[Owner] and not IsDead(Owner) and CanHit(Spear.Attacker, Owner))
+            if(Targets.length > 0) {
+                Params.FilterDescendantsInstances = Targets
+                const From = CFrame.new(Spear.At) * Spear.Start.Rotation
+                -- A cast passes over what it starts inside of: one standing where it was thrown
+                -- from (thrown point blank) is found by what overlaps it there, once, the nearest
+                let Stuck: BasePart | nil = nil
+                let Distance = 0
+                if(not Spear.Started) {
+                    Spear.Started = true
+                    OverlapParamsFor.FilterDescendantsInstances = Targets
+                    let Nearest = math.huge
+                    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(From, Spear.Settings.Size, OverlapParamsFor))) {
+                        const Along = (Part.Position - Spear.At):Dot(Spear.Start.LookVector)
+                        if(Along < Nearest) {
+                            Nearest = Along
+                            Stuck = Part
+                        }
+                    }
+                }
+                if(not Stuck) {
+                    const Struck = workspace:Blockcast(From, Spear.Settings.Size, Path, Params)
+                    if(Struck) {
+                        Stuck = Struck.Instance
+                        Distance = Struck.Distance
+                    }
+                }
+                const Victim = Stuck ? GetEntityOf(Stuck) : nil
+                if(Stuck and Victim) {
+                    Spear.Hit[Victim] = true
+                    if(Spear.OnHit(Victim, Spear.Start.LookVector)) {
+                        -- Left stuck in them, where it touched and a little further
+                        const At = CFrame.new(Spear.At + Path.Unit * (Distance + SINK)) * Spear.Start.Rotation
+                        FireAll("SpearStop", Spear.Id, Stuck, Stuck.CFrame:ToObjectSpace(At), Spear.Settings.StuckTime, Spear.Settings.StuckFadeTime)
+                        Done = true
+                    }
+                }
+            }
+        }
+
+        Spear.At = To
+        -- Stopped by the map, it hits no one more: every client leaves it there until it is gone
+        if(Flown >= Spear.Reach) Done = true
+        if(Done) table.remove(Active, i)
+    }
+})

@@ -1,0 +1,249 @@
+import type { UltScene } from "./Ult"
+import { INTEGRITY_FLIPS, INTEGRITY_FLIPS_END, INTEGRITY_HITSTOP, INTEGRITY_TIMES, IntegrityFlipHit, IntegrityReal, IntegrityStory, IntegrityTurn } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { AnimationLength, PlayAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FootDepth, Knockback, PlayHurtAnimation } from "../../Combat/Knockback"
+import type { KnockbackInfo } from "../../../shared/Classes/Stats"
+import { MakeHeavy } from "../../Combat/Heavy"
+import { IsDead } from "../../Core/Entity"
+import { AsgoreAnimation, AsgoreSound } from "./Animations"
+import { GroundUnder } from "./Geyser"
+import { ClearAhead, PlaceCaster } from "./UltDetermination"
+import { FireAll } from "../../Core/ClientSend"
+import { Smooth } from "../../../shared/Common/Math"
+
+-- The Soul Ult's Integrity (AsgoreUlt.txt, 3-6), on the server: a chain (its clients draw it) out
+-- of the caster's right hand, swung across from right to left, tears the one pinned out of the
+-- ground and throws it far off to the left. The caster is gone (its clients hide it) and shows
+-- again high over it, coming down on it flipping forward over and over, the chain coming down on it
+-- once a turn; the last drives it into the ground, where it lies until
+-- the cutscene is over, then is knocked away from the caster (no combo goes on from it) and heavy
+-- (HEAVY_TIME, server/Combat/Heavy: the blue soul's gravity, no jump, dash, run or teleport)
+
+-- As they come out (UltScene.Hit), TrueDamage: 24 in all
+const SWING_DAMAGE = 6
+const FLIP_DAMAGE = 3.6
+-- The one pinned (Ult's PIN_SINK deep) is thrown this far to the caster's left and this high
+-- (both less with something in the way)
+const PIN_SINK = 1.5
+const THROWN_SIDE = 100
+const THROWN_UP = 2
+-- Room left over it for the caster flipping above it
+const HEAD_ROOM = 4
+-- Carried on this far along the flips by the hits (less with a wall in the way)
+const DRIFT = 8
+-- Each hit, once its stop is over, knocks it down and on this far (over JOLT_OUT), eased back
+-- before the next (over JOLT_TIME), tipping it forward
+const JOLT_DOWN = 0.8
+const JOLT_PUSH = 0.5
+const JOLT_TIP = 0.5
+const JOLT_OUT = 0.05
+const JOLT_TIME = 0.2
+-- The caster flips this far behind it and this much higher; it shows this much higher still
+-- (less under a roof), coming down to there over DESCEND
+const FLIP_BEHIND = 6.5
+const FLIP_ABOVE = 2
+const APPEAR_UP = 7
+const DESCEND = 0.15
+-- Driven into the ground: lying on its back, its root this high over the ground; the caster
+-- comes down this far back from it
+const LIE_HEIGHT = 0.35
+const STAND_BACK = 4
+-- Let go, knocked away from the caster
+const KNOCKBACK: KnockbackInfo = { Strength: 110, AirTime: 0.5, SlideDivide: 1.03 }
+const KNOCKBACK_UP = 0.3
+-- Heavy this long from being let go, the knockback's time included (seconds)
+const HEAVY_TIME = 30
+
+export function PlayIntegrity(Scene: UltScene) {
+    const From = Scene.Now()
+    -- The server's clock when its own time (stopped at each hit) is Time
+    const At = (Time: number) => From + IntegrityReal(Time)
+    const Forward = Scene.Forward
+    const Up = Vector3.yAxis
+    const Left = Up:Cross(Forward)
+    const Character = Scene.Character
+    const Target = Scene.Target
+    const CasterRoot = Scene.Caster.Root
+
+    -- Where it goes: off to the left and up, then on along the flips
+    const Out = Scene.PinnedAt.Position + Vector3.new(0, PIN_SINK, 0)
+    const Side = ClearAhead(Out, Left, THROWN_SIDE)
+    const Rise = math.clamp(ClearAhead(Out, Up, THROWN_UP + FLIP_ABOVE + HEAD_ROOM) - FLIP_ABOVE - HEAD_ROOM, 1, THROWN_UP)
+    const Thrown = Out + Left * Side + Up * Rise
+    const CasterFrom = Scene.CasterAt
+    -- The flips go on the way it was thrown
+    const FlipWay = Left
+    const Drift = ClearAhead(Thrown, FlipWay, DRIFT)
+    const Feet = GroundUnder(CasterFrom.Position)
+    Scene.Stage("Integrity", CFrame.lookAt(Feet, Feet + FlipWay), 0)
+
+    const SwingAnim = AsgoreAnimation("Fire/Ult", "ChainSwing")
+    const FlipAnim = AsgoreAnimation("Fire/Ult", "ChainFlip")
+    const LandAnim = AsgoreAnimation("Fire/Ult", "ChainLand")
+    const PinnedAnim = AsgoreAnimation("Fire/Ult", "Pinned")
+    const JuggledAnim = AsgoreAnimation("Fire/Ult", "Juggled")
+    const BuriedAnim = AsgoreAnimation("Fire/Ult", "Buried")
+    Scene.Cleanup = () => {
+        for(const Anim of [SwingAnim, FlipAnim, LandAnim]) {
+            if(Anim) StopAnimations(Character, [Anim], 0.2)
+        }
+        for(const Anim of [JuggledAnim, BuriedAnim]) {
+            if(Anim) StopAnimations(Target, [Anim], 0.1)
+        }
+    }
+    const ChainSound = AsgoreSound("Fire/Ult", "ChainHit")
+    const Struck = (Amount: number) => {
+        Scene.Hit(Amount)
+        PlayHurtAnimation(Target)
+        if(ChainSound and not Scene.Skipped()) PlaySound(ChainSound, Scene.Held.Root.Position)
+    }
+
+    -- Where it is Since into Integrity, along the flips (the hits' jolts aside): carried on evenly
+    -- from the first hit to the last
+    const FirstHit = IntegrityFlipHit(1)
+    const LastHit = IntegrityFlipHit(INTEGRITY_FLIPS)
+    const Along = (Since: number) => Thrown + FlipWay * Drift * math.clamp((Since - FirstHit) / (LastHit - FirstHit), 0, 1)
+    -- Facing the caster
+    const Facing = (Position: Vector3) => CFrame.lookAt(Position, Position - FlipWay)
+    -- Its own time Now (Scene.Now), stopped at each hit
+    const Story = (Now: number) => IntegrityStory(Now - From)
+
+    -- The hit stop: Tracks (each a body's animation, and where it is in it) held still from the hit
+    -- landing at Hit, then let go on; false if it had to end meanwhile
+    const Loop = (Time: number, Length: number) => Length > 0 ? Time % Length : Time
+    const HitStop = (Hit: number, Tracks: [Model, Animation | nil, number][]): boolean => {
+        if(Scene.Skipped()) return Scene.WaitUntil(At(Hit) + INTEGRITY_HITSTOP)
+        for(const [Body, Anim, Position] of Tracks) {
+            if(Anim) SetAnimationSpeed(Body, Anim, 0, Position)
+        }
+        if(not Scene.WaitUntil(At(Hit) + INTEGRITY_HITSTOP)) return false
+        for(const [Body, Anim, Position] of Tracks) {
+            if(Anim) SetAnimationSpeed(Body, Anim, 1, Position)
+        }
+        return true
+    }
+    -- Ready to say where the loops are
+    const FlipLength = FlipAnim ? AnimationLength(Character, FlipAnim) : 0
+    const JuggledLength = JuggledAnim ? AnimationLength(Target, JuggledAnim) : 0
+    const FlipTracks = (Hit: number): [Model, Animation | nil, number][] => [
+        [Character, FlipAnim, Loop(Hit - INTEGRITY_TIMES.Appear, FlipLength)],
+        [Target, JuggledAnim, Loop(Hit - INTEGRITY_TIMES.Swing, JuggledLength)],
+    ]
+
+    -- The chain out, drawn back and swung across: it lands, all stops, and only then is it torn out
+    if(SwingAnim) PlayAnimation(Character, SwingAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    if(not Scene.WaitUntil(At(INTEGRITY_TIMES.Swing))) return
+    Struck(SWING_DAMAGE)
+    if(not HitStop(INTEGRITY_TIMES.Swing, [[Character, SwingAnim, INTEGRITY_TIMES.Swing]])) return
+    if(PinnedAnim) StopAnimations(Target, [PinnedAnim], 0.05)
+    if(JuggledAnim) PlayAnimation(Target, JuggledAnim, Enum.AnimationPriority.Action4, 0.05, "None", "Restart")
+    -- Out of the ground and off to the left, slowing, bulging up a little more on the way
+    const FlyTime = INTEGRITY_TIMES.Flown - INTEGRITY_TIMES.Swing
+    const TowardCaster = (Position: Vector3) => CFrame.lookAt(Position, Vector3.new(CasterFrom.X, Position.Y, CasterFrom.Z))
+    Scene.Held.Path = (Now: number) => {
+        const Alpha = math.clamp((Story(Now) - INTEGRITY_TIMES.Swing) / FlyTime, 0, 1)
+        const Eased = 1 - (1 - Alpha) * (1 - Alpha)
+        const Position = Out:Lerp(Thrown, Eased) + Up * (Rise * 0.4 * math.sin(Alpha * math.pi))
+        return TowardCaster(Position):Lerp(Facing(Position), Eased)
+    }
+    -- Turned after it as the swing follows through
+    let After = Vector3.new(Thrown.X - CasterFrom.X, 0, Thrown.Z - CasterFrom.Z)
+    After = After.Magnitude > 1e-3 ? After.Unit : FlipWay
+    const Turned = CFrame.lookAt(CasterFrom.Position, CasterFrom.Position + After)
+    Scene.Caster.Path = (Now: number) => CasterFrom:Lerp(Turned, Smooth((Story(Now) - INTEGRITY_TIMES.Swing) / (INTEGRITY_TIMES.Vanish - INTEGRITY_TIMES.Swing)))
+
+    -- Gone (its clients hide it), waiting high over where it shows again
+    if(not Scene.WaitUntil(At(INTEGRITY_TIMES.Vanish))) return
+    const Behind = (Since: number) => Along(Since) - FlipWay * FLIP_BEHIND + Up * FLIP_ABOVE
+    const Start = Behind(INTEGRITY_TIMES.Appear)
+    const Higher = math.clamp(ClearAhead(Start, Up, APPEAR_UP + HEAD_ROOM) - HEAD_ROOM, 0, APPEAR_UP)
+    Scene.Caster.Path = nil
+    CasterRoot.CFrame = CFrame.lookAt(Start + Up * Higher, Start + Up * Higher + FlipWay)
+
+    -- Seen again over it, coming down on it flipping forward over and over
+    if(not Scene.WaitUntil(At(INTEGRITY_TIMES.Appear))) return
+    if(FlipAnim) PlayAnimation(Character, FlipAnim, Enum.AnimationPriority.Action3, 0.05, "None", "Restart")
+    if(SwingAnim) StopAnimations(Character, [SwingAnim], 0.05)
+    Scene.Caster.Path = (Now: number) => {
+        const Since = Story(Now)
+        const Down = math.clamp((Since - INTEGRITY_TIMES.Appear) / DESCEND, 0, 1)
+        const Position = Behind(Since) + Up * (Higher * (1 - Down) * (1 - Down))
+        return CFrame.lookAt(Position, Position + FlipWay) * CFrame.Angles(-IntegrityTurn(Since), 0, 0)
+    }
+
+    -- Each hit, once its stop is over, knocks it down and on, tipped forward, eased back before
+    -- the next
+    let HitAt = -math.huge
+    Scene.Held.Path = (Now: number) => {
+        const Since = Story(Now)
+        const Into = Since - HitAt
+        const Jolt = Into < JOLT_OUT ? Smooth(Into / JOLT_OUT) : 1 - Smooth((Into - JOLT_OUT) / JOLT_TIME)
+        const Position = Along(Since) + (FlipWay * JOLT_PUSH - Up * JOLT_DOWN) * Jolt
+        return Facing(Position) * CFrame.Angles(JOLT_TIP * Jolt, 0, 0)
+    }
+    for(i = 1, INTEGRITY_FLIPS - 1) {
+        const Hit = IntegrityFlipHit(i)
+        if(not Scene.WaitUntil(At(Hit))) return
+        HitAt = Hit
+        Struck(FLIP_DAMAGE)
+        if(not HitStop(Hit, FlipTracks(Hit))) return
+    }
+
+    -- The last drives it down into the ground, faster and faster, once its stop is over
+    if(not Scene.WaitUntil(At(LastHit))) return
+    const Falling = Facing(Along(LastHit))
+    const SlamSpot = Along(LastHit)
+    const SlamFloor = Vector3.new(SlamSpot.X, GroundUnder(SlamSpot).Y, SlamSpot.Z)
+    const Lying = CFrame.new(SlamFloor + Vector3.new(0, LIE_HEIGHT, 0)) * Facing(Vector3.zero) * CFrame.Angles(math.pi / 2, 0, 0)
+    const FallTime = INTEGRITY_TIMES.Landed - LastHit
+    Scene.Held.Path = (Now: number) => {
+        const Alpha = math.clamp((Story(Now) - LastHit) / FallTime, 0, 1)
+        return Falling:Lerp(Lying, Alpha * Alpha)
+    }
+    Struck(FLIP_DAMAGE)
+    if(not HitStop(LastHit, FlipTracks(LastHit))) return
+
+    -- The flips over: the caster upright, coming down behind where it hits the ground
+    if(not Scene.WaitUntil(At(INTEGRITY_FLIPS_END))) return
+    if(LandAnim) PlayAnimation(Character, LandAnim, Enum.AnimationPriority.Action3, 0.05, "None", "Restart")
+    if(FlipAnim) StopAnimations(Character, [FlipAnim], 0.08)
+    const Over = Behind(INTEGRITY_FLIPS_END)
+    const OverAt = CFrame.lookAt(Over, Over + FlipWay)
+    const StandSpot = SlamFloor - FlipWay * STAND_BACK
+    const Stand = Vector3.new(StandSpot.X, GroundUnder(StandSpot).Y + FootDepth(Character, CasterRoot), StandSpot.Z)
+    const StandAt = CFrame.lookAt(Stand, Stand + FlipWay)
+    const DownTime = INTEGRITY_TIMES.CasterLand - INTEGRITY_FLIPS_END
+    Scene.Caster.Path = (Now: number) => {
+        const Alpha = math.clamp((Story(Now) - INTEGRITY_FLIPS_END) / DownTime, 0, 1)
+        return OverAt:Lerp(StandAt, Alpha * Alpha)
+    }
+
+    -- In the ground: the crater and the shock, lying in it on its back
+    if(not Scene.WaitUntil(At(INTEGRITY_TIMES.Landed))) return
+    Scene.Held.Path = nil
+    Scene.Held.Root.CFrame = Lying
+    if(not Scene.Skipped()) FireAll("Counter", SlamFloor, 2)
+    const Crash = AsgoreSound("Fire", "GroundHitHard")
+    if(Crash and not Scene.Skipped()) PlaySound(Crash, SlamFloor)
+    if(JuggledAnim) StopAnimations(Target, [JuggledAnim], 0.05)
+    if(BuriedAnim) PlayAnimation(Target, BuriedAnim, Enum.AnimationPriority.Action4, 0.05, "None", "Restart")
+
+    if(not Scene.WaitUntil(At(INTEGRITY_TIMES.CasterLand))) return
+    Scene.Caster.Path = nil
+    CasterRoot.CFrame = StandAt
+
+    if(not Scene.WaitUntil(At(INTEGRITY_TIMES.End))) return
+    -- Where it came down, told to its movement check as a teleport
+    PlaceCaster(Scene, StandAt)
+    -- Up out of the hole where it lies, facing the caster, still held (After skips the stand-up
+    -- the Ult does by itself, which goes by the ground where it was pinned, not here)
+    const Risen = SlamFloor + Up * FootDepth(Target, Scene.Held.Root)
+    Scene.Held.Root.CFrame = CFrame.lookAt(Risen, Risen - FlipWay)
+    -- Let go, knocked away from the caster (the way it flipped), and heavy
+    Scene.After = () => {
+        if(IsDead(Target)) return
+        MakeHeavy(Target, HEAVY_TIME)
+        Knockback(Target, FlipWay.X, KNOCKBACK_UP, FlipWay.Z, KNOCKBACK)
+    }
+}

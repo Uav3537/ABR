@@ -1,0 +1,427 @@
+import type { BodyPose, JointPose } from "./CounterTimeline"
+
+-- GTGaster's Ult (Normal's sixth skill, after Glitchtale's Gaster against Betty Noire), shared by
+-- the server (server/Skills/GTGaster/Ult), which holds both and hits, and every client
+-- (shared/SkillEffects/GTGaster/UltCutscene), which shows it, so both go by one clock. Places
+-- are in studs from the ground under the caster (Origin), facing the target: X right, Y up, Z
+-- back, so the target is toward -Z, and what is at +X is on the left of a camera looking at him.
+-- The shots, their order and their lengths are the animation's (a cut of it, from his two hands in
+-- the sky to the last beams), but where the user has it otherwise: the target slammed down rather
+-- than torn apart, the hands round it as Perseverance's, and no beam between the fist and the end
+
+-- What he says, line by line: typed out in the viewers' bottom bar as Sans's Ult (ULT_TYPE_TIME a
+-- character), and over his head, as a chat message, for everyone else
+export const ULT_LINES = [
+    { Text: "Is that all?...", At: 8.9, Time: 2 },
+    { Text: "Then..", At: 11.1, Time: 1.8 },
+    { Text: "It's my turn.", At: 14, Time: 2.6 },
+]
+export const ULT_TYPE_TIME = 0.04
+
+-- How long the giant beams (the last ones) fire, in seconds: change this alone, and the end, the hits
+-- and the sounds all follow. 10.15 ends them with the music (Normal/Ult/Music, 49 long, played from
+-- 0); less, and what is left of the music fades out after; more, and they go on without it
+const GIANT_BEAM_TIME = 3.5
+-- When they start
+const GIANT_BEAM_AT = 38.85
+
+-- Seconds from the server starting it
+export const UltTimes = {
+    -- Black from 0, clearing at Reveal: under it both are swapped for their stand-ins
+    Reveal: 1.2,
+    -- Justice: two hands up in the sky, lit yellow, shooting in turn every ShotEvery from ShotFrom
+    -- until ShotTo
+    JusticeHands: 0.8,
+    ShotFrom: 1.7,
+    ShotEvery: 0.1,
+    ShotTo: 7.3,
+    -- The target, crouched, off at RunFrom and out of the picture, the bolts landing behind it, and
+    -- unseen back where it was by RunBack
+    RunView: 2.9,
+    RunFrom: 3.2,
+    RunOut: 4.1,
+    RunBack: 5.8,
+    -- His face from the front, one hand up by it, lit yellow
+    Cast: 4.6,
+    -- The target holds the last bolts off with its arms, and lowers them
+    Guard: 6.1,
+    GuardTo: 7.7,
+    JusticeGone: 7.9,
+    -- The lines: his face from the side; his hand, closing; his face from the front
+    Talk: 8.3,
+    TalkHand: 11,
+    Clench: 12.5,
+    TalkFront: 13.9,
+    -- From here to Grab the times are the sound Roar's (Normal/Ult/Roar, cut out of the animation's own
+    -- sound: 7.25 long, the next shot 7.35 in), each as far into it as the animation has it
+    Roar: 16.05,
+    -- He bows his head as it gets dark over DarkTime (0.55 in); throws it up shouting, into the rain
+    -- (1.475); his eyes flare up (ULT_EYE_FLARES), and stay lit (2.77)
+    Dark: 16.6,
+    DarkTime: 0.9,
+    Rage: 17.525,
+    Eyes: 18.82,
+    -- The black wave, past the viewers before they are cut back (3.935) to his seven hands coming out,
+    -- one by one as fast as his Z brings them out, their holes purple
+    Wave: 19.5,
+    Wide: 19.985,
+    RainEnd: 19.985,
+    Hands: 19.985,
+    HandGap: 0.065,
+    -- Back further, fast (4.44 to 4.61), for the giant hands (4.73, 4.935), the giant blaster (5.145:
+    -- the sound's second blast) and its shockwave (5.31)
+    GiantView: 20.49,
+    GiantViewTo: 20.66,
+    Red: 20.78,
+    Cyan: 20.985,
+    Blaster: 21.195,
+    BlasterEyes: 21.25,
+    Shock: 21.36,
+    -- His face from the side, the red hand flying past it (Passing) to the target; it grabs it,
+    -- lifts it and, as he swings his arm down (seen from Lifted to SlamView), slams it into the
+    -- ground
+    Grab: 23.4,
+    Passing: 23.85,
+    GrabView: 24.2,
+    Grabbed: 24.45,
+    Lift: 24.85,
+    Lifted: 25.3,
+    SlamView: 25.6,
+    Slam: 25.65,
+    Slammed: 25.83,
+    LetGo: 26.4,
+    HandBack: 27.55,
+    -- His hand, closing; and Perseverance (PerseveranceEffect's own times from here): the target,
+    -- down, is stood up as it hits (PERS_HIT_AT), as the skill itself does, and held there by the
+    -- spikes until SpikesIn
+    PersHand: 26.5,
+    Pers: 27.15,
+    PersView: 27.25,
+    WakeFrom: 27.87,
+    WakeTo: 27.99,
+    -- FistDown, as Normal's fourth skill, seen from over it, then from the side: down at FistPunch
+    Fist: 28.65,
+    FistPunch: 0.85,
+    FistPunchTime: 0.3,
+    FistView: 29.4,
+    FistGone: 2.3,
+    SpikesIn: 30.75,
+    PersBack: 30.9,
+    -- His eyes; and the target, still on its back, raising its head to see him (until LookTo)
+    EyesView: 31.35,
+    LookFrom: 32.25,
+    LookTo: 33.25,
+    -- Everything turns dark and red; he throws his hand forward
+    TurnRed: 33.65,
+    ThrowView: 35.35,
+    Throw: 35.75,
+    -- The small hands' beams, all at once, on until the end; then the giant ones', all at once
+    SmallView: 36.55,
+    Small: 36.75,
+    GiantCharge: 37.65,
+    GiantFireView: 38.45,
+    Giant: GIANT_BEAM_AT,
+    -- The last of the giant beams: the target is itself again and sent flying, all of it gone
+    GiantTime: GIANT_BEAM_TIME,
+    Final: GIANT_BEAM_AT + GIANT_BEAM_TIME,
+    End: GIANT_BEAM_AT + GIANT_BEAM_TIME + 0.6,
+}
+
+-- When his eyes flare up for a moment before they stay lit: from, to
+export const ULT_EYE_FLARES = [[18.19, 18.275], [18.4, 18.44], [18.65, 18.735]]
+
+-- Its sounds (Normal/Ult/<Name>, cut out of the animation's own), each played so that what is struck
+-- in it, so far into the sound, falls on its moment here
+export const ULT_SOUNDS = {
+    Roar: UltTimes.Roar,
+    -- The hand's whoosh, then its grip (0.9 in)
+    Grab: UltTimes.Grabbed - 0.9,
+    Slam: UltTimes.Slammed - 0.06,
+    Clench: UltTimes.PersHand + 0.38,
+    -- 0.1 in, the first spike (PERS_SPIKE_AT)
+    Spikes: UltTimes.Pers + 0.63,
+    -- The fist on its way, then down (0.97 in)
+    Fist: UltTimes.Fist + UltTimes.FistPunch + 0.12 - 0.97,
+    TurnRed: UltTimes.TurnRed,
+    SmallBeams: UltTimes.Small - 0.12,
+    -- The charge, then the beams (1.2 in); kept up until the end by ULT_BEAM_SOUNDS
+    GiantBeams: UltTimes.Giant - 1.2,
+    -- As the beams end and the target is sent flying; plays on past the cutscene's end
+    Explosion: UltTimes.Final,
+}
+
+-- GiantBeams is beams from 1.2 to 3.2 in, then dies away: the giant beams last longer, so it is
+-- played again from BEAM_SOUND_FROM in (past their burst), each time as the one before starts to
+-- die away, the last one dying away as they end. Each one's time
+export const BEAM_SOUND_FROM = 1.6
+const BEAM_SOUND_END = 3.2
+const SoundFrom = ULT_SOUNDS.GiantBeams + BEAM_SOUND_END
+const SoundCount = math.ceil((UltTimes.Final - SoundFrom) / (BEAM_SOUND_END - BEAM_SOUND_FROM))
+const BeamSounds: number[] = []
+for(i = 1, SoundCount) BeamSounds:push(SoundFrom + (UltTimes.Final - SoundFrom) * (i - 1) / SoundCount)
+export const ULT_BEAM_SOUNDS = BeamSounds
+
+-- When Snap (Normal/Ult/Snap, the user's own) plays: each time a colour lights in the hand he raises
+-- (UltCutscene's PalmAt): yellow, purple, purple for Perseverance, red
+export const ULT_SNAPS = [UltTimes.Cast, UltTimes.Clench, UltTimes.PersHand, UltTimes.ThrowView]
+
+-- What each part of it deals, as it is dealt (60 in all), in order: every part in several hits, the
+-- small beams in ticks as Sans's Blasters', the giant ones', on for long, in ones further apart. Nothing for Justice, which the target gets away from. The last
+-- is the only one that can kill: until then the target is left with 1
+const BEAM_EVERY = 1 / 4
+const GIANT_EVERY = 1 / 2
+const Hits: { At: number, Damage: number }[] = []
+-- Total in Count hits, spread evenly from From to To
+function AddHits(From: number, To: number, Count: number, Total: number) {
+    for(i = 1, Count) Hits:push({ At: From + (To - From) * (i - 1) / math.max(Count - 1, 1), Damage: Total / Count })
+}
+-- Total in a hit every Every from From, the last at To
+function AddTicks(From: number, To: number, Every: number, Total: number) {
+    AddHits(From, To, math.floor((To - From) / Every + 0.5) + 1, Total)
+}
+-- Caught in the red hand, then slammed down
+AddHits(UltTimes.Grabbed, UltTimes.Grabbed, 1, 2)
+AddHits(UltTimes.Slammed, UltTimes.Slammed + 0.36, 4, 8)
+-- Perseverance: a hit a hand, from PERS_HIT_AT on, as its spikes stay in
+AddHits(UltTimes.Pers + 0.824, UltTimes.Pers + 1.424, 7, 8)
+-- The fist
+AddHits(UltTimes.Fist + UltTimes.FistPunch + 0.12, UltTimes.Fist + UltTimes.FistPunch + 0.48, 4, 8)
+-- The small hands' beams until the giant ones', and those until the end
+AddTicks(UltTimes.Small + 0.1, UltTimes.Giant, BEAM_EVERY, 12)
+AddTicks(UltTimes.Giant + 0.1, UltTimes.Final, GIANT_EVERY, 22)
+export const ULT_HITS = Hits
+
+-- How far in front of him the target is put
+export const ULT_DISTANCE = 45
+-- How far it runs
+const RUN_FAR = 19
+export const SHOTS = math.floor((UltTimes.ShotTo - UltTimes.ShotFrom) / UltTimes.ShotEvery + 0.5) + 1
+
+-- Where the target is at Time of the run, from its own spot (X, Z), and the way it goes (a unit)
+export function RunAt(Time: number): [Vector3, Vector3] {
+    if(Time <= UltTimes.RunOut) {
+        const Alpha = math.clamp((Time - UltTimes.RunFrom) / (UltTimes.RunOut - UltTimes.RunFrom), 0, 1)
+        return [Vector3.new(0, 0, -RUN_FAR * Alpha ^ 1.4), Vector3.new(0, 0, -1)]
+    }
+    const Back = math.clamp((Time - UltTimes.RunOut - 0.4) / (UltTimes.RunBack - UltTimes.RunOut - 0.4), 0, 1)
+    return [Vector3.new(0, 0, -RUN_FAR * (1 - Back)), Vector3.new(0, 0, 1)]
+}
+-- Where a bolt that lands at Time does, from the target's spot: on the ground behind it, as it runs,
+-- a little to either side (Side, -1 to 1)
+export function BoltAt(Time: number, Side: number): Vector3 {
+    if(Time < UltTimes.RunFrom) return Vector3.new(Side * 4, 0, 10 + Side * 2)
+    const [At, Way] = RunAt(Time - 0.1)
+    return At - Way * 3.2 + Vector3.new(Side * 1.5, 0, 0)
+}
+
+-- Justice's two hands, up in the sky in front of him, not scaled as he is, and their size
+export const JUSTICE_HANDS = 2
+export const JUSTICE_SIZE = 2.6
+export function JusticeHand(Index: number): Vector3 {
+    return Index == 1 ? Vector3.new(5, 16, -9) : Vector3.new(-5, 18, -15)
+}
+-- His seven small hands: in a wide arch round him, the first at the bottom on his right, the last
+-- on his left (scaled as he is)
+export function ArchHand(Index: number): Vector3 {
+    const Angle = math.rad(112 - (Index - 1) * 224 / 6)
+    return Vector3.new(math.sin(Angle) * 7.5, 4 + math.cos(Angle) * 6.5, 0.5)
+}
+
+-- The giants: the red hand on the viewers' left, the cyan on their right, the blaster (its
+-- mouth) over and behind him
+export const RED_AT = Vector3.new(25, 15, 12)
+export const CYAN_AT = Vector3.new(-25, 15, 12)
+export const BLASTER_AT = Vector3.new(0, 25, 32)
+-- The red hand's size as it grabs, and how high it lifts the target
+export const GRAB_SIZE = 0.37
+export const LIFT_HEIGHT = 17
+
+-- The fist's height over the ground as it comes out, and as it rests (Normal's FistDown)
+export const FIST_HEIGHT = 25
+export const FIST_REST = 4.686
+
+-- The stand-ins' poses (as CounterTimeline's): each R15 joint's turn in degrees, and its move
+function J(X: number, Y: number, Z: number, Move: Vector3 = Vector3.zero): JointPose {
+    return { Turn: Vector3.new(X, Y, Z), Move: Move }
+}
+
+export const STAND: BodyPose = {
+    RightUpperArm: J(0, 0, 6),
+    LeftUpperArm: J(0, 0, -6),
+    RightUpperLeg: J(0, 0, 4),
+    LeftUpperLeg: J(0, 0, -4),
+}
+-- His head down a little, looking up from under it
+export const TALK: BodyPose = {
+    UpperTorso: J(-3, 0, 0),
+    Head: J(-6, 0, 0),
+    RightUpperArm: J(0, 0, 8),
+    LeftUpperArm: J(0, 0, -8),
+    RightUpperLeg: J(0, 0, 5),
+    LeftUpperLeg: J(0, 0, -5),
+}
+-- Legs apart, arms off his sides, leaning at the target (the wide shots)
+export const TENSE: BodyPose = {
+    LowerTorso: J(0, 0, 0, Vector3.new(0, -0.18, 0)),
+    UpperTorso: J(-9, 0, 0),
+    Head: J(4, 0, 0),
+    RightUpperArm: J(-14, 0, 32),
+    RightLowerArm: J(22, 0, 0),
+    LeftUpperArm: J(-14, 0, -32),
+    LeftLowerArm: J(22, 0, 0),
+    RightUpperLeg: J(4, 0, 19),
+    RightFoot: J(0, 0, -19),
+    LeftUpperLeg: J(4, 0, -19),
+    LeftFoot: J(0, 0, 19),
+}
+-- One hand raised (as all of it turns red)
+export const RAISE: BodyPose = {
+    UpperTorso: J(-2, 0, 0),
+    RightUpperArm: J(-6, 0, 12),
+    LeftUpperArm: J(38, 0, -22),
+    LeftLowerArm: J(105, 0, 0),
+    RightUpperLeg: J(0, 0, 6),
+    LeftUpperLeg: J(0, 0, -6),
+}
+-- That hand thrown forward (every beam firing)
+export const POINT: BodyPose = {
+    LowerTorso: J(0, 0, 0, Vector3.new(0, -0.15, 0)),
+    UpperTorso: J(-8, -14, 0),
+    Head: J(4, 12, 0),
+    RightUpperArm: J(-28, 0, 20),
+    LeftUpperArm: J(92, 0, 0),
+    LeftLowerArm: J(4, 0, 0),
+    RightUpperLeg: J(-14, 0, 10),
+    LeftUpperLeg: J(14, 0, -10),
+}
+-- One hand up by his face (Justice, and Perseverance)
+export const CAST: BodyPose = {
+    UpperTorso: J(-3, 0, 0),
+    Head: J(-4, 0, 0),
+    RightUpperArm: J(0, 0, 8),
+    LeftUpperArm: J(34, 0, -14),
+    LeftLowerArm: J(112, 0, 0),
+    RightUpperLeg: J(0, 0, 5),
+    LeftUpperLeg: J(0, 0, -5),
+}
+-- The hands by his sides drawn up a little, closing
+export const CLENCH: BodyPose = {
+    UpperTorso: J(-4, 0, 0),
+    Head: J(-8, 0, 0),
+    RightUpperArm: J(-8, 0, 12),
+    RightLowerArm: J(26, 0, 0),
+    LeftUpperArm: J(-8, 0, -12),
+    LeftLowerArm: J(26, 0, 0),
+    RightUpperLeg: J(0, 0, 5),
+    LeftUpperLeg: J(0, 0, -5),
+}
+-- His head bowed, holding it in; and thrown up, shouting
+export const BOW: BodyPose = {
+    UpperTorso: J(-13, 0, 0),
+    Head: J(-26, 0, 0),
+    RightUpperArm: J(-6, 0, 12),
+    RightLowerArm: J(30, 0, 0),
+    LeftUpperArm: J(-6, 0, -12),
+    LeftLowerArm: J(30, 0, 0),
+    RightUpperLeg: J(0, 0, 8),
+    LeftUpperLeg: J(0, 0, -8),
+}
+export const ROAR: BodyPose = {
+    UpperTorso: J(-6, 0, 0),
+    Head: J(9, 0, 0),
+    RightUpperArm: J(-20, 0, 30),
+    RightLowerArm: J(34, 0, 0),
+    LeftUpperArm: J(-20, 0, -30),
+    LeftLowerArm: J(34, 0, 0),
+    RightUpperLeg: J(0, 0, 12),
+    LeftUpperLeg: J(0, 0, -12),
+}
+-- The target crouched, one hand on the ground, about to run
+export const CROUCH: BodyPose = {
+    LowerTorso: J(0, 0, 0, Vector3.new(0, -1.2, 0)),
+    UpperTorso: J(-40, 0, 0),
+    Head: J(30, 0, 0),
+    RightUpperArm: J(52, 0, 8),
+    RightLowerArm: J(6, 0, 0),
+    LeftUpperArm: J(-24, 0, -8),
+    LeftLowerArm: J(80, 0, 0),
+    RightUpperLeg: J(92, 0, 6),
+    RightLowerLeg: J(-92, 0, 0),
+    LeftUpperLeg: J(6, 0, -6),
+    LeftLowerLeg: J(-92, 0, 0),
+    LeftFoot: J(-30, 0, 0),
+}
+-- Holding the bolts off, its arms crossed before its face
+export const GUARD: BodyPose = {
+    LowerTorso: J(0, 0, 0, Vector3.new(0, -0.3, 0)),
+    UpperTorso: J(-14, 0, 0),
+    Head: J(-8, 0, 0),
+    RightUpperArm: J(84, 0, -26),
+    RightLowerArm: J(64, 0, -30),
+    LeftUpperArm: J(76, 0, 26),
+    LeftLowerArm: J(70, 0, 30),
+    RightUpperLeg: J(26, 0, 10),
+    RightLowerLeg: J(-34, 0, 0),
+    LeftUpperLeg: J(-16, 0, -10),
+    LeftLowerLeg: J(-24, 0, 0),
+}
+-- Caught in the hand: arms held in, head thrown back, legs hanging
+export const GRIPPED: BodyPose = {
+    UpperTorso: J(6, 0, 0),
+    Head: J(22, 14, 0),
+    RightUpperArm: J(6, 0, -4),
+    LeftUpperArm: J(6, 0, 4),
+    RightUpperLeg: J(12, 0, 4),
+    RightLowerLeg: J(-34, 0, 0),
+    LeftUpperLeg: J(-6, 0, -4),
+    LeftLowerLeg: J(-18, 0, 0),
+}
+-- Flat on its back (its root laid down by LAID)
+export const DOWN: BodyPose = {
+    Head: J(8, 24, 0),
+    RightUpperArm: J(4, 0, 58),
+    RightLowerArm: J(24, 0, 0),
+    LeftUpperArm: J(4, 0, -44),
+    RightUpperLeg: J(16, 0, 12),
+    RightLowerLeg: J(-30, 0, 0),
+    LeftUpperLeg: J(2, 0, -12),
+}
+-- On its feet, hardly
+export const STAGGER: BodyPose = {
+    LowerTorso: J(0, 0, 0, Vector3.new(0, -0.12, 0)),
+    UpperTorso: J(-24, 8, 0),
+    Head: J(-12, -6, 0),
+    RightUpperArm: J(14, 0, 8),
+    RightLowerArm: J(18, 0, 0),
+    LeftUpperArm: J(30, 0, 6),
+    LeftLowerArm: J(64, 0, 0),
+    RightUpperLeg: J(16, 0, 8),
+    RightLowerLeg: J(-22, 0, 0),
+    LeftUpperLeg: J(8, 0, -8),
+    LeftLowerLeg: J(-20, 0, 0),
+}
+-- Still on its back, only its head raised, to look at him over its own feet
+export const LOOK: BodyPose = {
+    ...DOWN,
+    UpperTorso: J(-7, 0, 0),
+    Head: J(-42, 0, 0, Vector3.new(0, 0.05, -0.1)),
+}
+
+-- Running flat out, Time seconds into it: bent far forward, its arms and legs swinging wide
+export function RunPose(Time: number): BodyPose {
+    const Swing = math.sin(Time * 19)
+    const Knee = math.cos(Time * 19)
+    return {
+        LowerTorso: J(-16, Swing * 8, 0, Vector3.new(0, math.abs(Knee) * 0.3 - 0.35, 0)),
+        UpperTorso: J(-26, Swing * -16, 0),
+        Head: J(34, Swing * 6, 0),
+        RightUpperArm: J(-Swing * 74 + 8, 0, 8),
+        RightLowerArm: J(70 - Swing * 24, 0, 0),
+        LeftUpperArm: J(Swing * 74 + 8, 0, -8),
+        LeftLowerArm: J(70 + Swing * 24, 0, 0),
+        RightUpperLeg: J(Swing * 66 + 30, 0, 0),
+        RightLowerLeg: J(-34 - math.max(Knee, 0) * 78, 0, 0),
+        LeftUpperLeg: J(-Swing * 66 + 30, 0, 0),
+        LeftLowerLeg: J(-34 - math.max(-Knee, 0) * 78, 0, 0),
+    }
+}

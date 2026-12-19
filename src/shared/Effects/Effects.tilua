@@ -1,0 +1,154 @@
+import { EffectsFolder } from "../Common/Folders"
+import { PlaySound as PlayAt } from "../Common/Sound"
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+-- The body goes clear this fast at the start of a dash, and comes back this fast at its end
+const BODY_FADE_IN = 0.1
+const BODY_FADE_OUT = 0.25
+-- The copy left at the dash's start: how long it takes to fade, how far it drifts, how clear it starts
+const GHOST_TIME = 0.7
+const GHOST_DRIFT = Vector3.new(0, 3, 0)
+const GHOST_START_TRANSPARENCY = 0.5
+-- How long before the copies are cleared away
+const GHOST_LIFETIME = 1
+-- R6: what the upper body is made of
+const GHOST_PARTS = ["Head", "Torso", "Left Arm", "Right Arm"]
+
+const GhostTween = TweenInfo.new(GHOST_TIME, Enum.EasingStyle.Linear)
+
+-- Ends the dash a character is in the middle of, so a second one starts clean
+const DashEnds: { [Model]: () => void } = {}
+
+function BodyAlpha(Time: number, Duration: number): number {
+    return math.min(
+        math.clamp(Time / BODY_FADE_IN, 0, 1),
+        math.clamp((Duration - Time) / BODY_FADE_OUT, 0, 1)
+    )
+}
+
+function GetBodyParts(Character: Model): BasePart[] {
+    const Parts: BasePart[] = []
+    for(const [_, Child] of ipairs(Character:GetDescendants())) {
+        if(Child:IsA("BasePart")) Parts:push(Child)
+    }
+    return Parts
+}
+
+-- A random vector, each axis up to Range from zero
+function Scatter(Range: number): Vector3 {
+    return Vector3.new(math.random(-10, 10), math.random(-10, 10), math.random(-10, 10)) / Range * 30
+}
+
+-- Only what is seen is kept of the copy: a copied Motor6D would still hold the real parts
+function CopyPart(Original: BasePart, Parent: Instance, Material: Enum.Material, Offset: CFrame): BasePart | nil {
+    const Copy = Original:Clone() as BasePart | nil
+    if(not Copy) return nil
+    for(const [_, Child] of ipairs(Copy:GetChildren())) {
+        if(not Child:IsA("Decal") and not Child:IsA("DataModelMesh")) Child:Destroy()
+    }
+    Copy.Anchored = true
+    Copy.CFrame = Offset * Original.CFrame
+    Copy.CanCollide = false
+    Copy.CanQuery = false
+    Copy.CanTouch = false
+    Copy.CastShadow = false
+    Copy.Material = Material
+    Copy.Transparency = GHOST_START_TRANSPARENCY
+    Copy.Parent = Parent
+    return Copy
+}
+
+-- Drifts a little, turns a little, shrinks and goes clear, face and all
+function Dissolve(Part: BasePart) {
+    const Offset = GHOST_DRIFT + Scatter(900)
+    const Turn = Scatter(200)
+
+    const Mesh = Part:FindFirstChildOfClass("SpecialMesh")
+    if(Mesh) TweenService:Create(Mesh, GhostTween, { Scale: Mesh.Scale * 0.5 }):Play()
+    for(const [_, Child] of ipairs(Part:GetChildren())) {
+        if(Child:IsA("Decal")) TweenService:Create(Child, GhostTween, { Transparency: 1 }):Play()
+    }
+
+    TweenService:Create(Part, GhostTween, {
+        CFrame: CFrame.new(Part.Position + Offset) * (Part.CFrame - Part.CFrame.Position) * CFrame.Angles(Turn.X, Turn.Y, Turn.Z),
+        Transparency: 1,
+        Size: Part.Size * 0.5
+    }):Play()
+}
+
+-- Stays where the dash began, so the copies are made before the character moves. Offset
+-- carries them back from where the character is now, for when it has moved already
+function LeaveGhost(Character: Model, Offset: CFrame) {
+    const Ghost = Instance.new("Model")
+    Ghost.Name = "DashGhost"
+    Ghost.Parent = EffectsFolder
+
+    for(const Name of GHOST_PARTS) {
+        const Original = Character:FindFirstChild(Name)
+        if(not Original or not Original:IsA("BasePart")) continue
+        const Copy = CopyPart(Original, Ghost, Enum.Material.ForceField, Offset)
+        if(Copy) Dissolve(Copy)
+    }
+    for(const [_, Child] of ipairs(Character:GetChildren())) {
+        if(not Child:IsA("Accessory")) continue
+        const Handle = Child:FindFirstChild("Handle")
+        if(not Handle or not Handle:IsA("BasePart")) continue
+        const Copy = CopyPart(Handle, Ghost, Enum.Material.SmoothPlastic, Offset)
+        if(Copy) Dissolve(Copy)
+    }
+
+    task.delay(GHOST_LIFETIME, function() {
+        Ghost:Destroy()
+    })
+}
+
+-- Heard from the character, following it, by this client only
+export function PlaySound(Template: Sound, Character: Model) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    PlayAt(Template, Root)
+}
+
+-- Only this client sees it: the body goes clear for Duration and comes back, and a copy of
+-- the upper body stays where the dash began, drifting up and fading out
+export function Dash(Character: Model, Duration: number) {
+    const Previous = DashEnds[Character]
+    if(Previous) Previous()
+
+    const Parts = GetBodyParts(Character)
+    LeaveGhost(Character, CFrame.identity)
+
+    const Start = os.clock()
+    let Connection: RBXScriptConnection | nil = nil
+
+    const End = () => {
+        Connection?:Disconnect()
+        DashEnds[Character] = nil
+        for(const Part of Parts) {
+            Part.LocalTransparencyModifier = 0
+        }
+    }
+    DashEnds[Character] = End
+
+    Connection = RunService.Heartbeat:Connect(function() {
+        const Time = os.clock() - Start
+        if(Time >= Duration or Character.Parent == nil) {
+            End()
+            return
+        }
+        const Alpha = BodyAlpha(Time, Duration)
+        for(const Part of Parts) {
+            Part.LocalTransparencyModifier = Alpha
+        }
+    })
+}
+
+-- The same copy left behind by a teleport. From is where the character stood when the teleport
+-- left, for a client that hears of it after the character is already somewhere else
+export function Teleport(Character: Model, From?: Vector3) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    LeaveGhost(Character, From and CFrame.new(From - Root.Position) or CFrame.identity)
+}

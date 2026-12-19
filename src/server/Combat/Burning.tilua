@@ -1,0 +1,39 @@
+import type { DamageInfo } from "../../shared/Classes/Stats"
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+
+-- Who is on fire now, apart from what sets the fire going (server/Combat/Burn), so what only
+-- puts one out (a kill's heal, server/Combat/PvP) needs nothing that deals damage. While one
+-- burns its "Burning" attribute is true, for what shows it
+
+-- How a fire burns (server/Combat/Burn)
+export type BurnSettings = {
+    -- Seconds it burns from now
+    Duration: number,
+    -- Seconds to the first hit, and between each hit after
+    FirstDelay: number,
+    Interval: number,
+    -- What each hit deals (server/Combat/Damage)
+    Damage: DamageInfo,
+}
+
+export type Flame = {
+    Attacker: Model,
+    Settings: BurnSettings,
+    Until: number,
+}
+
+export const Burning: { [Model]: Flame } = InstanceMap()
+
+export const BURNING_ATTRIBUTE = "Burning"
+
+-- Whether Victim is on fire now
+export function IsBurning(Victim: Model): boolean {
+    return Burning[Victim] ~= nil
+}
+
+-- Puts Victim's fire out, if it burns: its next hit doesn't come
+export function Extinguish(Victim: Model) {
+    if(not Burning[Victim]) return
+    Burning[Victim] = nil
+    if(Victim.Parent ~= nil) Victim:SetAttribute(BURNING_ATTRIBUTE, nil)
+}

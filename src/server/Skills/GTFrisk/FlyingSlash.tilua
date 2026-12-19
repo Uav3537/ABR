@@ -1,0 +1,100 @@
+import type { FlyingSlashKind } from "../../../shared/SkillEffects/GTFrisk/FlyingSlashEffect"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { NewEffectId } from "../../Core/SkillEffects"
+import { FireAll } from "../../Core/ClientSend"
+
+-- GTFrisk's flying slashes, for any skill that sends one (SlashBig, SlashSpam): a model of
+-- Assets.Models.GTFrisk flies straight from where it is sent, through everyone in its way and
+-- through the map, until its Lifetime is up, as the original's projectiles (their "cont", and a
+-- filter of characters alone). Every client draws it from what is sent here (shared/SkillEffects/
+-- GTFrisk/FlyingSlashEffect); the hits are the server's, swept along its path each frame. What a hit
+-- does is the skill's (OnHit)
+
+const RunService = game:GetService("RunService")
+
+export type FlyingSlashSettings = {
+    -- Studs a second, and seconds it flies before it is gone
+    Speed: number,
+    Lifetime: number,
+    -- Its hitbox, its model's Base: X across, Y up, Z along the way it flies
+    Size: Vector3,
+}
+
+-- What a hit on Victim does, the skill's: each entity is given to it once at most. Way is the
+-- way the slash flies
+export type FlyingSlashHit = (Victim: Model, Way: Vector3) => void
+
+type Slash = {
+    Attacker: Model,
+    -- Where it set off, facing the way it flies
+    Start: CFrame,
+    StartedAt: number,
+    Settings: FlyingSlashSettings,
+    OnHit: FlyingSlashHit,
+    -- Where it was at the last step: the next sweep starts here
+    At: Vector3,
+    -- Who it has hit, each once
+    Hit: { [Model]: boolean },
+}
+
+const Active: Slash[] = []
+
+-- Sends a slash of Kind off for Attacker, who it never hits, from Start the way it faces
+export function SendSlash(Attacker: Model, Kind: FlyingSlashKind, Start: CFrame, Settings: FlyingSlashSettings, OnHit: FlyingSlashHit) {
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("FlyingSlash", NewEffectId(), Kind, Start, Settings.Speed, StartedAt, Settings.Lifetime)
+    SendHitbox(Attacker, Start, StartedAt, Settings, OnHit)
+}
+
+-- The hitbox alone of a slash for Attacker, set off at StartedAt (in GetServerTimeNow) from Start
+-- the way it faces, for a skill that draws its own (GroundFunny's wave)
+export function SendHitbox(Attacker: Model, Start: CFrame, StartedAt: number, Settings: FlyingSlashSettings, OnHit: FlyingSlashHit) {
+    Active:push({
+        Attacker: Attacker,
+        Start: Start,
+        StartedAt: StartedAt,
+        Settings: Settings,
+        OnHit: OnHit,
+        At: Start.Position,
+        Hit: {},
+    })
+}
+
+RunService.Heartbeat:Connect(function() {
+    if(Active.length == 0) return
+    const Now = workspace:GetServerTimeNow()
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+
+    for(i = Active.length, 1, -1) {
+        const Slash = Active[i]
+        const Settings = Slash.Settings
+        const Time = math.max(Now - Slash.StartedAt, 0)
+        const Way = Slash.Start.LookVector
+        const To = Slash.Start.Position + Way * Settings.Speed * math.min(Time, Settings.Lifetime)
+        const Path = To - Slash.At
+        const Done = Time >= Settings.Lifetime or Slash.Attacker.Parent == nil
+
+        -- Everyone it can still hit: not its own, not one it has hit, not one with no health
+        -- left, not one a 1v1 keeps apart from its caster
+        const Targets = GetTargets(Slash.Attacker, (Owner) => not Slash.Hit[Owner] and not IsDead(Owner) and CanHit(Slash.Attacker, Owner))
+        if(Targets.length > 0) {
+            -- Its hitbox swept from where it was to where it is: everyone in it, nearest first
+            Params.FilterDescendantsInstances = Targets
+            const Middle = Slash.At + Path / 2
+            const Box = CFrame.new(Middle) * Slash.Start.Rotation
+            const Found = workspace:GetPartBoundsInBox(Box, Settings.Size + Vector3.new(0, 0, Path.Magnitude), Params)
+            table.sort(Found, (A, B) => (A.Position - Slash.At):Dot(Way) < (B.Position - Slash.At):Dot(Way))
+            for(const [_, Part] of ipairs(Found)) {
+                const Victim = GetEntityOf(Part)
+                if(not Victim or Slash.Hit[Victim]) continue
+                Slash.Hit[Victim] = true
+                task.spawn(Slash.OnHit, Victim, Way)
+            }
+        }
+
+        Slash.At = To
+        if(Done) table.remove(Active, i)
+    }
+})

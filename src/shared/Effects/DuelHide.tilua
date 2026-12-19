@@ -1,0 +1,140 @@
+import { DUEL_ID_ATTRIBUTE, DUEL_PLAYERS_ATTRIBUTE, DUEL_TAG, SPECTATING_ATTRIBUTE } from "../State/DuelState"
+
+-- What of 1v1s this client sees, on this client alone (what the server sees, and every other
+-- client, is as it was). Taken out of the world by parenting to nil, rather than made
+-- see-through, so nothing that sets its own transparency (Sans's dash) can bring it back, and
+-- rather than destroyed, so it can come back as it was:
+--   A 1v1's box and its two characters (server/Combat/Duel tags them) are out, unless this player
+--     is one of its two or one of its spectators (the server adds them to its attribute). Each
+--     time one streams in again it is judged again
+--   While this player fights in a 1v1 or watches one (their DuelId or SpectatingDuel attribute),
+--     everything else is out too: every entity not of that 1v1, and the Map but its DuelBoxes
+--     (where the box is). All of it comes back as that ends
+
+const CollectionService = game:GetService("CollectionService")
+const Players = game:GetService("Players")
+
+const LocalPlayer = Players.LocalPlayer
+
+-- Out for a 1v1 this player isn't in, and where it was
+const Stashed: { [Instance]: Instance } = {}
+-- What is watched for its attribute changing, once each
+const Watched: { [Instance]: boolean } = {}
+
+-- Target back where it was taken from, if both are still there. One the server destroyed while
+-- it was out (a character gone, a part streamed out) has its Parent locked: setting it throws,
+-- and would leave everything put back after it out of the world
+function PutBack(Target: Instance, From: Instance) {
+    if(not From:IsDescendantOf(game)) return
+    pcall(() => {
+        Target.Parent = From
+    })
+}
+
+-- Whether this player is among Target's viewers; nil when it has none (not a 1v1's)
+function Allowed(Target: Instance): boolean | nil {
+    const Viewers = Target:GetAttribute(DUEL_PLAYERS_ATTRIBUTE)
+    if(typeof Viewers ~= "string") return nil
+    return (Viewers as string):find(`,${LocalPlayer.UserId},`, 1, true) ~= nil
+}
+
+function Check(Target: Instance) {
+    if(not Watched[Target]) {
+        Watched[Target] = true
+        Target:GetAttributeChangedSignal(DUEL_PLAYERS_ATTRIBUTE):Connect(() => Check(Target))
+        Target.Destroying:Connect(() => {
+            Stashed[Target] = nil
+            Watched[Target] = nil
+        })
+    }
+    const Shown = Allowed(Target) ~= false
+    const From = Stashed[Target]
+    if(Shown) {
+        if(From == nil) return
+        Stashed[Target] = nil
+        -- Its place gone meanwhile, or itself destroyed: it stays out
+        PutBack(Target, From)
+        return
+    }
+    if(From ~= nil or Target.Parent == nil) return
+    Stashed[Target] = Target.Parent
+    Target.Parent = nil
+}
+
+-- Out while this player is in a 1v1 or watches one, and where it was
+const Isolated: { [Instance]: Instance } = {}
+let Isolating = false
+
+function InOwnDuel(): boolean {
+    return LocalPlayer:GetAttribute(DUEL_ID_ATTRIBUTE) ~= nil or LocalPlayer:GetAttribute(SPECTATING_ATTRIBUTE) ~= nil
+}
+
+-- Target out of the world while isolating: never this player's own character, nor what is of
+-- the 1v1 they are in (tagged, with them among its viewers), nor what is out already
+function Isolate(Target: Instance) {
+    if(not Isolating or Target.Parent == nil or Isolated[Target] ~= nil) return
+    if(Target == LocalPlayer.Character or Allowed(Target) == true) return
+    Isolated[Target] = Target.Parent
+    Target.Parent = nil
+}
+
+-- What is isolated: the Map's children but DuelBoxes, and every entity
+function EachIsolatable(Each: (Target: Instance) => void) {
+    const Map = workspace:FindFirstChild("Map")
+    if(Map) {
+        for(const Child of Map:GetChildren()) {
+            if(Child.Name ~= "DuelBoxes") Each(Child)
+        }
+    }
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) {
+        for(const Folder of Entities:GetChildren()) {
+            for(const Entity of Folder:GetChildren()) Each(Entity)
+        }
+    }
+}
+
+function Refresh() {
+    const Wanted = InOwnDuel()
+    if(Wanted == Isolating) return
+    Isolating = Wanted
+    if(Wanted) {
+        EachIsolatable(Isolate)
+        return
+    }
+    for(const [Target, From] of pairs(Isolated)) {
+        Isolated[Target] = nil
+        PutBack(Target, From)
+        -- A 1v1's that this player is not in goes out again for that
+        if(CollectionService:HasTag(Target, DUEL_TAG)) Check(Target)
+    }
+}
+
+-- Whatever comes into the Map or the entities while isolating goes out too
+function WatchIsolatable() {
+    const Map = workspace:WaitForChild("Map")
+    Map.ChildAdded:Connect((Child) => {
+        if(Child.Name ~= "DuelBoxes") Isolate(Child)
+    })
+    const Entities = workspace:WaitForChild("Entities")
+    const WatchFolder = (Folder: Instance) => {
+        Folder.ChildAdded:Connect((Entity) => {
+            -- After its tag and attribute have come with it
+            task.defer(Isolate, Entity)
+        })
+    }
+    for(const Folder of Entities:GetChildren()) WatchFolder(Folder)
+    Entities.ChildAdded:Connect(WatchFolder)
+}
+
+-- Started once, by client/Handler
+export function WatchDuelHide() {
+    CollectionService:GetInstanceAddedSignal(DUEL_TAG):Connect(Check)
+    for(const Target of CollectionService:GetTagged(DUEL_TAG)) Check(Target)
+    LocalPlayer:GetAttributeChangedSignal(DUEL_ID_ATTRIBUTE):Connect(Refresh)
+    LocalPlayer:GetAttributeChangedSignal(SPECTATING_ATTRIBUTE):Connect(Refresh)
+    task.spawn(() => {
+        WatchIsolatable()
+        Refresh()
+    })
+}

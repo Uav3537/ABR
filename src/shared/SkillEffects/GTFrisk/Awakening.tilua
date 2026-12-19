@@ -1,0 +1,296 @@
+import { CloseScreen, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import type { CutsceneScreen } from "../../Effects/Cutscene"
+import { SayOver } from "../../Effects/Speech"
+import { BASE_FOV } from "../../Camera/Fov"
+import { ClassFolder } from "../../Common/AssetFolders"
+import { PlaySound } from "../../Common/Sound"
+import { PlayHateSmoke } from "./Hate"
+import { Smooth } from "../../Common/Math"
+
+-- Glitchtale Frisk's Awakening: his change into phase 2 as his health runs out (server/Handler's
+-- lethal guard and ChangePhase), as each client sees it. The server holds him, invulnerable, for
+-- AWAKENING_TIME.
+--
+-- His own player alone gets the cutscene, as Sans's Ult Blaster (Blaster4Cutscene): the camera,
+-- the letterbox bars and the lines typed out in the bottom bar, in red, with the Awakening sound
+-- (Assets.Sounds.Classes.GTFrisk.Default.Phase2.Awakening). His client plays the Awakening animation
+-- (Assets.Animations.Classes.GTFrisk.Default.Phase2.Awakening) on his character, which Roblox shows everyone. Everyone
+-- else gets his lines over his head, as a chat message is said (shared/Effects/Speech).
+--
+-- The fifth line names Target: the player tagged with him the most (server/Combat/PvP's
+-- TopTagged), as the server sends it. Timings are placeholders, spread over the sound's length.
+--
+-- The cutscene is a remix; what follows "I will kill you." is the original's, seen live, there
+-- with no animation: his LOVE goes up (its Level Up sound, AngyFrisk, rbxassetid://10387036467,
+-- heard by everyone), his health fills back from nothing by HEALTH_STEP every HEALTH_EVERY to
+-- phase 2's (the server: Cutscene.HealthFill), his shield is gone and he holds his sword alone.
+-- Here the sword, put away for the cutscene, is in his hand as the animation draws it and the
+-- shield fades out as his LOVE goes up, on every client;
+-- the server drops the shield as the phase takes over (server/Skills/GTFrisk/Weapons). Once
+-- it has, he is invulnerable for AFTER_INVULNERABLE, as the original's (its IF)
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const SoundService = game:GetService("SoundService")
+const TweenService = game:GetService("TweenService")
+
+const ASSET_WAIT = 5
+const CAMERA_BIND = "GTFriskAwakeningCamera"
+const SUBTITLE_COLOR = Color3.fromRGB(255, 0, 0)
+-- Between two characters typed out in the bottom bar
+const TYPE_TIME = 0.05
+-- The first line, this long in
+const TALK_START = 1.5
+-- Each line in turn, typed out then held: Time seconds each. The name is put in by Lines
+const LINE_TIMES = [3.6, 3.4, 3.6, 3.6, 4.2, 4.2, 4.6]
+-- The sound's length (28.37 s): how long the server holds him
+export const AWAKENING_TIME = 28.4
+-- The sound fades out over this as the cutscene ends early (skipped)
+const SOUND_FADE = 0.5
+-- The camera in front of him: from this far to this far over the whole cutscene, this high
+-- over his root, looking at his head
+const CAMERA_FROM = 10
+const CAMERA_TO = 5.5
+const CAMERA_UP = 1.2
+-- The animation (rbxassetid://90059796914082) keeps him over his root, his feet on the ground:
+-- made from the one it was given (97673204368775, the Animation's Unfixed attribute), where he lay
+-- and stood CAMERA_BACK behind it and slid back onto it, legs still, as it ended. The camera stands
+-- that much further off instead, and comes in to him as the animation ends, over CAMERA_IN
+const CAMERA_BACK = 10.33
+const ANIMATION_END = 25.33
+const CAMERA_IN = 0.8
+-- His hand comes to the sword this long into the animation (its Sword keys): it is in his hand
+-- from then
+const SWORD_DRAW_AT = 24.82
+-- His LOVE going up, this long into it: once the last line is typed out. Placeholder for the remix
+export const LEVEL_UP_AT = 25.3
+-- The original's health filling back: 5 more every 0.05 s, 1.75 s for 180 (seen live)
+export const HEALTH_STEP = 5
+export const HEALTH_EVERY = 0.05
+-- How far down the server holds him through it, in studs (by his size): the animation holds his
+-- feet a little over the ground. Tuned by eye
+export const AWAKENING_SET_DOWN = 0.5
+-- The original's invulnerability once the phase has taken over (its IF, 2.2 s)
+export const AFTER_INVULNERABLE = 2.2
+-- The shield fading out, from LEVEL_UP_AT
+const WEAPON_FADE = 0.4
+-- What the shield and the sword are seen through as they are, the sword's put away
+const HIDDEN = 1
+
+function Lines(Target: string | nil): string[] {
+    return [
+        "Whatever the consequences are...",
+        "For what I'm going to do...",
+        "LOVE, too, is an acronym...",
+        "It stands for Level Of Violence...",
+        "A way of measuring someone's capacity to hurt.",
+        Target ~= nil ? `I will promise you something, ${Target}.` : "I will promise you something.",
+        "I will kill you."
+    ]
+}
+
+-- When the I-th line starts, from the start of the cutscene
+function LineStart(Index: number): number {
+    let At = TALK_START
+    for(i = 1, Index - 1) At += LINE_TIMES[i]
+    return At
+}
+
+-- Phase 2's: the cutscene brings him into it
+const GTFriskAssets = () => {
+    const Sounds = ClassFolder("Sounds", "GTFrisk", 2)
+    const Animation = ClassFolder("Animations", "GTFrisk", 2):WaitForChild("Awakening", ASSET_WAIT) as Animation | nil
+    const Sound = Sounds:WaitForChild("Awakening", ASSET_WAIT) as Sound | nil
+    const LevelUp = Sounds:WaitForChild("LevelUp", ASSET_WAIT) as Sound | nil
+    return { Animation: Animation, Sound: Sound, LevelUp: LevelUp }
+}
+
+-- The visible parts of one of his weapons (server/Skills/GTFrisk/Weapons), with the
+-- transparency each has: its Attach is never seen
+function WeaponParts(Character: Model, Name: string): { Part: BasePart, Seen: number }[] {
+    const Parts: { Part: BasePart, Seen: number }[] = []
+    const Weapon = Character:FindFirstChild(Name)
+    if(not Weapon) return Parts
+    for(const [_, Part] of ipairs(Weapon:GetDescendants())) {
+        if(Part:IsA("BasePart") and Part.Name ~= "Attach") table.insert(Parts, { Part: Part, Seen: Part.Transparency })
+    }
+    return Parts
+}
+
+function FadeTo(Parts: { Part: BasePart, Seen: number }[], Seen: boolean, Time: number) {
+    for(const [_, Item] of ipairs(Parts)) {
+        if(Item.Part.Parent == nil) continue
+        TweenService:Create(Item.Part, TweenInfo.new(Time), { Transparency: Seen ? Item.Seen : HIDDEN }):Play()
+    }
+}
+
+-- Sound heard by this client as it is, from nowhere in the world: the one whose cutscene it is
+function PlayHere(Sound: Sound) {
+    const Clone = Sound:Clone()
+    Clone.Parent = SoundService
+    Clone:Play()
+    Clone.Ended:Once(() => Clone:Destroy())
+}
+
+-- What ends each one playing, by its character
+const Playing: { [Model]: () => void } = {}
+
+-- Plays it on Character from StartedAt (the server's time), its lines naming Target. Color and
+-- Sound are his chat's, for the lines said over his head
+export function PlayAwakening(Character: Model, StartedAt: number, Target: string | nil, Color: Color3, ChatSound: Sound | nil) {
+    Playing[Character]?.()
+    const Texts = Lines(Target)
+    const Viewer = Character == Players.LocalPlayer.Character
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+
+    let Ended = false
+    let Screen: CutsceneScreen | nil = nil
+    let ReleaseCamera: (() => void) | nil = nil
+    let Track: AnimationTrack | nil = nil
+    let Music: Sound | nil = nil
+    let Step: RBXScriptConnection | nil = nil
+    -- The sword put away until his LOVE goes up, on this client alone
+    const Sword = WeaponParts(Character, "GTSword")
+    const Shield = WeaponParts(Character, "GTShield")
+    FadeTo(Sword, false, 0)
+
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        if(Playing[Character] == Finish) Playing[Character] = nil
+        -- Skipped before it: the sword back, the shield left for the server to drop
+        FadeTo(Sword, true, 0)
+        -- The camera back first, so nothing failing after can keep it
+        ReleaseCamera?.()
+        Step?:Disconnect()
+        CloseScreen(Screen)
+        Track?:Stop(0.3)
+        const Fading = Music
+        if(Fading) {
+            TweenService:Create(Fading, TweenInfo.new(SOUND_FADE), { Volume: 0 }):Play()
+            task.delay(SOUND_FADE, () => Fading:Destroy())
+        }
+    }
+    Playing[Character] = Finish
+    task.delay(math.max(AWAKENING_TIME - Now(), 0), Finish)
+
+    -- The sword drawn, everyone seeing it, as his hand comes to it
+    task.delay(math.max(SWORD_DRAW_AT - Now(), 0), () => {
+        if(not Ended) FadeTo(Sword, true, 0)
+    })
+
+    -- His LOVE going up: the sound and the shield out, everyone seeing it
+    task.delay(math.max(LEVEL_UP_AT - Now(), 0), () => {
+        if(Ended or Character.Parent == nil) return
+        FadeTo(Shield, false, WEAPON_FADE)
+        -- Hate comes over half his face under a puff of black smoke (shared/SkillEffects/GTFrisk/Hate)
+        PlayHateSmoke(Character)
+        const Sound = GTFriskAssets().LevelUp
+        const Root = Character:FindFirstChild("HumanoidRootPart") as BasePart | nil
+        if(not Sound or Ended) return
+        if(Viewer or not Root) {
+            PlayHere(Sound)
+        } else {
+            PlaySound(Sound, Root)
+        }
+    })
+
+    if(not Viewer) {
+        -- Everyone else: each line over his head as its time comes
+        task.spawn(() => {
+            for(const [Index, Text] of ipairs(Texts)) {
+                const Wait = LineStart(Index) - Now()
+                if(Wait > 0) task.wait(Wait)
+                if(Ended or Character.Parent == nil) return
+                SayOver(Character, Text, Color, ChatSound)
+            }
+        })
+        return
+    }
+
+    -- His own player: the screen, then the sound, the animation and the camera
+    Screen = OpenScreen(false)
+    const Subtitle = Screen?.Subtitle
+    if(Subtitle) {
+        Subtitle.TextColor3 = SUBTITLE_COLOR
+        Subtitle.MaxVisibleGraphemes = 0
+    }
+
+    task.spawn(() => {
+        const Found = GTFriskAssets()
+        if(Ended) return
+        if(Found.Sound) {
+            const Clone = Found.Sound:Clone()
+            Clone.Looped = false
+            Clone.Parent = SoundService
+            Clone.TimePosition = math.max(Now(), 0)
+            Clone:Play()
+            Music = Clone
+        }
+        const Humanoid = Character:FindFirstChildOfClass("Humanoid")
+        const Animator = Humanoid?:FindFirstChildOfClass("Animator")
+        -- An Animation with no id yet is skipped
+        if(Found.Animation and Found.Animation.AnimationId ~= "" and Animator) {
+            const Loaded = Animator:LoadAnimation(Found.Animation)
+            Loaded.Priority = Enum.AnimationPriority.Action4
+            Loaded.Looped = false
+            Loaded:Play(0.2)
+            -- Where the cutscene is, the sword drawn as it is shown
+            if(Loaded.Length > 0) Loaded.TimePosition = math.clamp(Now(), 0, Loaded.Length)
+            Track = Loaded
+        }
+    })
+
+    const Root = Character:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const Head = Character:FindFirstChild("Head") as BasePart | nil
+    if(Root) {
+        const Camera = workspace.CurrentCamera
+        -- Placed by where his root is when it starts: the animation may turn him
+        const Start = Root.CFrame
+        ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+            const Alpha = Smooth(Now() / AWAKENING_TIME)
+            const In = Smooth(math.clamp((Now() - ANIMATION_END) / CAMERA_IN, 0, 1))
+            const Distance = CAMERA_FROM + (CAMERA_TO - CAMERA_FROM) * Alpha + CAMERA_BACK * (1 - In)
+            const Look = Head and Head.Parent ~= nil ? Head.Position : Start.Position + Vector3.new(0, CAMERA_UP, 0)
+            const From = (Start * CFrame.new(0, CAMERA_UP, -Distance)).Position
+            Camera.CameraType = Enum.CameraType.Scriptable
+            Camera.CFrame = CFrame.lookAt(From, Look)
+            Camera.FieldOfView = BASE_FOV
+        })
+    }
+
+    -- The line being said, typed out a character at a time, his chat sound blipping as each comes
+    -- (but a space), as everyone else hears it over his head (shared/Effects/Speech). Heard
+    -- here, not from his root: the camera is his. One blip a frame at most
+    let BlipLine = 0
+    let BlipShown = 0
+    Step = RunService.RenderStepped:Connect(() => {
+        if(not Subtitle) return
+        const Cut = Now()
+        for(const [Index, Text] of ipairs(Texts)) {
+            const From = LineStart(Index)
+            if(Cut >= From and Cut < From + LINE_TIMES[Index]) {
+                if(Subtitle.Text ~= Text) Subtitle.Text = Text
+                const Shown = math.floor((Cut - From) / TYPE_TIME)
+                Subtitle.MaxVisibleGraphemes = Shown
+                if(BlipLine ~= Index) {
+                    BlipLine = Index
+                    BlipShown = 0
+                }
+                const Typed = math.min(Shown, utf8.len(Text) ?? 0)
+                if(Typed > BlipShown) {
+                    BlipShown = Typed
+                    const At = utf8.offset(Text, Typed)
+                    if(ChatSound and At ~= nil and string.byte(Text, At) ~= 32) PlayHere(ChatSound)
+                }
+                return
+            }
+        }
+        if(Subtitle.Text ~= "") Subtitle.Text = ""
+    })
+}
+
+-- Skipped (server/Core/Cutscene): it ends at once
+export function StopAwakening(Character: Model) {
+    Playing[Character]?.()
+}

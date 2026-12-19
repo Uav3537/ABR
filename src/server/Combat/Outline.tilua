@@ -1,0 +1,19 @@
+import { AssetModels } from "../../shared/Common/AssetFolders"
+
+-- Outlines round a character, for everyone, on the server: copies of the common one (Assets.
+-- Models.Outline, a Highlight with only its outline drawn) in the colour each use gives. A
+-- counter's window is shown by a red one (server/Combat/Counter)
+
+const TEMPLATE_NAME = "Outline"
+
+-- Model outlined in Color until what this gives back is called (once only; nothing if the
+-- template is missing)
+export function PutOutline(Model: Model, Color: Color3): () => void {
+    const Template = AssetModels:FindFirstChild(TEMPLATE_NAME)
+    if(not Template or not Template:IsA("Highlight")) return () => {}
+    const Outline = Template:Clone()
+    Outline.OutlineColor = Color
+    Outline.Adornee = Model
+    Outline.Parent = Model
+    return () => Outline:Destroy()
+}

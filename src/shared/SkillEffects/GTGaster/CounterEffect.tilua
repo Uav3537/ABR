@@ -1,0 +1,531 @@
+import { BACK_POSE, BEAM_LENGTH, BEAM_MEET, BEAM_WIDTH, FLY_POSE, GLANCE_POSE, GTGasterCounterTimes as Times, RED_HANDS, RED_INDEXES, SHIELD_AT, SHIELD_HANDS, SHIELD_HANDS_FROM, SHIELD_INDEXES, SwingerCFrame } from "./CounterTimeline"
+import type { BodyPose } from "./CounterTimeline"
+import { Ball, DrawBeam } from "./SmallBlastEffect"
+import { SetLocalHidden } from "../Sans/TeleCounterEffect"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { Disc, GetTemplate, InRange, Spawn, SpawnBurst, Tween } from "../../Effects/EffectParts"
+import { CloneStandIn, CloseScreen, FlashScreen, IsViewer, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import { RigOf } from "../../Effects/PoseSequence"
+import type { PoseRig } from "../../Effects/PoseSequence"
+import { AssetModels, CommonFolder, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder, MovesFolder } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+import { GetTarget } from "../../Camera/Camera"
+import { BASE_FOV } from "../../Camera/Fov"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+
+-- GTGaster's counter (Normal's fifth skill) as each client sees it, on the server's clock
+-- (CounterTimeline). The server holds both, hits and throws the swinger (server/Skills/GTGaster/
+-- Counter); shown here: both R15 stand-ins (ReplicatedStorage.StandIns), posed here with nothing
+-- to publish, the two green hands and the shield they hold up, the five red hands, and their beams
+-- running together into one drawn as SmallBlast's. The caster and the swinger alone also get the
+-- letterbox bars and the camera: no black, it rushes from where it was to the first shot, fast
+-- and then slower, and back again at the end
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+const CAMERA_BIND = "GTGasterCounterCamera"
+const RED = Color3.fromRGB(255, 0, 0)
+const WHITE = Color3.fromRGB(255, 255, 255)
+const GREEN = Color3.fromRGB(0, 255, 0)
+const PALE_GREEN = Color3.fromRGB(170, 255, 170)
+
+-- The shield, ")" from the side, bulging at the swinger: an arc of SHIELD_RADIUS, SHIELD_ANGLE up
+-- and down, in SHIELD_STRIPS flat strips, SHIELD_WIDTH across its middle and narrower at its ends
+const SHIELD_RADIUS = 3.4
+const SHIELD_ANGLE = math.rad(44)
+const SHIELD_STRIPS = 18
+const SHIELD_WIDTH = 4.6
+const SHIELD_CLEAR = 0.6
+const SHIELD_GONE_TIME = 0.15
+
+-- Each red hand's ball before its beam: how far before its palm, and how big it swells
+const CHARGE_AHEAD = 0.8
+const CHARGE_SIZE = 0.95
+-- The thin streaks of light let off with the beams
+const STREAKS = 22
+
+-- The screen shape a shot that must hold its whole width is laid out for
+const ASPECT = 16 / 9
+
+-- Fov, widened on a screen narrower than ASPECT, so it still sees as far to the sides
+export function WideFov(Fov: number): number {
+    const Size = workspace.CurrentCamera.ViewportSize
+    const Narrow = math.max(ASPECT * Size.Y / math.max(Size.X, 1), 1)
+    return math.deg(2 * math.atan(math.tan(math.rad(Fov / 2)) * Narrow))
+}
+
+-- How sharply the camera's rush slows down: at 0 it would go evenly
+const RUSH = 60
+
+-- Along by the square root of the time, going fastest as it sets off (not endlessly fast, as a
+-- bare root would)
+export function Rush(Alpha: number): number {
+    return (math.sqrt(1 + RUSH * Clamp01(Alpha)) - 1) / (math.sqrt(1 + RUSH) - 1)
+}
+
+-- Rig posed Alpha of the way from From to To, at Scale. A joint neither has is as it was built
+function ApplyPose(Rig: PoseRig, From: BodyPose, To: BodyPose, Alpha: number, Scale: number) {
+    for(const [Name, Motor] of pairs(Rig.Motors)) {
+        const Base = Rig.Base[Name]
+        if(not Base) continue
+        const A = From[Name] as BodyPose[string] | nil
+        const B = To[Name] as BodyPose[string] | nil
+        const Turn = (A ? A.Turn : Vector3.zero):Lerp(B ? B.Turn : Vector3.zero, Alpha)
+        const Move = (A ? A.Move : Vector3.zero):Lerp(B ? B.Move : Vector3.zero, Alpha)
+        Motor.C0 = Base * CFrame.new(Move * Scale) * CFrame.Angles(math.rad(Turn.X), math.rad(Turn.Y), math.rad(Turn.Z))
+    }
+}
+
+-- A stand-in, cloned as soon as it can be, put in the world once it is first posed. These, MakeHand,
+-- WideFov and Rush are UltCutscene's too
+export type StandIn = { Model: Model | nil, Rig: PoseRig | nil, Gone: boolean }
+export function ReadyStandIn(Name: string, Scale: number, At: CFrame, Of?: Model): StandIn {
+    const Made: StandIn = { Model: nil, Rig: nil, Gone: false }
+    if(Name == "") return Made
+    task.spawn(() => {
+        const Model = CloneStandIn(Name, Scale, At, nil, () => Made.Gone, Of)
+        if(not Model) return
+        Made.Rig = RigOf(Model)
+        Made.Model = Model
+    })
+    return Made
+}
+
+export function PoseStandIn(Item: StandIn, At: CFrame, From: BodyPose, To: BodyPose, Alpha: number, Scale: number) {
+    const Model = Item.Model
+    const Rig = Item.Rig
+    if(Item.Gone or not Model or not Rig) return
+    ApplyPose(Rig, From, To, Alpha, Scale)
+    if(Model.PrimaryPart) Model.PrimaryPart.CFrame = At
+    if(Model.Parent ~= MovesFolder) Model.Parent = MovesFolder
+}
+
+export function DropStandIn(Item: StandIn) {
+    Item.Gone = true
+    Item.Model?:Destroy()
+    Item.Model = nil
+}
+
+-- A hand of his for show: the Index-th one's model, still where it is put, its palm facing as it
+-- does, its ChargeSpot lit Color, with a light of it
+export type Hand = { Model: Model, Root: BasePart }
+export function MakeHand(Index: number, At: CFrame, Color: Color3): Hand | nil {
+    const Template = AssetModels:FindFirstChild("GTGaster")?:FindFirstChild("GasterHands")?:FindFirstChild(`Hand${Index}`)
+    if(not Template or not Template:IsA("Model")) return nil
+    const Model = Template:Clone()
+    const Root = Model.PrimaryPart
+    if(not Root) {
+        Model:Destroy()
+        return nil
+    }
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("AlignPosition") or Item:IsA("AlignOrientation")) Item:Destroy()
+    }
+    Root.Anchored = true
+    Root.CFrame = At
+    const Spot = Model:FindFirstChild("ChargeSpot")
+    if(Spot and Spot:IsA("BasePart")) {
+        Spot.Color = Color
+        Spot.Transparency = 0
+        const Light = Instance.new("PointLight")
+        Light.Color = Color
+        Light.Range = 9
+        Light.Brightness = 4
+        Light.Parent = Spot
+    }
+    Model.Parent = MovesFolder
+    SpawnBurst(Model, 0.4, true, true)
+    return { Model: Model, Root: Root }
+}
+
+-- The shield opening out of its middle over Time, the point of it struck at At, bulging the way At
+-- faces. Gives back its parts
+function MakeShield(At: CFrame, Scale: number, Time: number): BasePart[] {
+    const Parts: BasePart[] = []
+    const Add = (Color: Color3, Size: Vector3, Local: CFrame, Clear: number) => {
+        const Made = Instance.new("Part")
+        Made.Anchored = true
+        Made.CanCollide = false
+        Made.CanQuery = false
+        Made.CanTouch = false
+        Made.CastShadow = false
+        Made.Material = Enum.Material.Neon
+        Made.Color = Color
+        Made.Transparency = Clear
+        Made.Size = Vector3.one * 0.05
+        Made.CFrame = At
+        Made.Parent = EffectsFolder
+        Tween(Made, Time, { Size: Size * Scale, CFrame: At * (Local.Rotation + Local.Position * Scale) }, Enum.EasingStyle.Back)
+        Parts:push(Made)
+    }
+    const Step = SHIELD_ANGLE * 2 / SHIELD_STRIPS
+    const Length = 2 * SHIELD_RADIUS * math.tan(Step / 2)
+    for(i = 1, SHIELD_STRIPS) {
+        const Angle = -SHIELD_ANGLE + Step * (i - 0.5)
+        const Share = Angle / SHIELD_ANGLE
+        const Width = SHIELD_WIDTH * math.sqrt(1 - 0.7 * Share * Share)
+        const Strip = CFrame.new(0, SHIELD_RADIUS * math.sin(Angle), SHIELD_RADIUS * (1 - math.cos(Angle))) * CFrame.Angles(Angle, 0, 0)
+        Add(GREEN, Vector3.new(Width, Length, 0.1), Strip, SHIELD_CLEAR)
+        -- Its bright rim: both sides, and the two ends
+        for(const Side of [-1, 1]) Add(PALE_GREEN, Vector3.new(0.14, Length * 1.15, 0.2), Strip * CFrame.new(Side * Width / 2, 0, 0), 0)
+        if(i == 1 or i == SHIELD_STRIPS) {
+            Add(PALE_GREEN, Vector3.new(Width, 0.14, 0.2), Strip * CFrame.new(0, (i == 1 ? -1 : 1) * Length / 2, 0), 0)
+        }
+    }
+    return Parts
+}
+
+-- The shield struck, heard from At: the counter's own sound (Assets.Sounds.Classes.GTGaster.
+-- Default.Normal.CounterShield), or a perfect block's should Studio not have it
+function PlayShieldSound(At: Vector3) {
+    const Sound = FindPath(FindClassFolder("Sounds", "GTGaster"), "Normal/CounterShield") ?? CommonFolder("Sounds"):FindFirstChild("PerfectBlock")
+    if(Sound and Sound:IsA("Sound")) PlaySound(Sound, At)
+}
+
+-- The red hands' balls at From, swelling before them, and then their beams running together to
+-- Meet, there until the beam is over. Step draws them Cut seconds in; Remove takes them away
+type Charges = { Step: (Cut: number) => void, Remove: () => void }
+function MakeCharges(From: Vector3[], Meet: Vector3, Scale: number): Charges {
+    const Template = GetTemplate(["Ball"])
+    if(not Template or not InRange(Meet)) return { Step: () => {}, Remove: () => {} }
+    const Items = From:map((At: Vector3) => {
+        return {
+            At: At,
+            Outer: Ball(Template, RED, 0.5, 10),
+            Inner: Ball(Template, WHITE, 0, 10),
+            BeamOuter: Ball(Template, RED, 0.4, 10),
+            BeamInner: Ball(Template, WHITE, 0, 10),
+        }
+    })
+    return {
+        Step: (Cut: number) => {
+            const Swell = EaseOut((Cut - Times.Charge) / (Times.Fire - Times.Charge))
+            const Over = Clamp01((Cut - Times.Fire - Times.Beam) / 0.15)
+            const Reach = Clamp01((Cut - Times.Fire) / 0.06)
+            for(const [Index, Item] of ipairs(Items)) {
+                const Size = CHARGE_SIZE * Scale * Swell * (1 - Over) * (1 + 0.12 * math.sin(Cut * 60 + Index * 2))
+                Item.Outer.CFrame = CFrame.new(Item.At)
+                Item.Outer.Size = Vector3.one * Size * 1.45
+                Item.Inner.CFrame = CFrame.new(Item.At)
+                Item.Inner.Size = Vector3.one * Size
+                if(Cut < Times.Fire) continue
+                const To = Item.At:Lerp(Meet, Reach)
+                const Long = (To - Item.At).Magnitude
+                if(Long < 1e-2) continue
+                -- A little past both its ends, so the ball's narrow tips are in the light there
+                const Body = CFrame.lookAt(Item.At:Lerp(To, 0.5), To)
+                const Across = (0.75 + 0.15 * math.sin(Cut * 50 + Index)) * Scale * (1 - Over)
+                Item.BeamOuter.CFrame = Body
+                Item.BeamOuter.Size = Vector3.new(Across * 1.5, Across * 1.5, Long * 1.2)
+                Item.BeamInner.CFrame = Body
+                Item.BeamInner.Size = Vector3.new(Across, Across, Long * 1.18)
+            }
+        },
+        Remove: () => {
+            for(const Item of Items) {
+                Item.Outer:Destroy()
+                Item.Inner:Destroy()
+                Item.BeamOuter:Destroy()
+                Item.BeamInner:Destroy()
+            }
+        },
+    }
+}
+
+-- Thin streaks of light drawn in past the hands and off along the beam
+function MakeStreaks(Origin: CFrame, Scale: number) {
+    const Template = GetTemplate(["Combat", "Thing"])
+    const Meet = Origin * (BEAM_MEET * Scale)
+    if(not Template or not InRange(Meet)) return
+    const Rng = Random.new()
+    for(i = 1, STREAKS) {
+        task.delay(i / STREAKS * Times.Beam * 0.8, () => {
+            const Around = Rng:NextNumber(0, math.pi * 2)
+            const Out = Rng:NextNumber(2.5, 5)
+            const Start = Origin * (Vector3.new(math.cos(Around) * Out, math.max(BEAM_MEET.Y + math.sin(Around) * Out, 0.5), Rng:NextNumber(0, 5)) * Scale)
+            const Part = Spawn(Template, 0.7)
+            Part.Material = Enum.Material.Neon
+            Part.Color = i % 3 == 0 ? RED : WHITE
+            Part.Transparency = 0.1
+            Part.Size = Vector3.new(0.14, 0.14, Rng:NextNumber(1.5, 3.5)) * Scale
+            Part.CFrame = CFrame.lookAt(Start, Meet)
+            Tween(Part, 0.16, { CFrame: CFrame.lookAt(Meet, Meet + (Meet - Start)) }, Enum.EasingStyle.Linear)
+            const Off = CFrame.lookAt(Meet, Meet + Origin.LookVector) * CFrame.new(Rng:NextNumber(-4, 4), Rng:NextNumber(-1, 4), -40)
+            task.delay(0.16, () => Tween(Part, 0.3, { CFrame: Off, Transparency: 1 }))
+        })
+    }
+}
+
+-- Ends each counter still playing, by the server's id
+const Playing: { [number]: () => void } = {}
+
+-- CasterName and TargetName: the two, as the server names them; Caster and Target: their models,
+-- if this client has them. CasterStandIn: his stand-in in ReplicatedStorage.StandIns ("" for
+-- none), its root CasterHeight over the ground, at Scale. TargetStandIn: the swinger's, a
+-- dummy's too, at TargetScale. Origin: the ground under the caster,
+-- facing the way he faced before he turned his back
+export function PlayGTGasterCounter(Id: number, StartedAt: number, CasterName: string, TargetName: string, Caster: Model | nil, Target: Model | nil, CasterStandIn: string, CasterHeight: number, Scale: number, TargetStandIn: string, TargetScale: number, Origin: CFrame) {
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(Now() > Times.End) return
+    Playing[Id]?.()
+
+    const At = (Local: Vector3): Vector3 => Origin * (Local * Scale)
+    const Facing = Origin.Rotation
+    const CasterAt = (Yaw: number): CFrame => Origin * CFrame.new(0, CasterHeight, 0) * CFrame.Angles(0, Yaw, 0)
+    const CasterDouble = ReadyStandIn(CasterStandIn, Scale, CasterAt(math.pi), Caster)
+    const TargetDouble = ReadyStandIn(TargetStandIn, TargetScale, SwingerCFrame(Origin, Scale, TargetScale, 0), Target)
+
+    let Ended = false
+    let Connection: RBXScriptConnection | nil = nil
+    let ReleaseViewer: (() => void) | nil = nil
+    let Shield: BasePart[] = []
+    let Glow: Highlight | nil = nil
+    let Charging: Charges | nil = nil
+    let Greens: Hand[] = []
+    let Reds: Hand[] = []
+    const DropHands = (Hands: Hand[]) => {
+        for(const Item of Hands) {
+            SpawnBurst(Item.Model, 0.3, true, false)
+            Item.Model:Destroy()
+        }
+    }
+    const DropShield = () => {
+        for(const Part of Shield) {
+            Tween(Part, SHIELD_GONE_TIME, { Transparency: 1 })
+            task.delay(SHIELD_GONE_TIME, () => Part:Destroy())
+        }
+        Shield = []
+    }
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        ReleaseViewer?.()
+        Playing[Id] = nil
+        ClearCancel(Id)
+        Connection?:Disconnect()
+        if(Caster) SetLocalHidden(Caster, 0)
+        if(Target) SetLocalHidden(Target, 0)
+        DropStandIn(CasterDouble)
+        DropStandIn(TargetDouble)
+        DropHands(Greens)
+        DropHands(Reds)
+        DropShield()
+        Charging?.Remove()
+    }
+    Playing[Id] = Finish
+    OnCancel(Id, Finish)
+
+    if(IsViewer(CasterName, TargetName)) ReleaseViewer = PlayViewer(Now, Origin, Scale)
+
+    -- The swinger until the beam: out of view, flying in, then shaking against the shield
+    const StepSwinger = (Cut: number) => {
+        const Flying = Cut >= Times.FlyFrom
+        if(Target) SetLocalHidden(Target, TargetDouble.Model ? 1 : 0)
+        if(not Flying) return
+        const Shake = Cut >= Times.Strike ? Vector3.new(math.sin(Cut * 71), math.sin(Cut * 89), 0) * 0.035 * TargetScale : Vector3.zero
+        const Where = SwingerCFrame(Origin, Scale, TargetScale, Cut) * CFrame.new(Shake)
+        PoseStandIn(TargetDouble, Where, FLY_POSE, FLY_POSE, 0, TargetScale)
+    }
+
+    let Stage = 0
+    let GreensOut = false
+    let RedsOut = 0
+    let TargetShown = false
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Finish()
+            return
+        }
+        -- Him: his back turned, looking back, and at the end turning round again
+        if(Caster) SetLocalHidden(Caster, CasterDouble.Model ? 1 : 0)
+        if(Cut < Times.Return) {
+            PoseStandIn(CasterDouble, CasterAt(math.pi), BACK_POSE, GLANCE_POSE, Smooth((Cut - Times.HeadFrom) / (Times.HeadTo - Times.HeadFrom)), Scale)
+        } else {
+            const Alpha = Smooth((Cut - Times.Return) / (Times.End - Times.Return))
+            PoseStandIn(CasterDouble, CasterAt(math.pi * (1 - Alpha)), GLANCE_POSE, {}, Alpha, Scale)
+        }
+        if(not TargetShown) {
+            if(Cut < Times.Fire) {
+                StepSwinger(Cut)
+            } else {
+                -- Itself again, left to its knockback
+                TargetShown = true
+                DropStandIn(TargetDouble)
+                if(Target) SetLocalHidden(Target, 0)
+            }
+        }
+
+        -- The two green hands, from behind him to the shield
+        if(not GreensOut and Cut >= Times.HandsOut) {
+            GreensOut = true
+            for(i = 1, SHIELD_INDEXES.length) {
+                const Made = MakeHand(SHIELD_INDEXES[i], Facing + At(SHIELD_HANDS_FROM[i]), GREEN)
+                if(Made) Greens:push(Made)
+            }
+        }
+        const Going = EaseOut((Cut - Times.HandsGo) / (Times.HandsThere - Times.HandsGo))
+        for(const [Index, Item] of ipairs(Greens)) Item.Root.CFrame = Facing + At(SHIELD_HANDS_FROM[Index]:Lerp(SHIELD_HANDS[Index], Going))
+        if(Stage < 1 and Cut >= Times.HandsThere) {
+            Stage = 1
+            Shield = MakeShield(Facing + At(SHIELD_AT), Scale, Times.ShieldUp - Times.HandsThere)
+        }
+        -- Struck: a burst and a green flash off it
+        if(Stage < 2 and Cut >= Times.Strike) {
+            Stage = 2
+            const Hit = At(SHIELD_AT)
+            PlayShieldSound(Hit)
+            Disc(CFrame.lookAt(Hit, Hit + Origin.LookVector), GREEN)
+            for(const Part of Shield) {
+                if(Part.Transparency <= 0) continue
+                Part.Transparency = 0.1
+                Tween(Part, 0.4, { Transparency: SHIELD_CLEAR })
+            }
+        }
+        -- On his back: the shield and its hands gone, his edges lit red as the five come out
+        if(Stage < 3 and Cut >= Times.Glance) {
+            Stage = 3
+            DropShield()
+            DropHands(Greens)
+            Greens = []
+            const Model = CasterDouble.Model
+            if(Model) {
+                const Made = Instance.new("Highlight")
+                Made.FillColor = Color3.new(0, 0, 0)
+                Made.FillTransparency = 1
+                Made.OutlineColor = RED
+                Made.OutlineTransparency = 1
+                Made.DepthMode = Enum.HighlightDepthMode.Occluded
+                Made.Parent = Model
+                Glow = Made
+                Tween(Made, 0.3, { FillTransparency: 0.45, OutlineTransparency: 0 })
+            }
+        }
+        while(Cut < Times.Return and RedsOut < RED_HANDS.length and Cut >= Times.RedFrom + RedsOut * Times.RedEvery) {
+            RedsOut += 1
+            const Made = MakeHand(RED_INDEXES[RedsOut], Facing + At(RED_HANDS[RedsOut]), RED)
+            if(Made) Reds:push(Made)
+        }
+        if(not Charging and Cut >= Times.Charge) {
+            const From = RED_HANDS:map((Local: Vector3) => At(Local) + Origin.LookVector * CHARGE_AHEAD * Scale)
+            Charging = MakeCharges(From, At(BEAM_MEET), Scale)
+        }
+        Charging?.Step(Cut)
+        -- The beam, as SmallBlast's, from where the hands' run together
+        if(Stage < 4 and Cut >= Times.Fire) {
+            Stage = 4
+            DrawBeam(Facing + At(BEAM_MEET), StartedAt + Times.Fire, { Fire: 0, Hold: Times.Beam, Beam: Times.Beam, Grow: Times.Grow }, BEAM_LENGTH * Scale, BEAM_WIDTH * Scale)
+            MakeStreaks(Origin, Scale)
+        }
+        if(Stage < 5 and Cut >= Times.Return) {
+            Stage = 5
+            DropHands(Reds)
+            Reds = []
+            if(Glow) Tween(Glow, 0.25, { FillTransparency: 1, OutlineTransparency: 1 })
+        }
+    })
+}
+
+-- What the caster and the swinger see besides: the bars and the camera, all gone by Times.End.
+-- Gives back what puts it all back sooner (the counter called off)
+function PlayViewer(Now: () => number, Origin: CFrame, Scale: number): () => void {
+    const At = (X: number, Y: number, Z: number): Vector3 => Origin * (Vector3.new(X, Y, Z) * Scale)
+    const Camera = workspace.CurrentCamera
+    -- Where it was, and how far from its own character: where it goes back to at the end, wherever
+    -- that is then. Locked on, the camera's Focus isn't kept, so its distance is from the head
+    const Start = Camera.CFrame
+    const StartFov = Camera.FieldOfView
+    const OwnRoot = Players.LocalPlayer.Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const HeadOf = (): Vector3 => OwnRoot and OwnRoot.Parent ~= nil ? OwnRoot.Position + Vector3.new(0, 1.5, 0) : Start.Position
+    const Offset = OwnRoot ? Start.Position - (GetTarget() ~= nil ? HeadOf() : Camera.Focus.Position) : Vector3.zero
+    const Screen = OpenScreen(false)
+
+    -- Blend: how long it takes to get to this shot from the last one (0 cuts)
+    type Shot = { Shot: number, View: CFrame, Fov: number, Blend: number }
+    const ShotAt = (Cut: number): Shot => {
+        if(Cut < Times.Close) {
+            -- From the side: him on the left, the swinger coming in from out of view on the right
+            const Alpha = Clamp01(Cut / Times.Close)
+            return { Shot: 1, View: CFrame.lookAt(At(11.5 - Alpha, 3.4, -3.6), At(0, 3.1, -4)), Fov: BASE_FOV, Blend: Times.CameraIn }
+        }
+        if(Cut < Times.Glance) {
+            -- Close on the fist against the shield, looking away from him
+            const Alpha = Smooth((Cut - Times.Close) / (Times.Glance - Times.Close))
+            return { Shot: 2, View: CFrame.lookAt(At(4.6 - 0.6 * Alpha, 3.7, -4.1), At(0, 3.4, -6.6)), Fov: 55, Blend: 0.16 }
+        }
+        if(Cut < Times.Wide) {
+            -- On his back, close, the red hands beyond him on both sides
+            const Alpha = Smooth((Cut - Times.Glance) / (Times.Wide - Times.Glance))
+            return { Shot: 3, View: CFrame.lookAt(At(0.25, 4.5, -2.9 + 0.5 * Alpha), At(0.1, 4.5, 0)), Fov: WideFov(45), Blend: 0 }
+        }
+        -- From the side, drawing back after the one sent flying
+        const Alpha = EaseOut((Cut - Times.Fire) / (Times.Return - Times.Fire))
+        return { Shot: 4, View: CFrame.lookAt(At(15 + 6 * Alpha, 5 + 2 * Alpha, -5 - 9 * Alpha), At(0, 3.2, -5 - 11 * Alpha)), Fov: BASE_FOV, Blend: 0 }
+    }
+
+    let ReleaseCamera: (() => void) | nil = nil
+    let Released = false
+    const Release = () => {
+        if(Released) return
+        Released = true
+        ReleaseCamera?.()
+        CloseScreen(Screen)
+    }
+    const Jolt = (Magnitude: number, Time: number) => {
+        const Made = StartShake(Magnitude, 16, 0, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+        task.delay(Time, () => StopShake(Made, 0.2))
+    }
+
+    let LastShot = 0
+    let ShotFrom = 0
+    let Leaving = Start
+    let LeavingFov = StartFov
+    let View = Start
+    let Fov = StartFov
+    let Stage = 0
+    const Change = (Shot: number, From: number) => {
+        if(LastShot == Shot) return
+        LastShot = Shot
+        ShotFrom = From
+        Leaving = View
+        LeavingFov = Fov
+    }
+    ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Release()
+            return
+        }
+        if(Cut >= Times.Return) {
+            -- Back to its own character, as far from it and facing as it was
+            Change(5, Times.Return)
+            const Alpha = Rush((Cut - Times.Return) / (Times.End - Times.Return))
+            View = Leaving:Lerp(Start.Rotation + (HeadOf() + Offset), Alpha)
+            Fov = Lerp(LeavingFov, BASE_FOV, Alpha)
+        } else {
+            const Want = ShotAt(Cut)
+            Change(Want.Shot, Want.Shot == 1 ? 0 : Cut)
+            const Alpha = Want.Blend > 0 ? Rush((Cut - ShotFrom) / Want.Blend) : 1
+            View = Leaving:Lerp(Want.View, Alpha)
+            Fov = Lerp(LeavingFov, Want.Fov, Alpha)
+        }
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = View
+        Camera.FieldOfView = Fov
+
+        if(Stage < 1 and Cut >= Times.Strike) {
+            Stage = 1
+            FlashScreen(Screen, PALE_GREEN, 0.6, 0.25)
+            Jolt(3, 0.2)
+        }
+        if(Stage < 2 and Cut >= Times.Fire) {
+            Stage = 2
+            FlashScreen(Screen, WHITE, 0.25, 0.3)
+            Jolt(5, Times.Beam)
+        }
+    })
+    return Release
+}

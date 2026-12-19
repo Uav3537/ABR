@@ -1,0 +1,171 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, IsKnockedBack, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { InCutscene, HoldBody } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { GetTargets, PickOne } from "../../../shared/Common/Hitbox"
+import { CommonFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { GTFriskAnimation, GTFriskSound } from "./Animations"
+import { FireAll } from "../../Core/ClientSend"
+
+-- GTFrisk's Hate1 (Hate, the first skill of phase 2), melee, and it can be blocked. The caster,
+-- held where it stands, takes the sword in both hands, draws it back beside its right side and
+-- thrusts it straight ahead, 15 degrees up (animations/GTFriskHate1Setup). HIT_AT after the press
+-- the first one in the REACH box before it is stabbed:
+--   missed, or blocked ("Blocked", as a swing's), the caster is stunned MISS_STUN and it ends;
+--   struck, dodged or not (a dodge still shows its miss and comes off their Dodge, but they are
+--   stabbed all the same): STAB, held on the blade, stunned, doubled over it (Hate1Stabbed),
+--   while a red light charges where it went in (shared/SkillEffects/GTFrisk/Hate1Effect) for
+--   CHARGE_TIME, then bursts: BURST, past any block, and thrown along the thrust, THRUST_UP
+--   degrees up, twice as far as a finisher.
+-- The caster hit meanwhile calls it all off, the one stabbed let go. Cooldown and Mana are its
+-- Config's. An original skill, not the original game's: its times are by the user (2026-12-09),
+-- CHARGE_TIME and the sounds placeholders
+
+const Players = game:GetService("Players")
+
+-- From the press: drawn back by PULL_END, thrust out by THRUST_END (the animation's), and the
+-- stab lands HIT_AT, 0.2 s after the thrust
+const THRUST_END = 0.3
+const HIT_AT = THRUST_END + 0.2
+-- The box it stabs in: REACH studs on before the caster, WIDTH wide and as tall
+const REACH = 9
+const WIDTH = 5
+-- Missed or blocked, the caster is stunned this long from then
+const MISS_STUN = 0.5
+-- The one stabbed is held this far before the caster's root, on the blade (its tip ~7 ahead)
+const STAB_AT = 4.5
+-- How long the red light charges before it bursts. Placeholder
+const CHARGE_TIME = 0.7
+-- The caster is let go this long after the burst
+const RECOVER_TIME = 0.3
+-- Its two hits, by the caster's Attack and their Defense
+const STAB: DamageInfo = { Damage: 6, KR: false, BreakBlock: false, Melee: true }
+const BURST: DamageInfo = { Damage: 10, KR: false, BreakBlock: false, IgnoreBlock: true }
+-- The thrust's angle above level (the animation's THRUST_UP)
+const THRUST_UP = 15
+-- Twice a finisher's (shared/Classes/Configs/GTFrisk: Strength 75)
+const THROW: KnockbackInfo = { Strength: 150, AirTime: 0.5, SlideDivide: 1.03, Color: Color3.fromRGB(255, 0, 0) }
+
+-- Sound Name of the Hate page, else the common one at Fallback (Assets.Sounds.Common), if any
+function HateSound(Phase: number, Name: string, Fallback: string): Sound | nil {
+    const Found = GTFriskSound(Phase, "Hate", Name) ?? FindPath(CommonFolder("Sounds"), Fallback)
+    return Found and Found:IsA("Sound") ? Found : nil
+}
+
+-- The one it stabs in the REACH box before Root: Locked (the caster's lock) if it is in it,
+-- else the one nearest the box's middle (Hitbox's PickOne)
+function FindVictim(Character: Model, Root: BasePart, Locked?: Model): Model | nil {
+    const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner) and not IsInvulnerable(Owner) and not InCutscene(Owner))
+    if(Targets.length == 0) return nil
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+    const Scale = Character:GetScale()
+    const Reach = REACH * Scale
+    const Wide = WIDTH * Scale
+    const Box = Root.CFrame * CFrame.new(0, 0, -Reach / 2)
+    return PickOne(workspace:GetPartBoundsInBox(Box, Vector3.new(Wide, Wide, Reach), Params), Box.Position, Locked)?.Victim
+}
+
+export function Hate1(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Anim = GTFriskAnimation(Phase, "Hate", "Hate1")
+    const StabbedAnim = GTFriskAnimation(Phase, "Hate", "Hate1Stabbed")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while it casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or IsDead(Character)
+    const Finish = (Fade: number) => {
+        if(Anim) StopAnimations(Character, [Anim], Fade)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.05, "Hold", "Restart")
+    const Swing = GTFriskSound(Phase, "Hate", "Lmb")
+    if(Swing) PlaySound(Swing, Root)
+
+    if(not WaitUnlessInterrupted(HIT_AT, Watch) or Gone()) {
+        Finish(0.1)
+        return
+    }
+
+    -- Missed, or blocked: stunned a while, held in the thrust
+    const Victim = FindVictim(Character, Root, Context.Target)
+    const Stab = Victim ? Damage(Character, Victim, STAB) : nil
+    if(not Victim or not Stab or Stab.Blocked) {
+        Stun(Character, MISS_STUN, true)
+        WaitUnlessInterrupted(MISS_STUN, Watch)
+        Finish(0.2)
+        return
+    }
+    const VictimRoot = Victim:FindFirstChild("HumanoidRootPart")
+    if(not VictimRoot or not VictimRoot:IsA("BasePart") or IsDead(Victim)) {
+        Finish(0.2)
+        return
+    }
+
+    -- Struck, dodged or not: knocked back at the time, it stands up on the blade; held there
+    -- before the caster, facing it, stunned
+    if(IsKnockedBack(Victim)) CancelKnockback(Victim)
+    const ReleaseVictim = HoldStun(Victim)
+    const Held = HoldBody(Victim, VictimRoot)
+    const Scale = Character:GetScale()
+    const Flat = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    const Way = Flat.Magnitude > 1e-3 ? Flat.Unit : Vector3.new(0, 0, -1)
+    const Place = Root.Position + Way * STAB_AT * Scale
+    VictimRoot.CFrame = OpenTeleportGoal(Victim, VictimRoot, CFrame.lookAt(Place, Place - Way))
+    if(StabbedAnim) PlayAnimation(Victim, StabbedAnim, Enum.AnimationPriority.Action4, 0.05, "Hold", "Restart")
+    if(not Stab.Dodged) PlayHurtSound(Victim)
+    const HitSound = GTFriskSound(Phase, "Hate", "SwordHit")
+    if(HitSound) PlaySound(HitSound, VictimRoot)
+
+    -- The red light charging where the blade went in: the front of its torso
+    const Id = NewEffectId()
+    const Torso = Victim:FindFirstChild("Torso")
+    const Wound = (Torso and Torso:IsA("BasePart") ? Torso.Position : VictimRoot.Position) - Way * 0.6 * Victim:GetScale()
+    FireAll("Hate1Charge", Id, Victim, Wound, workspace:GetServerTimeNow(), CHARGE_TIME)
+    const Charge = HateSound(Phase, "Hate1Charge", "BlackFlash/Charge")
+    if(Charge) PlaySound(Charge, VictimRoot)
+
+    const LetGo = () => {
+        if(StabbedAnim) StopAnimations(Victim, [StabbedAnim], 0.1)
+        Held.Release()
+        ReleaseVictim()
+    }
+    if(not WaitUnlessInterrupted(CHARGE_TIME, Watch) or Gone() or Victim.Parent == nil or IsDead(Victim)) {
+        CancelEffect(Id)
+        LetGo()
+        Finish(0.1)
+        return
+    }
+
+    -- The burst: let go, hit past any block, and thrown along the thrust
+    LetGo()
+    FireAll("Hate1Burst", Wound)
+    const Burst = HateSound(Phase, "Hate1Burst", "BlackFlash/Unleash")
+    if(Burst) PlaySound(Burst, VictimRoot)
+    const Burned = Damage(Character, Victim, BURST)
+    if(not Burned.Blocked) {
+        if(not Burned.Dodged) PlayHurtSound(Victim)
+        const Up = math.rad(THRUST_UP)
+        const Throw = Way * math.cos(Up) + Vector3.new(0, math.sin(Up), 0)
+        Knockback(Victim, Throw.X, Throw.Y, Throw.Z, THROW)
+    }
+
+    WaitUnlessInterrupted(RECOVER_TIME, Watch)
+    Finish(0.2)
+}

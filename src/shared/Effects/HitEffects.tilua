@@ -1,0 +1,145 @@
+import { BigCircleParticles, BigParticles, CircleParticles, CurveParticles, Disc, Overlay, ShakeNear, SmallParticles } from "./EffectParts"
+import { PlaySound } from "./Effects"
+import { CommonFolder } from "../Common/AssetFolders"
+
+-- What a hit looks like on who it lands on, as the original game's HitEffectLibrary: each
+-- client plays it itself when the server says (client/Handler). A hit's own sound is played
+-- beside it by whoever calls, as it is the attacker's class's (Config.Sounds.LmbHit)
+
+
+const Sounds = CommonFolder("Sounds")
+const BlockSound = Sounds:WaitForChild<Sound>("Block")
+-- The original's Inception
+const BreakBlockSound = Sounds:WaitForChild<Sound>("BreakBlock")
+const PerfectBlockSound = Sounds:WaitForChild<Sound>("PerfectBlock")
+-- The original's Punch (Assets.Sounds.Common.Punch, its only one), which Blunt plays
+const PunchSound = Sounds:FindFirstChild("Punch") as Sound | nil
+
+const WHITE = Color3.new(1, 1, 1)
+
+-- HitEffectLibrary's shake: felt by a camera within 20 studs of the character
+function Shake(Character: Model) {
+    const Root = Character.PrimaryPart ?? Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    ShakeNear(Root.Position, 20, 4, 7, 0.5, 0.5, Vector3.new(0, 0.1, 0.1), Vector3.new(0.1, 0.2, 0.1))
+}
+
+-- HitEffectLibrary.Punch, which a swing's hit plays: white streaks, thin and thick, and a shake
+export function Punch(Character: Model) {
+    SmallParticles(Character, 8, WHITE)
+    BigParticles(Character, 4, WHITE)
+    Shake(Character)
+}
+
+-- HitEffectLibrary.Blunt: orange streaks and balls, a few dark thick streaks, the Punch sound
+-- (not when Silent: a swing's hit plays its class's own) and a shake
+export function Blunt(Character: Model, Silent: boolean = false) {
+    const Orange = Color3.fromRGB(255, 179, 0)
+    SmallParticles(Character, 10, Orange)
+    CircleParticles(Character, 6, Orange)
+    BigParticles(Character, 3, Color3.fromRGB(25, 25, 25))
+    if(PunchSound and not Silent) PlaySound(PunchSound, Character)
+    Shake(Character)
+}
+
+-- HitEffectLibrary.Sword (with no colour of its own, as a swing's hit sends it): red streaks,
+-- red blades and a red ball swelling off, and a shake. Its Hurt2 is the class's hit sound
+const RED = Color3.fromRGB(255, 0, 0)
+export function Sword(Character: Model) {
+    SmallParticles(Character, 5, RED)
+    CurveParticles(Character, 5, RED)
+    BigCircleParticles(Character, 1, RED, 5)
+    Shake(Character)
+}
+
+-- HitEffectLibrary.Knife (red, as XTFrisk's Teleporto sends it): Sword's with a plain ball
+export function Knife(Character: Model) {
+    SmallParticles(Character, 5, RED)
+    CurveParticles(Character, 5, RED)
+    BigCircleParticles(Character, 1, RED)
+    Shake(Character)
+}
+
+-- HitEffectLibrary.XFriskHit: streaks, blades and a ball swelling off, all purple, or red once he
+-- is in his second phase (its Red argument), and a shake. Its KnifeSlashHit is the class's hit sound
+const XFRISK_PURPLE = Color3.fromRGB(238, 0, 255)
+export function XFriskHit(Character: Model, Red: boolean = false) {
+    const Color = Red ? RED : XFRISK_PURPLE
+    SmallParticles(Character, 10, Color)
+    CurveParticles(Character, 5, Color)
+    BigCircleParticles(Character, 1, Color)
+    Shake(Character)
+}
+
+-- What a swing's hit can look like (ClassConfig's LmbHitEffect), as the effect the original's
+-- server sends for it by name (PremadeEffect). Only the look: the sound is the class's own
+export type LmbHitEffectType = "Punch" | "Blunt" | "Sword" | "XFrisk" | "XFriskRed"
+export const LmbHitEffects: { [Kind in LmbHitEffectType]: (Character: Model) => void } = {
+    Punch: Punch,
+    Blunt: (Character) => Blunt(Character, true),
+    Sword: Sword,
+    XFrisk: (Character) => XFriskHit(Character),
+    XFriskRed: (Character) => XFriskHit(Character, true)
+}
+
+-- A red flash over who is hit (CreateOverlay "F", 0.15 s at 0.75), as some skills' hits have it
+export function RedFlash(Character: Model) {
+    Overlay(Character, 0.15, 0.75, Color3.fromRGB(255, 0, 0), "F")
+}
+
+-- A block going up, as the original's server sends it (CreateOverlay): a cyan glow over the
+-- blocker for as long as a hit would be perfectly blocked (server/Combat/Block), fading after
+export function BlockStart(Character: Model) {
+    Overlay(Character, 0.2, 0.4, Color3.fromRGB(0, 195, 255), "PB", 0.25)
+}
+
+-- Getting up after a knockback, as the original's server sends it: a white flash over who gets
+-- up (CreateOverlay) every GETUP_FLASH_EVERY while they can't be hit (server/Combat/Knockback)
+export function GetupFlash(Character: Model) {
+    Overlay(Character, 0.1, 0.75, WHITE, "Getup")
+}
+
+-- And as that ends: a white ball swelling off them (BigCircleEffect)
+export function GetupEnd(Character: Model) {
+    BigCircleParticles(Character, 1, WHITE, 8, 0.25, 0.6)
+}
+
+-- HitEffectLibrary.Block: a hit blocked, discs round the blocker
+export function Block(Character: Model) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(Root and Root:IsA("BasePart")) Disc(Root.CFrame)
+    PlaySound(BlockSound, Character)
+}
+
+-- HitEffectLibrary.BlockBreak: discs, white streaks and a white ball round who had it broken,
+-- with the white flash over them the original's server sends beside it (CreateOverlay)
+export function BlockBreak(Character: Model) {
+    Overlay(Character, 0.15, 0.75, WHITE, "F")
+    Burst(Character)
+    PlaySound(BreakBlockSound, Character)
+}
+
+-- A perfect block: the original sends HitEffectLibrary.BlockBreak for it too, without the
+-- flash, heard as PerfectBlock instead
+export function PerfectBlock(Character: Model) {
+    Burst(Character)
+    PlaySound(PerfectBlockSound, Character)
+}
+
+-- Two swings meeting (server/Combat/Clash), as the original sends it: a few white streaks off
+-- both (its SmallEffect, 4), and round the one whose swing was struck BlockBreak's look, heard
+-- as Inception (BreakBlock), with no flash over them
+export function Clash(Striker: Model, Struck: Model) {
+    SmallParticles(Striker, 4, WHITE)
+    SmallParticles(Struck, 4, WHITE)
+    Burst(Struck)
+    PlaySound(BreakBlockSound, Struck)
+}
+
+-- BlockBreak's own look: discs, white streaks and a white ball
+function Burst(Character: Model) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(Root and Root:IsA("BasePart")) Disc(Root.CFrame)
+    BigParticles(Character, 4, WHITE)
+    BigCircleParticles(Character, 1, WHITE)
+}

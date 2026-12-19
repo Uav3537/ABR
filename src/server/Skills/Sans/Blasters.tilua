@@ -1,0 +1,280 @@
+import type { SkillContext } from "../Skills"
+import { BlasterSettings, SummonBlaster } from "./Blaster"
+import { FootDepth, Knockback } from "../../Combat/Knockback"
+import type { KnockbackInfo } from "../../../shared/Classes/Stats"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { PlaySkillAnimation } from "../../Core/Animation"
+import { SansBlasterAnimations } from "./Animations"
+import { Warn } from "../../Combat/Warn"
+import { IsBlocking } from "../../Combat/Block"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { NearestOnCircle } from "./Aim"
+import { PlayBlaster4 } from "./Blaster4"
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import { GetTargetEntities } from "../../../shared/Common/Hitbox"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { YawOf } from "../../../shared/Common/Math"
+
+-- Sans's Blasters page, on the server: one handler per skill, in the page's order (Sans)
+
+const BLASTER_INTERVAL = 1 / 8
+
+-- Where a Blaster on the ring of Radius round the caster stands and looks, for Blaster1 and 2:
+-- on the ring where it is nearest Aim, looking at Aim (straight out from the caster if Aim is
+-- on that spot itself). As the original: with Aim inside the ring and a wall between that spot
+-- and it, the Blaster stands right across the ring instead (turned 180 degrees round the
+-- caster), firing at it from the other side. Aim at the mouse (OnSurface) lies on the surface
+-- under it, mostly the ground: raised by LevelAim, so the beam goes across it rather than into it
+function RingFace(Context: SkillContext, CasterRoot: BasePart, Radius: number): CFrame {
+    const Center = CasterRoot.Position
+    const OnSurface = Context.Target == nil
+    const Raw = Context.Aim
+    let Spot = NearestOnCircle(Center, Raw, Radius, CasterRoot.CFrame.LookVector)
+    let Aim = OnSurface ? LevelAim(Context.Character, CasterRoot, Spot, Raw) : Raw
+    const Inside = Vector3.new(Raw.X - Center.X, 0, Raw.Z - Center.Z).Magnitude < Radius
+    if(Inside and Blocked(Spot, Aim)) {
+        Spot = Center - (Spot - Center)
+        if(OnSurface) Aim = LevelAim(Context.Character, CasterRoot, Spot, Raw)
+    }
+    const Toward = (Aim - Spot).Magnitude > 1e-3 ? Aim : Spot + (Spot - Center)
+    return CFrame.lookAt(Spot, Toward)
+}
+
+-- How far down from a Blaster the floor under it is looked for
+const FLOOR_SEARCH = 50
+
+-- Aim, a point on the surface under the mouse, raised by how high the beam's centre stands
+-- over the floor under the Blaster at Spot: so on level ground the beam stays that high all
+-- the way, and tilts only as far as the ground at Aim is higher or lower. The Blaster turns
+-- round its own spot, so its beam keeps its offset from it: the spot raised that much is where
+-- it looks. No floor under it (over the void), the caster's feet stand in for it
+function LevelAim(Caster: Model, CasterRoot: BasePart, Spot: Vector3, Aim: Vector3): Vector3 {
+    const Down = BeamLength(Spot, Vector3.new(0, -1, 0), FLOOR_SEARCH)
+    const Height = Down < FLOOR_SEARCH ? Down : Spot.Y - (CasterRoot.Position.Y - FootDepth(Caster, CasterRoot))
+    return Aim + Vector3.new(0, Height, 0)
+}
+
+-- How far short of To a beam can stop and still count as reaching it: an aim at the mouse lies
+-- on the surface under it, which the beam meets right there
+const BLOCK_SLACK = 1
+
+-- Whether a beam from From would meet something solid before reaching To (as BeamLength
+-- sees it: entities and what is made at run time are passed through)
+function Blocked(From: Vector3, To: Vector3): boolean {
+    const Distance = (To - From).Magnitude
+    if(Distance <= BLOCK_SLACK) return false
+    return BeamLength(From, To - From, Distance) < Distance - BLOCK_SLACK
+}
+
+-- A Blaster's beam within this many degrees, across the ground, of the way to an entity is
+-- turned to it (SnapToEntity)
+const SNAP_ANGLE = 5
+
+-- Face, a Blaster about to fire, turned round its own spot across the ground to the nearest in
+-- angle of the entities within SNAP_ANGLE of its beam there, as the original corrects it. Only
+-- the way across the ground changes: how steeply it fires is kept. Not toward Attacker, the
+-- dead, or those further than Range or behind it
+function SnapToEntity(Attacker: Model, Face: CFrame, Range: number): CFrame {
+    const Look = Face.LookVector
+    if(Vector3.new(Look.X, 0, Look.Z).Magnitude < 1e-3) return Face
+    const Yaw = YawOf(Look)
+    let Best: number | nil = nil
+    for(const Victim of GetTargetEntities(Attacker, (Victim) => not IsDead(Victim))) {
+        const Root = Victim:FindFirstChild("HumanoidRootPart")
+        if(not Root or not Root:IsA("BasePart")) continue
+        -- Never toward one it can't hit (a 1v1 keeps them apart)
+        if(not CanHit(Attacker, Victim)) continue
+        const To = Root.Position - Face.Position
+        const Flat = Vector3.new(To.X, 0, To.Z)
+        if(Flat.Magnitude < 1e-3 or Flat.Magnitude > Range) continue
+        -- Into -pi..pi, the shorter way round
+        const Delta = (YawOf(Flat) - Yaw + math.pi) % (2 * math.pi) - math.pi
+        if(math.abs(Delta) > math.rad(SNAP_ANGLE)) continue
+        if(Best == nil or math.abs(Delta) < math.abs(Best)) Best = Delta
+    }
+    if(Best == nil) return Face
+    return CFrame.new(Face.Position) * CFrame.Angles(0, Best, 0) * Face.Rotation
+}
+
+function Blaster1(Context: SkillContext) {
+    const BLASTER_RADIUS = 30
+    const BLASTER_CASTER_STUN = 0.6
+    -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's, as every Sans skill
+    const BLASTER_DAMAGE = 3.3
+    const BLASTER_DURATION = 0.75
+    const BLASTER: BlasterSettings = {
+        Size: 0.4,
+        -- Measured on the original (live ABL): charge and fire both at 1
+        Pitch: 1,
+        ChargeTime: 0.5,
+        FireTime: BLASTER_DURATION,
+        FadeTime: 0.5,
+        HitInterval: BLASTER_INTERVAL,
+        Stun: 0.2,
+        Damage: { Damage: BLASTER_DAMAGE / (BLASTER_DURATION / BLASTER_INTERVAL), KR: true, TrueDamage: true, BreakBlock: false },
+        -- Measured on the original (tools/ObserveKnockback): Vel 1.15 studs a frame, Linear 0.5 s,
+        -- slide State 1.03
+        Knockback: { Strength: 75, AirTime: 0.5, SlideDivide: 1.03 },
+        Length: 160
+    }
+
+    const Character = Context.Character
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart")) return
+    Stun(Character, BLASTER_CASTER_STUN, true)
+    -- Interrupted, the Blaster goes there and then, and hits no more
+    const Watch = WatchInterrupt(Character)
+    PlaySkillAnimation(Character, SansBlasterAnimations.Point1)
+
+    SummonBlaster(Character, SnapToEntity(Character, RingFace(Context, CasterRoot, BLASTER_RADIUS), BLASTER.Length ?? 0), BLASTER, Watch)
+    Watch.Stop()
+}
+
+function Blaster2(Context: SkillContext) {
+    const BLASTER_RADIUS = 30
+    const BLASTER_CASTER_STUN = 2
+    -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's, as every Sans skill
+    const BLASTER_DAMAGE = 5.5
+    const BLASTER_DURATION = 1.5
+    const BLASTER: BlasterSettings = {
+        Size: 1,
+        -- Measured on the original (live ABL): charge and fire both at 0.75
+        Pitch: 0.75,
+        ChargeTime: 1,
+        FireTime: BLASTER_DURATION,
+        FadeTime: 0.3,
+        HitInterval: BLASTER_INTERVAL,
+        Stun: 0.2,
+        Damage: { Damage: BLASTER_DAMAGE / (BLASTER_DURATION / BLASTER_INTERVAL), KR: true, TrueDamage: true, BreakBlock: false },
+        -- Measured on the original, as Blaster1
+        Knockback: { Strength: 75, AirTime: 0.5, SlideDivide: 1.03 },
+        Length: 320
+    }
+
+    const Character = Context.Character
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart")) return
+    Stun(Character, BLASTER_CASTER_STUN, true)
+    -- Interrupted, the Blaster goes there and then, and hits no more
+    const Watch = WatchInterrupt(Character)
+    PlaySkillAnimation(Character, SansBlasterAnimations.Point2)
+
+    SummonBlaster(Character, SnapToEntity(Character, RingFace(Context, CasterRoot, BLASTER_RADIUS), BLASTER.Length ?? 0), BLASTER, Watch)
+    Watch.Stop()
+}
+
+-- Three Blasters round the aim, all firing into it. The aim is where the mouse points (or the
+-- locked target), brought in to BLASTER_RANGE of the caster along the line to it if it is
+-- further. They stand on an equilateral triangle with the aim at its centre, BLASTER_RADIUS
+-- from it, across the ground: one of them on the far side of the aim from the caster, on the
+-- line from the caster through it, the other two either side
+function Blaster3(Context: SkillContext) {
+    const BLASTER_RANGE = 72
+    -- The triangle's circumradius, and how far above the aim it stands: each fires down into it
+    const BLASTER_RADIUS = 40
+    const BLASTER_LIFT = 15
+    const BLASTER_CASTER_STUN = 2.85
+    -- Placeholders, as Blaster1. No Knockback of the Blasters' own: see KNOCKBACK. Long enough
+    -- to reach the aim (about 58 studs away) and the ground past it
+    -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's, as every Sans skill
+    const BLASTER_DAMAGE = 5.14
+    const BLASTER_DURATION = 1
+    const BLASTER: BlasterSettings = {
+        Size: 0.4,
+        -- Measured on the original (live ABL): charge and fire both at 1
+        Pitch: 1,
+        Length: 120,
+        ChargeTime: 1.67,
+        FireTime: BLASTER_DURATION,
+        FadeTime: 0.5,
+        HitInterval: BLASTER_INTERVAL,
+        Stun: 0.2,
+        Damage: { Damage: BLASTER_DAMAGE / (BLASTER_DURATION / BLASTER_INTERVAL), KR: true, TrueDamage: true, BreakBlock: false },
+    }
+    -- Once all three beams are gone, everyone any of them hit flies once, away from the caster
+    -- (caster to them, across the ground), whichever Blaster hit them. Measured on the original
+    -- (tools/ObserveKnockback): Vel 1.15 studs a frame, Linear 0.5 s, slide State 1.03
+    const KNOCKBACK: KnockbackInfo = { Strength: 75, AirTime: 0.5, SlideDivide: 1.03 }
+
+    const Character = Context.Character
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart")) return
+    Stun(Character, BLASTER_CASTER_STUN, true)
+    -- Interrupted, the Blaster goes there and then, and hits no more
+    const Watch = WatchInterrupt(Character)
+    -- As it is used, with the charge
+    PlaySkillAnimation(Character, SansBlasterAnimations.Point3)
+
+    const From = CasterRoot.Position
+    const ToAim = Context.Aim - From
+    const Aim = ToAim.Magnitude > BLASTER_RANGE ? From + ToAim.Unit * BLASTER_RANGE : Context.Aim
+
+    -- The way from the caster to the aim, across the ground: where the far Blaster stands
+    let Away = Vector3.new(Aim.X - From.X, 0, Aim.Z - From.Z)
+    if(Away.Magnitude < 1e-3) Away = Vector3.new(CasterRoot.CFrame.LookVector.X, 0, CasterRoot.CFrame.LookVector.Z)
+    if(Away.Magnitude < 1e-3) Away = Vector3.new(0, 0, -1)
+    Away = Away.Unit
+
+    const Centre = Aim + Vector3.new(0, BLASTER_LIFT, 0)
+    const Struck: { [Model]: boolean } = {}
+    let Left = 3
+    for(i = 0, 2) {
+        -- 0: the far one; 1 and 2 a third of the way round either side
+        const Corner = CFrame.Angles(0, i * 2 * math.pi / 3, 0):VectorToWorldSpace(Away)
+        const Spot = Centre + Corner * BLASTER_RADIUS
+        task.spawn(function() {
+            -- Counted down however it ends, so a Blaster that fails doesn't hold up the rest
+            -- Through a closure: passed as arguments, BLASTER's DamageInfo would be widened
+            -- (KR: true to boolean) and no longer fit
+            const Result = pcall(() => SummonBlaster(Character, CFrame.lookAt(Spot, Aim), BLASTER, Watch))
+            if(Result.success) for(const Victim of Result.data) Struck[Victim] = true
+            Left -= 1
+        })
+    }
+    while(Left > 0) task.wait()
+    -- Interrupted, all three went: no one is sent flying
+    const Interrupted = Watch.Interrupted()
+    Watch.Stop()
+    if(Interrupted) return
+
+    -- Where the caster is now, for the way each flies
+    const Caster = CasterRoot.Parent ~= nil ? CasterRoot.Position : From
+    for(const [Victim] of pairs(Struck)) {
+        const Root = Victim:FindFirstChild("HumanoidRootPart")
+        if(Victim.Parent == nil or not Root or not Root:IsA("BasePart")) continue
+        let Way = Vector3.new(Root.Position.X - Caster.X, 0, Root.Position.Z - Caster.Z)
+        if(Way.Magnitude < 1e-3) Way = Away
+        Knockback(Victim, Way.X, Way.Y, Way.Z, KNOCKBACK)
+    }
+}
+
+-- The Ult Blaster: the locked target is warned for WARN_TIME, and once that is over, it fails
+-- if they are blocking or invulnerable; if not, the cutscene plays (./Blaster4)
+function Blaster4(Context: SkillContext) {
+    const WARN_TIME = 3
+    -- How long the caster stays stunned once it is over
+    const END_STUN = 1
+
+    const Target = Context.Target
+    if(not Target) {
+        return
+    }
+    -- The caster is stunned from the moment it is used: through the warning, and on into the
+    -- cutscene (which holds its own) if it lands. If it fails, they are let go there and then
+    const ReleaseCaster = HoldStun(Context.Character, true)
+    const Result = pcall(() => {
+        Warn(Target, WARN_TIME)
+        task.wait(WARN_TIME)
+        -- Judged only as the warning ends. Blocking or invulnerable, it just fails: nothing is
+        -- shown, and the warning is already gone
+        if(IsBlocking(Target) or IsInvulnerable(Target)) return
+        if(Target.Parent == nil or Context.Character.Parent == nil) return
+        PlayBlaster4(Context.Player, Context.Character, Target)
+    })
+    -- However it ended, the caster stays stunned END_STUN more: put on before the hold is let
+    -- go, so there is no moment free between them
+    if(Context.Character.Parent ~= nil) Stun(Context.Character, END_STUN, true)
+    ReleaseCaster()
+}
+
+export const Blasters = [Blaster1, Blaster2, Blaster3, Blaster4] as const

@@ -1,0 +1,39 @@
+-- Where an Asgore Fireball is, Time seconds after it set off, the same on the server (its hits)
+-- and every client (its look). It flies at Speed studs a second; one with Spin turns right as it
+-- goes, Spin * (SpinUntil - Time) radians a second, less and less until SpinUntil, then flies
+-- straight on. As the original's projectile "fire" step (decompiled/ABL_dump/ProjectileModule:
+-- 0.25 * (0.57 - t) a frame at 60 frames a second, so Spin 15 and SpinUntil 0.57)
+
+-- Steps the turn is summed in, a second: fine enough that server and clients agree to well
+-- under a stud
+const STEPS = 240
+
+-- How far it has turned by Time
+function Turned(Time: number, Spin: number, SpinUntil: number): number {
+    const T = math.min(Time, SpinUntil)
+    return Spin * (SpinUntil * T - T * T / 2)
+}
+
+-- Where it is and which way it flies, in the space of Start (it set off from Start's position
+-- facing its LookVector), Time seconds on
+export function FireballAt(Start: CFrame, Time: number, Speed: number, Spin: number, SpinUntil: number): CFrame {
+    if(Spin == 0 or SpinUntil <= 0) return Start * CFrame.new(0, 0, -Speed * Time)
+    -- The turning part, summed in steps, each flown the way it faces at its middle
+    const Turning = math.min(Time, SpinUntil)
+    const Count = math.max(math.ceil(Turning * STEPS), 1)
+    const Step = Turning / Count
+    let X = 0
+    let Z = 0
+    for(i = 1, Count) {
+        const Angle = Turned((i - 0.5) * Step, Spin, SpinUntil)
+        X += math.sin(Angle) * Speed * Step
+        Z -= math.cos(Angle) * Speed * Step
+    }
+    -- Then straight on, the way it faced as it stopped turning
+    const Angle = Turned(Turning, Spin, SpinUntil)
+    const Straight = math.max(Time - SpinUntil, 0) * Speed
+    X += math.sin(Angle) * Straight
+    Z -= math.cos(Angle) * Straight
+    -- Turning right: from -Z toward +X, a turn of -Angle round Y
+    return Start * CFrame.new(X, 0, Z) * CFrame.Angles(0, -Angle, 0)
+}

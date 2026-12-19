@@ -1,0 +1,138 @@
+import type { ServerSend } from "../Network/ServerSend"
+import { DuelChanged, DuelNotice, INVITE_TIME, Invites, RemoveInvite } from "../State/DuelState"
+import type { DuelInvite, DuelResult } from "../State/DuelState"
+
+-- 1v1 challenges in Pro (shared/State/DuelState, from server/Combat/Duel): the oldest standing
+-- challenge to this player, with Accept and Decline and the time it has left, and a line for
+-- how the ones this player made came out.
+--
+-- Its instances are made in Studio by tools/DuelSetup: Pro.Duel, which comes with each Pro.
+-- Here they are only filled in
+
+const RunService = game:GetService("RunService")
+
+if(RunService:IsServer()) throw "This Module Is For Client"
+
+-- How long a result line stays up
+const NOTICE_TIME = 3
+
+const NOTICE_TEXT: { [DuelResult]: (Name: string) => string } = {
+    Sent: (Name) => `1v1 request sent to ${Name}`,
+    Accepted: (Name) => `${Name} accepted your 1v1`,
+    Declined: (Name) => `${Name} declined your 1v1`,
+    Expired: (Name) => `${Name} didn't answer your 1v1`,
+    Unavailable: (Name) => `${Name} can't 1v1 right now`,
+    TooMany: (_) => "You have too many 1v1 requests out",
+}
+
+type Parts = {
+    Invite: GuiObject,
+    Avatar: ImageLabel,
+    Message: TextLabel,
+    Count: TextLabel,
+    Accept: GuiButton,
+    Decline: GuiButton,
+    Fill: GuiObject,
+    Notice: TextLabel,
+}
+
+function Find<T extends Instance>(Parent: Instance, Path: string[], ClassName: string): T | nil {
+    let Found: Instance | nil = Parent
+    for(const Name of Path) Found = Found?:FindFirstChild(Name)
+    if(Found and Found:IsA(ClassName as any)) return Found as T
+    return nil
+}
+
+const PART_NAMES = ["Invite", "Avatar", "Message", "Count", "Accept", "Decline", "Fill", "Notice"]
+
+function FindParts(Pro: Instance): Parts | nil {
+    const Parts = {
+        Invite: Find<GuiObject>(Pro, ["Duel", "Invite"], "GuiObject"),
+        Avatar: Find<ImageLabel>(Pro, ["Duel", "Invite", "Avatar"], "ImageLabel"),
+        Message: Find<TextLabel>(Pro, ["Duel", "Invite", "Message"], "TextLabel"),
+        Count: Find<TextLabel>(Pro, ["Duel", "Invite", "Count"], "TextLabel"),
+        Accept: Find<GuiButton>(Pro, ["Duel", "Invite", "Accept"], "GuiButton"),
+        Decline: Find<GuiButton>(Pro, ["Duel", "Invite", "Decline"], "GuiButton"),
+        Fill: Find<GuiObject>(Pro, ["Duel", "Invite", "Bar", "Fill"], "GuiObject"),
+        Notice: Find<TextLabel>(Pro, ["Duel", "Notice"], "TextLabel"),
+    }
+    -- By name: pairs never reaches a field that is nil
+    for(const Name of PART_NAMES) {
+        if((Parts as { [string]: any })[Name] ~= nil) continue
+        return nil
+    }
+    return Parts as Parts
+}
+
+-- Fills in the 1v1 parts of this Pro (Main.client, as each Pro comes), for as long as it lives
+export function OpenDuel(Pro: Instance, Send: ServerSend) {
+    const Parts = FindParts(Pro)
+    if(not Parts) return
+    Parts.Invite.Visible = false
+    Parts.Notice.Visible = false
+
+    -- The oldest challenge still standing, nil for none
+    const Current = (): DuelInvite | nil => {
+        const Now = workspace:GetServerTimeNow()
+        for(const Invite of Invites) {
+            if(Invite.Until > Now) return Invite
+        }
+        return nil
+    }
+
+    const Draw = () => {
+        const Invite = Current()
+        Parts.Invite.Visible = Invite ~= nil
+        if(not Invite) return
+        Parts.Avatar.Image = `rbxthumb://type=AvatarHeadShot&id=${Invite.From.UserId}&w=48&h=48`
+        Parts.Message.Text = `${Invite.From.DisplayName} challenges you to a 1v1`
+        const More = Invites.length - 1
+        Parts.Count.Text = More > 0 ? `+${More} more` : ""
+    }
+
+    const Answer = (Accepted: boolean) => {
+        const Invite = Current()
+        if(not Invite) return
+        Send("DuelAnswer", Invite.From, Accepted)
+        -- Gone here at once; the server's word that it ended changes nothing more
+        RemoveInvite(Invite.From)
+    }
+
+    let NoticeShown = 0
+    const ShowNotice = (Notice: { Target: Player, Result: DuelResult }) => {
+        const { Target, Result } = Notice
+        NoticeShown++
+        const Shown = NoticeShown
+        Parts.Notice.Text = NOTICE_TEXT[Result](Target.DisplayName)
+        Parts.Notice.Visible = true
+        task.delay(NOTICE_TIME, function() {
+            if(Shown == NoticeShown) Parts.Notice.Visible = false
+        })
+    }
+
+    const Connections = Trove.new()
+    Connections:Connect(Parts.Accept.Activated, () => Answer(true))
+    Connections:Connect(Parts.Decline.Activated, () => Answer(false))
+    Connections:Add(DuelChanged:Connect(Draw))
+    Connections:Add(DuelNotice:Connect(ShowNotice))
+    -- The time bar runs between the server's messages; a challenge that lapses here goes before
+    -- the server says so
+    let Drawn: Player | nil = nil
+    const Stepped = RunService.RenderStepped:Connect(function() {
+        if(Pro.Parent == nil) {
+            Connections:Clean()
+            Stepped:Disconnect()
+            return
+        }
+        const Invite = Current()
+        const From: Player | nil = Invite ? Invite.From : nil
+        if(From ~= Drawn) {
+            Drawn = From
+            Draw()
+        }
+        if(not Invite) return
+        const Left = Invite.Until - workspace:GetServerTimeNow()
+        Parts.Fill.Size = UDim2.fromScale(math.clamp(Left / INVITE_TIME, 0, 1), 1)
+    })
+    Draw()
+}

@@ -1,0 +1,21 @@
+-- How each skill effect on this client goes when the server calls it off partway (server/Core/
+-- SkillEffects): each effect, as it is made, says what it does then, by the id the server gave
+-- it, and takes that back once it is over by itself
+
+const Handlers: { [number]: () => void } = {}
+
+export function OnCancel(Id: number, Handler: () => void) {
+    Handlers[Id] = Handler
+}
+
+export function ClearCancel(Id: number) {
+    Handlers[Id] = nil
+}
+
+-- The server called it off: once only, and nothing for one already gone
+export function CancelEffect(Id: number) {
+    const Handler = Handlers[Id]
+    if(not Handler) return
+    Handlers[Id] = nil
+    Handler()
+}

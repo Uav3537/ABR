@@ -1,0 +1,100 @@
+import { EffectsFolder } from "../../Common/Folders"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- A slash swept round a character, as the original's SlashHandler draws it: Assets.Models.Asgore.Slash
+-- (a Model whose PrimaryPart is Base, two meshes of decals round it) held to the character's
+-- root, swung from 110 degrees down to 10 as it grows and fades. Each client draws its own
+-- from what the server sends (server/Skills/Asgore/Tridents' SpearHits)
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+-- Where it starts and ends, turned about the root's X after Rotation, as the original's
+const FROM = CFrame.Angles(math.rad(110), 0, 0)
+const SWEEP = CFrame.Angles(math.rad(-100), 0, 0)
+-- How far through it gets a frame at 60 FPS, at Speed 1
+const STEP = 0.06
+-- Its meshes start this much of their size, grow 1.8 times and fade over FADE_TIME (at Speed 1)
+const START_SCALE = 0.85
+const GROW = 1.8
+const FADE_TIME = 0.5
+-- The decals' colour is the slash's, brightened this much
+const GLOW = 5
+
+function GetTemplate(): Model | nil {
+    const Models: Instance = AssetModels
+    const Found: Instance | nil = Models:FindFirstChild("Asgore")?:FindFirstChild("Slash")
+    if(Found and Found:IsA("Model") and Found.PrimaryPart) return Found
+    return nil
+}
+
+-- Swept round Character's root, turned by Rotation (about the way it faces: Z tilts it), at
+-- Speed (2: about 0.14 s), in Color. Until Studio has the model, nothing is drawn
+export function PlaySlash(Character: Model, Rotation: CFrame, Speed: number, Color: Color3) {
+    if(not (Speed > 0)) return
+    const Template = GetTemplate()
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Template or not Root or not Root:IsA("BasePart")) return
+    const Slash = Template:Clone()
+    const Start = Rotation * FROM
+    const End = Start * SWEEP
+    Slash:PivotTo(Root.CFrame * Start)
+    const Info = TweenInfo.new(FADE_TIME / Speed, Enum.EasingStyle.Quint)
+    const Glow = Color3.new(Color.R * GLOW, Color.G * GLOW, Color.B * GLOW)
+    for(const [_, Child] of ipairs(Slash:GetDescendants())) {
+        if(Child:IsA("BasePart")) {
+            Child.Anchored = true
+            Child.CanCollide = false
+            Child.CanQuery = false
+            Child.CanTouch = false
+        } else if(Child:IsA("Decal")) {
+            Child.Color3 = Glow
+            TweenService:Create(Child, Info, { Transparency: 1 }):Play()
+        } else if(Child:IsA("SpecialMesh")) {
+            Child.Scale = Child.Scale * START_SCALE
+            TweenService:Create(Child, Info, { Scale: Child.Scale * GROW }):Play()
+        }
+    }
+    Slash.Parent = EffectsFolder
+
+    let Alpha = 0
+    let At = Start
+    const Connection = RunService.RenderStepped:Connect(function(Delta: number) {
+        if(Root.Parent == nil or Slash.Parent == nil) {
+            Connection:Disconnect()
+            Slash:Destroy()
+            return
+        }
+        Slash:PivotTo(Root.CFrame * At)
+        At = Start:Lerp(End, Alpha)
+        Alpha += STEP * Speed * Delta * 60
+        if(Alpha >= 1) {
+            Connection:Disconnect()
+            Slash:Destroy()
+        }
+    })
+}
+
+-- One swing's slash in a combo, as the original's MeleeSlashDirs: drawn Delay seconds into the
+-- swing, turned by Rotation, at Speed, in Color (PlaySlash). Cross: a second one drawn with it,
+-- turned by this instead (the original's direction whose key ends in 2: XTFrisk's last swing)
+export type MeleeSlash = {
+    Delay: number,
+    Rotation: CFrame,
+    Cross?: CFrame,
+    Speed: number,
+    Color: Color3
+}
+
+-- The slash of Character's Swing-th swing, if Slashes has one for it: every client draws it
+-- (the swinger's own as it swings, the others' as the server says), as the original's did
+export function PlayMeleeSlash(Character: Model, Slashes: { [Swing: number]: MeleeSlash } | nil, Swing: number) {
+    if(not Slashes) return
+    const Slash = Slashes[Swing]
+    if(not Slash) return
+    task.delay(Slash.Delay, function() {
+        if(Character.Parent == nil) return
+        PlaySlash(Character, Slash.Rotation, Slash.Speed, Slash.Color)
+        if(Slash.Cross) PlaySlash(Character, Slash.Cross, Slash.Speed, Slash.Color)
+    })
+}

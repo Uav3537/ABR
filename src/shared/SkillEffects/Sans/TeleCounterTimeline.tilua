@@ -1,0 +1,268 @@
+import { Clamp01 } from "../../Common/Math"
+
+-- Sans's Telekinesis counter (Telekinesis2), shared by the server (server/Skills/Sans/
+-- TeleCounter), which moves and hits the one caught, and every client (shared/SkillEffects/
+-- Sans/TeleCounterEffect), which shows it. Times are seconds from the server's start of it, the
+-- moment the swing was caught. After Sans_Counter.mp4 (the caster behind the one caught, "Never
+-- let your guard down.", a snap, the one caught bounced between a floor and a ceiling of bones,
+-- then run through by a bone), ending with the caster's Blaster2. Placeholders all, to be tuned
+-- by eye
+
+-- The line said in the bottom bar, typed out a character each TYPE_TIME
+export const LINE = "Never let your guard down."
+export const TYPE_TIME = 0.05
+
+-- Where the caster is put as it catches the swing: BEHIND studs behind the one caught's back and
+-- SIDE to its right (negative: its left; at the caster's scale), facing the way it faces: seen
+-- beside it, over its shoulder, from in front (the first shot's camera is on that side)
+export const BEHIND = 3
+export const SIDE = -3.2
+
+-- The cage, in the space of Origin (the ground under the one caught, looking the way it faced,
+-- so -Z is away from the caster): a row of bones standing up out of the ground, their tips
+-- FLOOR_TOP over it, and a row hanging down, their tips CEILING over it, each BONE_LENGTH long
+-- (the floor's standing on the ground, the ceiling's under nothing), both from CAGE_FROM along it
+-- to CAGE_PAST past where it is pinned, so their ends are never seen, a bone every BONE_EVERY.
+-- All at a feet depth of 3 (scale 1), scaled with it. Distances along it ahead of where it was
+-- caught, to where it is pinned, are also times the path's Stretch (0 to 1): shorter where a wall
+-- stands nearer than PIN_AHEAD (the server's CageStretch)
+export const FLOOR_TOP = 4
+export const BONE_LENGTH = 4
+export const CEILING = 20
+const CAGE_FROM = -60
+const CAGE_PAST = 60
+export const BONE_EVERY = 2.2
+-- The shortest the path is made for a wall, as a share of all of it
+export const MIN_STRETCH = 0.3
+-- How far the one caught's root is from the tips as it hits them, head first
+const HIT_GAP = 2.4
+-- Held where it was caught, LIFT over it; yanked up to HIGH, a little ahead
+const LIFT = 1
+const HIGH = 14
+const HIGH_AHEAD = 1
+-- Where along the cage each bounce hits, ahead of where it was caught: floor, ceiling, floor ...
+-- each further off, so it is bounced far away, as the original's
+const BOUNCES = [16, 32, 48, 64, 80]
+-- Off the last bounce it is driven on in a straight line, without a stop, PUSH_HEIGHT up (the
+-- cage's middle), its back first, facing the caster, for PUSH_TIME, and is run through at
+-- PIN_AHEAD by a sharp bone (TeleCounterEffect's spike, flat, pointing at the caster) there at
+-- once, under a white flash, its tip STAB_THROUGH out of its front, SPIKE_LENGTH long in all.
+-- PUSH_RISE: the share of the push it takes to come off the floor's bounce onto that line. Run
+-- through, it stays a little tipped back, STAB_LEAN radians, as its arms and legs are flung
+-- forward over POSE_TIME (TeleCounterEffect's joints, by StabPose), while the bone goes on out
+-- of its front SPIKE_GROW more over GROW_TIME. It is left there, as far off, once it is over
+export const PIN_AHEAD = 160
+const PUSH_HEIGHT = 12
+const PUSH_TIME = 1.3
+const PUSH_RISE = 0.2
+const STAB_THROUGH = 4
+const SPIKE_LENGTH = 50
+const SPIKE_GROW = 5
+const GROW_TIME = 1.6
+const STAB_LEAN = 0.35
+const POSE_TIME = 0.22
+-- Run through, slowed: for SLOW_TIME (real) it all moves at SLOW_RATE (StabClock), on red, it
+-- and the bone black (TeleCounterEffect), then on at its own speed, closer
+const SLOW_TIME = 0.9
+const SLOW_RATE = 0.25
+-- Where its Blaster2 comes, off the one pinned: BLASTER_BACK back toward where it came from,
+-- BLASTER_SIDE to the right (negative: the left, away from the side the camera watches from),
+-- BLASTER_UP up, looking at it (at its scale)
+const BLASTER_BACK = 24
+const BLASTER_SIDE = -7
+const BLASTER_UP = 4
+
+const Grab = 0
+const TalkStart = 0.6
+const TalkEnd = TalkStart + LINE.length * TYPE_TIME + 0.7
+-- The caster snaps (its Telekinesis Up), the one caught yanked up a moment later
+const SnapCue = TalkEnd - 0.1
+const RiseStart = SnapCue + 0.1
+const RiseEnd = RiseStart + 0.3
+-- The cage thrusts out, with a flash
+const CageAt = RiseEnd + 0.3
+const CageTime = 0.12
+-- Each bounce takes BOUNCE_TIME, the first from where it hangs
+const BounceStart = CageAt + 0.25
+const BOUNCE_TIME = 0.2
+const Hits: number[] = []
+for(I = 1, BOUNCES.length) Hits:push(BounceStart + I * BOUNCE_TIME)
+const LastHit = Hits[Hits.length]
+-- Driven on from the last bounce, run through at Stab
+const Stab = LastHit + PUSH_TIME
+-- Seen whole from the side, slowed, on red; then closer from CloseAt
+const CloseAt = Stab + SLOW_TIME
+const PointAt = CloseAt + 1.1
+const BlasterAt = PointAt + 0.1
+-- Blaster2's own: charging, then its beam
+const BlasterCharge = 1
+const BlasterFire = 1.5
+
+export const TeleCounterTimes = {
+    -- Caught: the caster behind it, it in the Telekinesis heart
+    Grab: Grab,
+    -- The line, typed out then held
+    TalkStart: TalkStart,
+    TalkEnd: TalkEnd,
+    -- The snap, and it yanked up
+    SnapCue: SnapCue,
+    RiseStart: RiseStart,
+    RiseEnd: RiseEnd,
+    -- The world blacked out round the cage for the viewers, as the original's black: from the
+    -- snap until the caster points
+    BlackStart: SnapCue + 0.05,
+    BlackEnd: PointAt,
+    -- The bones of the cage thrusting out
+    CageAt: CageAt,
+    CageTime: CageTime,
+    -- Bounced from floor to ceiling, hit at each of Hits
+    BounceStart: BounceStart,
+    Hits: Hits,
+    PushStart: LastHit,
+    -- Driven on in a straight line, then run through on the sharp bone there at once (the cage
+    -- gone under the flash), a hit
+    Stab: Stab,
+    -- Slowed, on red, until CloseAt
+    CloseAt: CloseAt,
+    -- The caster points, and its Blaster2 is summoned
+    PointAt: PointAt,
+    BlasterAt: BlasterAt,
+    BlasterCharge: BlasterCharge,
+    BlasterFire: BlasterFire,
+    -- Its beam over: let go, and the bones fade
+    End: BlasterAt + BlasterCharge + BlasterFire,
+}
+
+-- Where the one caught goes, laid out from Origin and how far its feet are under its root. Built
+-- the same by the server, which moves its root, and by every client, which shows it moving
+-- smoothly (CaughtCFrame). Points: where it hangs, then each bounce's, in order
+export type CaughtPath = {
+    Origin: CFrame, Feet: number, Scale: number, Stretch: number,
+    Start: Vector3, Lifted: Vector3, Points: Vector3[], Pinned: Vector3,
+}
+export function CaughtLayout(Origin: CFrame, Feet: number, Stretch: number): CaughtPath {
+    const Scale = Feet / 3
+    const At = (Ahead: number, Up: number) => (Origin * CFrame.new(0, Up * Scale, -Ahead * Scale * Stretch)).Position
+    const Points: Vector3[] = [At(HIGH_AHEAD, HIGH)]
+    for(const [I, Ahead] of ipairs(BOUNCES)) {
+        const Floor = I % 2 == 1
+        Points:push(At(Ahead, Floor ? FLOOR_TOP + HIT_GAP : CEILING - HIT_GAP))
+    }
+    return {
+        Origin: Origin,
+        Feet: Feet,
+        Scale: Scale,
+        Stretch: Stretch,
+        Start: (Origin * CFrame.new(0, Feet, 0)).Position,
+        Lifted: (Origin * CFrame.new(0, Feet + LIFT * Scale, 0)).Position,
+        Points: Points,
+        Pinned: At(PIN_AHEAD, PUSH_HEIGHT),
+    }
+}
+
+-- Upright, facing the way it faced turned Yaw (radians; math.pi faces the caster), tipped Angle
+-- about its right, forward
+function Upright(Path: CaughtPath, At: Vector3, Angle: number, Yaw: number = 0): CFrame {
+    const Forward = Path.Origin.LookVector
+    return CFrame.lookAt(At, At + Forward) * CFrame.Angles(0, Yaw, 0) * CFrame.Angles(-Angle, 0, 0)
+}
+
+-- Head first along Way, its front the way it faced as far as it can
+function HeadFirst(Path: CaughtPath, At: Vector3, Way: Vector3): CFrame {
+    const Up = Way.Magnitude > 1e-3 ? Way.Unit : Vector3.yAxis
+    let Right = Path.Origin.RightVector
+    if(math.abs(Right:Dot(Up)) > 0.99) Right = Path.Origin.LookVector:Cross(Up)
+    const Back = Right:Cross(Up).Unit
+    Right = Up:Cross(Back).Unit
+    return CFrame.fromMatrix(At, Right, Up, Back)
+}
+
+-- Where the one caught's root is at time Cut, and how it is turned
+export function CaughtCFrame(Path: CaughtPath, Cut: number): CFrame {
+    const Times = TeleCounterTimes
+    const Right = Path.Origin.RightVector
+    const Points = Path.Points
+    if(Cut < Times.RiseStart) {
+        -- Held, lifted off its feet, quivering
+        const Alpha = Clamp01((Cut - Times.Grab) / 0.3)
+        const Eased = 1 - (1 - Alpha) ^ 3
+        return Upright(Path, Path.Start:Lerp(Path.Lifted, Eased) + Right * math.sin(Cut * 70) * 0.06 * Eased, 0)
+    }
+    if(Cut < Times.BounceStart) {
+        -- Yanked up, slowing to a hang, bobbing there
+        const Alpha = Clamp01((Cut - Times.RiseStart) / (Times.RiseEnd - Times.RiseStart))
+        const Eased = 1 - (1 - Alpha) ^ 3
+        const Bob = Vector3.yAxis * math.sin((Cut - Times.RiseEnd) * 6) * 0.25 * Alpha
+        return Upright(Path, Path.Lifted:Lerp(Points[1], Eased) + Bob, 0.25 * math.sin(math.pi * Alpha))
+    }
+    const Last = Times.Hits[Times.Hits.length]
+    if(Cut < Last) {
+        -- Thrown from one row of bones into the other, faster all the way, head first
+        const Index = math.clamp(math.floor((Cut - Times.BounceStart) / BOUNCE_TIME) + 1, 1, Points.length - 1)
+        const From = Points[Index]
+        const To = Points[Index + 1]
+        const Alpha = Clamp01((Cut - Times.BounceStart - (Index - 1) * BOUNCE_TIME) / BOUNCE_TIME)
+        return HeadFirst(Path, From:Lerp(To, Alpha ^ 1.4), To - From)
+    }
+    const Hit = Points[Points.length]
+    if(Cut < Times.Stab) {
+        -- Driven on in a straight line at one speed, no stop: off the floor onto the cage's
+        -- middle at once, its back first, facing the caster, until it is run through
+        const Alpha = Clamp01((Cut - Last) / (Times.Stab - Last))
+        const Rise = 1 - (1 - Clamp01(Alpha / PUSH_RISE)) ^ 3
+        const Forward = Path.Origin.LookVector
+        const Ahead = Hit:Lerp(Path.Pinned, Alpha)
+        const Height = Hit.Y + (Path.Pinned.Y - Hit.Y) * Rise
+        const At = Vector3.new(Ahead.X, Height, Ahead.Z)
+        return HeadFirst(Path, At, Forward):Lerp(Upright(Path, At, -0.5, math.pi), Rise)
+    }
+    -- Run through from behind: jolted by it, then left a little tipped back on it, trembling
+    -- less and less (slowed at first)
+    const Since = StabClock(Cut)
+    const Jerk = math.sin(math.pi * Clamp01(Since / 0.14)) * 0.2
+    const Settle = 1 - (1 - Clamp01(Since / POSE_TIME)) ^ 3
+    const Tremble = math.max(1 - Since / 0.8, 0)
+    const Lean = -0.5 + (0.5 - STAB_LEAN) * Settle + Jerk
+    return Upright(Path, Path.Pinned + Right * math.sin(Since * 90) * 0.1 * Tremble, Lean, math.pi)
+}
+
+-- How long it has been run through at time Cut, as it is seen: slowed to SLOW_RATE for
+-- SLOW_TIME, then at its own speed; 0 before
+export function StabClock(Cut: number): number {
+    const Since = math.max(Cut - TeleCounterTimes.Stab, 0)
+    if(Since < SLOW_TIME) return Since * SLOW_RATE
+    return SLOW_TIME * SLOW_RATE + (Since - SLOW_TIME)
+}
+
+-- Where its Blaster2 stands, looking at the one pinned
+export function BlasterFace(Path: CaughtPath): CFrame {
+    const Forward = Path.Origin.LookVector
+    const Right = Path.Origin.RightVector
+    const Scale = Path.Scale
+    const At = Path.Pinned - Forward * BLASTER_BACK * Scale + Right * BLASTER_SIDE * Scale + Vector3.yAxis * BLASTER_UP * Scale
+    return CFrame.lookAt(At, Path.Pinned)
+}
+
+-- How far its arms and legs are flung forward at time Cut, run through: 0 before, 1 once
+-- there, overshooting a little on the way
+export function StabPose(Cut: number): number {
+    if(Cut < TeleCounterTimes.Stab) return 0
+    const Alpha = Clamp01(StabClock(Cut) / POSE_TIME)
+    -- Back out: past 1 and back
+    const Over = 1.7
+    return 1 + (Over + 1) * (Alpha - 1) ^ 3 + Over * (Alpha - 1) ^ 2
+}
+
+-- The sharp bone it is run through on: its tip (out of its front, toward the caster) at time Cut,
+-- going on out a little more and more, the way it points, and how long it is
+export function StabBone(Path: CaughtPath, Cut: number): [Vector3, Vector3, number] {
+    const Forward = Path.Origin.LookVector
+    const Grow = SPIKE_GROW * (1 - (1 - Clamp01(StabClock(Cut) / GROW_TIME)) ^ 2)
+    const Tip = Path.Pinned - Forward * (STAB_THROUGH + Grow) * Path.Scale
+    return [Tip, -Forward, SPIKE_LENGTH * Path.Scale]
+}
+
+-- Where the cage's rows run along it, from and to (studs ahead of where it was caught, scaled)
+export function CageRange(Path: CaughtPath): [number, number] {
+    return [CAGE_FROM * Path.Scale, PIN_AHEAD * Path.Scale * Path.Stretch + CAGE_PAST * Path.Scale]
+}

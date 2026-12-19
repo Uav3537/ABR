@@ -1,0 +1,331 @@
+-- Each player's R15 stand-in, for a cutscene that needs a rig with knees and elbows (Sans's
+-- Blaster4). Made once as the player joins, from their avatar, and kept in
+-- ReplicatedStorage.StandIns (made in Studio: tools/Blaster4Setup, else here), out of the world. It never
+-- goes into the world itself: each client clones its own from there and poses it
+-- (shared/SkillEffects/Sans/Blaster4Cutscene), as it does a Blaster. The dummies, all of the same
+-- plain body, share one, made as the server starts (GetStandInOf)
+-- Each player also has a friend stand-in, in a friend's avatar (GetFriendStandIn, below)
+
+const Players = game:GetService("Players")
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+const StandIns: { [Player]: Model } = {}
+-- Players whose stand-in is still being made
+const Making: { [Player]: boolean } = {}
+
+-- Where they are kept, where every client can clone them: the place's own folder, or one made
+-- here should the place not have it, so a cutscene never waits on it
+function Storage(): Instance {
+    const Found = ReplicatedStorage:FindFirstChild("StandIns")
+    if(Found) return Found
+    const Folder = Instance.new("Folder")
+    Folder.Name = "StandIns"
+    Folder.Parent = ReplicatedStorage
+    return Folder
+}
+Storage()
+
+-- Only for show: never collides, is never hit, and runs nothing of its own. Its Animator is
+-- kept: each client plays the cutscene's animation on its copy with it
+function Prepare(Model: Model, Name: string) {
+    Model.Name = Name
+    Model.Archivable = true
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("BaseScript")) {
+            Item:Destroy()
+        } else if(Item:IsA("BasePart")) {
+            Item.CanCollide = false
+            Item.CanQuery = false
+            Item.CanTouch = false
+            Item.Massless = true
+        }
+    }
+    const Humanoid = Model:FindFirstChildOfClass("Humanoid")
+    if(Humanoid) {
+        Humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+        Humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+        Humanoid.BreakJointsOnDeath = false
+    }
+    const Root = Model:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(Root) {
+        Root.Anchored = true
+        Model.PrimaryPart = Root
+    }
+}
+
+-- Made from the player's avatar, or a plain one should that not load (a Studio test player)
+function Make(Player: Player): Model | nil {
+    let Description = Instance.new("HumanoidDescription")
+    if(Player.UserId > 0) {
+        const Fetched = pcall(() => Players:GetHumanoidDescriptionFromUserId(Player.UserId))
+        if(Fetched.success) Description = Fetched.data
+    }
+    return Build(Description, `StandIn_${Player.UserId}`)
+}
+
+-- A rig as Description has it (R15 unless Rig says), prepared, named Name
+function Build(Description: HumanoidDescription, Name: string, Rig: Enum.HumanoidRigType = Enum.HumanoidRigType.R15): Model | nil {
+    const Built = pcall(() => Players:CreateHumanoidModelFromDescription(Description, Rig))
+    if(not Built.success) {
+        return nil
+    }
+    const Model = Built.data
+    Prepare(Model, Name)
+    return Model
+}
+
+function Create(Player: Player) {
+    if(StandIns[Player] or Making[Player]) return
+    Making[Player] = true
+    const Model = Make(Player)
+    Making[Player] = nil
+    if(not Model) return
+    if(Player.Parent == nil) {
+        Model:Destroy()
+        return
+    }
+    Model.Parent = Storage()
+    StandIns[Player] = Model
+}
+
+Players.PlayerAdded:Connect((Player) => task.spawn(Create, Player))
+for(const Player of Players:GetPlayers()) task.spawn(Create, Player)
+Players.PlayerRemoving:Connect((Player) => {
+    StandIns[Player]?:Destroy()
+    StandIns[Player] = nil
+})
+
+-- Player's stand-in, made now if it isn't yet (this yields), at Scale. nil if it can't be made
+export function GetStandIn(Player: Player, Scale: number): Model | nil {
+    if(not StandIns[Player]) {
+        while(Making[Player]) task.wait()
+        if(not StandIns[Player]) Create(Player)
+    }
+    const Model = StandIns[Player]
+    if(not Model) return nil
+    if(math.abs(Model:GetScale() - Scale) > 1e-3) Model:ScaleTo(Scale)
+    return Model
+}
+
+-- The dummies' one: a plain body in their grey
+const DUMMY_COLOR = BrickColor.new("Medium stone grey").Color
+let DummyStandIn: Model | nil = nil
+let MakingDummy = true
+task.spawn(() => {
+    const Description = Instance.new("HumanoidDescription")
+    for(const Part of ["HeadColor", "TorsoColor", "LeftArmColor", "RightArmColor", "LeftLegColor", "RightLegColor"]) {
+        (Description as any)[Part] = DUMMY_COLOR
+    }
+    const Made = Build(Description, "StandIn_Dummy")
+    if(Made) Made.Parent = Storage()
+    DummyStandIn = Made
+    MakingDummy = false
+})
+
+-- Friends' stand-ins ---------------------------------------------------------------------------
+-- Each player's friend stand-in, as the original's GetRandFriendModel has one (decompiled/
+-- ABL_dump/EXTFunctions): a rig in the avatar of the friend the player named in their settings
+-- (FriendId, server/Core/Settings), or, should that be 0 or its avatar not load, of one of their
+-- friends picked at random. Made as their settings load and again as they close the panel with
+-- another FriendId, kept next to the stand-ins as FriendStandIn_<UserId>, with the friend's name
+-- and UserId as its Name and UserId attributes. A plain body should none of it load. An R6 one,
+-- as the original's (its ReplicatedStorage.Dummy, given the friend's avatar by ApplyDescription
+-- with every body part's mesh taken off): what it plays is the original's own R6 animations
+-- (XTFrisk's Overwrite1, shared/SkillEffects/XTFrisk/OverwriteHealEffect)
+
+const FriendStandIns: { [Player]: Model } = {}
+-- The FriendId each one was last asked for
+const FriendIds: { [Player]: number } = {}
+-- Counts up each time one is asked for: a making that is no longer the latest is dropped
+const FriendTokens: { [Player]: number } = {}
+const MakingFriend: { [Player]: boolean } = {}
+-- How many of the player's friends to try, one after another, should an avatar not load
+const FRIEND_TRIES = 3
+
+type Friend = { UserId: number, Name: string, Description: HumanoidDescription }
+
+function FriendDescription(UserId: number): HumanoidDescription | nil {
+    if(UserId <= 0) return nil
+    const Fetched = pcall(() => Players:GetHumanoidDescriptionFromUserId(UserId))
+    return Fetched.success ? Fetched.data : nil
+}
+
+-- The friend Id names, if their avatar loads
+function PreferredFriend(Id: number): Friend | nil {
+    const Description = FriendDescription(Id)
+    if(not Description) return nil
+    const Named = pcall(() => Players:GetNameFromUserIdAsync(Id))
+    return { UserId: Id, Name: Named.success ? Named.data : tostring(Id), Description: Description }
+}
+
+-- One of Player's friends at random (their first page), whose avatar loads
+function RandomFriend(Player: Player): Friend | nil {
+    if(Player.UserId <= 0) return nil
+    const Paged = pcall(() => Players:GetFriendsAsync(Player.UserId):GetCurrentPage())
+    if(not Paged.success) return nil
+    const Left: { Id: number, Username: string }[] = []
+    for(const [_, Entry] of ipairs(Paged.data as { Id: number, Username: string }[])) Left:push(Entry)
+    const Rng = Random.new()
+    for(Try = 1, FRIEND_TRIES) {
+        if(Left.length == 0) return nil
+        const Index = Rng:NextInteger(1, Left.length)
+        const Picked = Left[Index]
+        table.remove(Left, Index)
+        const Description = FriendDescription(Picked.Id)
+        if(Description) return { UserId: Picked.Id, Name: Picked.Username, Description: Description }
+    }
+    return nil
+}
+
+-- Player's friend stand-in made again for FriendId (this yields). Nothing happens if one was
+-- already made for the same FriendId, unless Force
+export function MakeFriendStandIn(Player: Player, FriendId: number, Force?: boolean) {
+    FriendId = math.max(0, math.floor(FriendId))
+    if(not Force and (FriendStandIns[Player] or MakingFriend[Player]) and FriendIds[Player] == FriendId) return
+    FriendIds[Player] = FriendId
+    const Token = (FriendTokens[Player] ?? 0) + 1
+    FriendTokens[Player] = Token
+    MakingFriend[Player] = true
+
+    const Found = PreferredFriend(FriendId) ?? RandomFriend(Player)
+    const Description = Found ? Found.Description : Instance.new("HumanoidDescription")
+    -- The plain blocky body, as the original's ApplyDescription leaves it
+    Description.Torso = 0
+    Description.LeftArm = 0
+    Description.RightArm = 0
+    Description.LeftLeg = 0
+    Description.RightLeg = 0
+    const Model = Build(Description, `FriendStandIn_${Player.UserId}`, Enum.HumanoidRigType.R6)
+    -- Asked for again meanwhile, or gone: the later one is what counts
+    if(FriendTokens[Player] ~= Token or Player.Parent == nil) {
+        Model?:Destroy()
+        return
+    }
+    MakingFriend[Player] = nil
+    -- Could not be built: the one before, if any, stays
+    if(not Model) return
+    Model:SetAttribute("Name", Found ? Found.Name : "")
+    Model:SetAttribute("UserId", Found ? Found.UserId : 0)
+    FriendStandIns[Player]?:Destroy()
+    Model.Parent = Storage()
+    FriendStandIns[Player] = Model
+}
+
+Players.PlayerRemoving:Connect((Player) => {
+    FriendStandIns[Player]?:Destroy()
+    FriendStandIns[Player] = nil
+    FriendIds[Player] = nil
+    FriendTokens[Player] = nil
+    MakingFriend[Player] = nil
+})
+
+-- Player's friend stand-in, at Scale, made now if it isn't yet (this yields; a random friend's,
+-- as their settings may not be loaded). nil if it can't be made
+export function GetFriendStandIn(Player: Player, Scale: number): Model | nil {
+    while(MakingFriend[Player]) task.wait()
+    if(not FriendStandIns[Player]) MakeFriendStandIn(Player, FriendIds[Player] ?? 0, true)
+    const Model = FriendStandIns[Player]
+    if(not Model) return nil
+    if(math.abs(Model:GetScale() - Scale) > 1e-3) Model:ScaleTo(Scale)
+    return Model
+}
+
+-- The stand-in of whoever Entity is, at Scale: a player's own (GetStandIn), or the dummies'
+export function GetStandInOf(Entity: Model, Scale: number): Model | nil {
+    const Player = Players:GetPlayerFromCharacter(Entity)
+    if(Player) return GetStandIn(Player, Scale)
+    while(MakingDummy) task.wait()
+    const Model = DummyStandIn
+    if(Model and math.abs(Model:GetScale() - Scale) > 1e-3) Model:ScaleTo(Scale)
+    return Model
+}
+
+-- A copy of Character as it is now (its own R6 rig, clothes, knives and all), kept next to the
+-- stand-ins as Name for each client to clone, for a cutscene that plays the character's own
+-- animations on it (XTFrisk's Rewrite). Nothing of it runs or shows a gui. Gives back the copy,
+-- to be destroyed once the cutscene is over; nil if it can't be copied
+export function SnapshotStandIn(Character: Model, Name: string): Model | nil {
+    const Was = Character.Archivable
+    Character.Archivable = true
+    const Copied = pcall(() => Character:Clone())
+    Character.Archivable = Was
+    if(not Copied.success or not Copied.data) return nil
+    const Model = Copied.data as Model
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("BillboardGui") or Item:IsA("Highlight") or Item:IsA("Sound") or Item:IsA("ForceField") or Item:IsA("BodyMover")) Item:Destroy()
+    }
+    Prepare(Model, Name)
+    Model.Parent = Storage()
+    return Model
+}
+
+-- How high its root stands over its feet, as it is built: where to put it on the ground
+export function RootHeight(Model: Model): number {
+    const Root = Model.PrimaryPart
+    if(not Root) return 0
+    let Lowest = math.huge
+    for(const [_, Part] of ipairs(Model:GetDescendants())) {
+        if(not Part:IsA("BasePart") or Part.Parent ~= Model) continue
+        const Relative = Root.CFrame:ToObjectSpace(Part.CFrame)
+        const Half = (math.abs(Relative.XVector.Y) * Part.Size.X + math.abs(Relative.YVector.Y) * Part.Size.Y + math.abs(Relative.ZVector.Y) * Part.Size.Z) / 2
+        Lowest = math.min(Lowest, Relative.Position.Y - Half)
+    }
+    return Lowest < math.huge ? -Lowest : 0
+}
+
+-- Hides Character from everyone while its stand-in stands in for it (each client shows its own
+-- copy), all but what is already clear; gives back what puts it back. The guis on its head and
+-- root (name tag, speech, damage numbers) stay: each client draws them over its stand-in
+-- (shared/Effects/Cutscene's CloneStandIn).
+-- Each part's size and each mesh's scale are put back too: the head (a FileMesh that
+-- server/Core/Ingame's ScaleCharacter scaled by hand) came back at its unscaled size after the
+-- cutscene.
+const KEPT_GUI_PARTS: { [string]: boolean } = { Head: true, HumanoidRootPart: true }
+export function HideCharacter(Character: Model): () => void {
+    const Parts: { [BasePart]: { Transparency: number, Size: Vector3 } } = {}
+    const Meshes: { [SpecialMesh]: { Scale: Vector3, Offset: Vector3 } } = {}
+    const Decals: { [Decal]: number } = {}
+    const Guis: { [BillboardGui]: boolean } = {}
+    for(const [_, Item] of ipairs(Character:GetDescendants())) {
+        if(Item:IsA("BasePart")) {
+            Parts[Item] = { Transparency: Item.Transparency, Size: Item.Size }
+            Item.Transparency = 1
+        } else if(Item:IsA("SpecialMesh")) {
+            Meshes[Item] = { Scale: Item.Scale, Offset: Item.Offset }
+        } else if(Item:IsA("Decal")) {
+            Decals[Item] = Item.Transparency
+            Item.Transparency = 1
+        } else if(Item:IsA("BillboardGui") and not KEPT_GUI_PARTS[Item.Parent?.Name ?? ""]) {
+            Guis[Item] = Item.Enabled
+            Item.Enabled = false
+        }
+    }
+    -- Sizes and scales as they were
+    const PutSizesBack = () => {
+        for(const [Part, Before] of pairs(Parts)) {
+            if(Part.Parent == nil or Part.Size == Before.Size) continue
+            Part.Size = Before.Size
+        }
+        for(const [Mesh, Before] of pairs(Meshes)) {
+            if(Mesh.Parent == nil or (Mesh.Scale == Before.Scale and Mesh.Offset == Before.Offset)) continue
+            Mesh.Scale = Before.Scale
+            Mesh.Offset = Before.Offset
+        }
+    }
+    return () => {
+        PutSizesBack()
+        for(const [Part, Before] of pairs(Parts)) {
+            if(Part.Parent ~= nil) Part.Transparency = Before.Transparency
+        }
+        for(const [Item, Transparency] of pairs(Decals)) {
+            if(Item.Parent ~= nil) Item.Transparency = Transparency
+        }
+        for(const [Gui, Enabled] of pairs(Guis)) {
+            if(Gui.Parent ~= nil) Gui.Enabled = Enabled
+        }
+        -- Should showing it again be what changes them, a moment after as well
+        task.delay(0.5, () => {
+            if(Character.Parent ~= nil) PutSizesBack()
+        })
+    }
+}

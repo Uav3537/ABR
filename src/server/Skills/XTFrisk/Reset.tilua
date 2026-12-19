@@ -1,0 +1,231 @@
+import type { SkillContext, SkillSnapshot, SkillSpot } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { BUTTON_TIME, END, HIT_AT, LOAD_AT, MISS_HOLD, RELEASE, SAVE_STUN, WARN_TIME, WINDUP_SPEED } from "../../../shared/SkillEffects/XTFrisk/ResetTimeline"
+import { InstanceMap } from "../../../shared/Common/InstanceMap"
+import { Damage } from "../../Combat/Damage"
+import { PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Warn } from "../../Combat/Warn"
+import { IsDead } from "../../Core/Entity"
+import { HoldScene, InCutscene } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+import { PlayerState } from "../../Core/Ingame"
+import { MoveByServer } from "../../Movement/Movement"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { XTFriskAnimation, XTFriskSound } from "./Animations"
+import { FindInBall, FlatFacing, HoldBefore, OWN_SCALE } from "./Catch"
+import { PutButton } from "./Overwrite"
+import { TeleportGoal } from "./Teleporto"
+
+-- XTFrisk's Reset (Normal7), on the server: a save on the locked target, then a load from it. All
+-- seen live (ABL, 2026-12-18, observed/XTFrisk/Reset) but for the damage's block and the Mana
+-- (placeholders), and as the user told (2026-12-18): it needs a locked target (NeedsTarget);
+--   never saved on that one (since he spawned): a snapshot of his Mana, Stamina and skill
+--   cooldowns (but this one's and Overwrite1's and Overwrite4's, SKIP) is kept on it, with where
+--   he and it stand. He presses his button (Save), held SAVE_STUN, and says "[SAVE - File N]", N his
+--   saves since he spawned. No cooldown: only the Mana is taken;
+--   saved on: a windup, warned of, then at HIT_AT, if the target is still his lock (the client's
+--   aim on it) and within RANGE, he is put FRONT before it, facing it, and punches the one in the
+--   ball before him there: it, a hit and a cutscene of the two (shared/SkillEffects/XTFrisk/
+--   ResetEffect). At its end the snapshot is loaded ("[LOAD - File N+1]", as the original says),
+--   he and the target are back where each stood as he saved, the save is used up, and this goes on LOAD_COOLDOWN; both are held
+--   until RELEASE (the target's "forced get-up" stun). The target lost, or not in the ball, he
+--   is held MISS_HOLD on and nothing is taken but the Mana: the save stays.
+-- Hit while it winds up, it is all called off, the save kept
+
+const Players = game:GetService("Players")
+
+const RANGE = 500
+const FRONT = 3
+-- The ball he punches in, centred this far before his root
+const HIT_FORWARD = 4
+const HIT_RADIUS = 4
+-- The client sends its lock's root as its aim (AimTime): this far off it, the lock is let go
+const LOCK_SLACK = 8
+const LOAD_COOLDOWN = 600
+-- 5.6 seen against Defense 150 (where a swing deals 1.6): placeholder past a block
+const HIT: DamageInfo = { Damage: 3.5, KR: false, BreakBlock: false, IgnoreBlock: true }
+-- The skills a snapshot leaves be, loaded or not
+const SKIP: readonly SkillSpot[] = [
+    { Page: "Normal", Index: 7 },
+    { Page: "Overwrite", Index: 1 },
+    { Page: "Overwrite", Index: 4 },
+]
+
+-- At: where he stood as he saved; TargetAt: where the one it is on stood
+type Save = { Snapshot: SkillSnapshot, At: CFrame, TargetAt: CFrame }
+
+-- His saves by the one each is on, and how many he has made, by his character: both gone once it
+-- is (a new life starts them over)
+const Saves: { [Model]: { [Model]: Save } } = InstanceMap()
+const Made: { [Model]: number } = InstanceMap()
+
+-- Character's saves, those on ones gone dropped
+function SavesOf(Character: Model): { [Model]: Save } {
+    let Kept = Saves[Character]
+    if(not Kept) {
+        Kept = {}
+        Saves[Character] = Kept
+    }
+    for(const [Target] of pairs(Kept)) {
+        if(Target.Parent == nil or IsDead(Target)) Kept[Target] = nil
+    }
+    return Kept
+}
+
+-- His hand over the button Name beside him, its burst and sound, for BUTTON_TIME
+function PressButton(Character: Model, Root: BasePart, Phase: number, Name: string) {
+    const Press = XTFriskAnimation(Phase, "Normal", "OverwritePress")
+    if(Press) PlayAnimation(Character, Press, Enum.AnimationPriority.Action, 0.1, "Hold", "Restart")
+    const TakeButton = PutButton(Character, Root, Name)
+    FireAll("XTFriskButton", Character, Name)
+    const Sound = XTFriskSound(Phase, "Overwrite", "Open")
+    if(Sound) PlaySound(Sound, Root)
+    task.delay(BUTTON_TIME, () => {
+        if(Press) StopAnimations(Character, [Press], 0.1)
+        TakeButton()
+    })
+}
+
+function SaveOn(Context: SkillContext, Root: BasePart, Target: Model) {
+    const Character = Context.Character
+    const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+    if(not TargetRoot or not TargetRoot:IsA("BasePart")) return
+    Stun(Character, SAVE_STUN, true)
+    SavesOf(Character)[Target] = { Snapshot: Context.TakeSnapshot(SKIP), At: Root.CFrame, TargetAt: TargetRoot.CFrame }
+    const Count = (Made[Character] ?? 0) + 1
+    Made[Character] = Count
+    FireAll("XTFriskResetSay", Character, `[SAVE - File ${Count}]`, Context.Phase)
+    PressButton(Character, Root, Context.Phase, "Save")
+}
+
+function LoadFrom(Context: SkillContext, Root: BasePart, Target: Model, Saved: Save) {
+    const Character = Context.Character
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Windup = XTFriskAnimation(Phase, "Normal", "ResetLoad")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const Finish = () => {
+        if(Windup) StopAnimations(Character, [Windup], 0.1)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Windup) PlayAnimation(Character, Windup, Enum.AnimationPriority.Action, 0.1, "Hold", "Restart", WINDUP_SPEED)
+    const Warning = Warn(Character, WARN_TIME)
+    if(not WaitUnlessInterrupted(HIT_AT, Watch) or Gone()) {
+        Warning.Cancel()
+        Finish()
+        return
+    }
+
+    -- Still his lock, alive, near enough, and free to be had
+    const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+    const Aim = Context.GetAim()
+    const OnIt = Target.Parent ~= nil and not IsDead(Target) and not InCutscene(Target)
+        and TargetRoot ~= nil and TargetRoot:IsA("BasePart")
+        and (Aim - TargetRoot.Position).Magnitude <= LOCK_SLACK * Target:GetScale()
+        and (TargetRoot.Position - Root.Position).Magnitude <= RANGE
+    const From = Root.Position
+    if(OnIt) {
+        Context.MoveTo(TeleportGoal(Character, Root, (TargetRoot as BasePart).Position, Size, RANGE))
+        Root.AssemblyLinearVelocity = Vector3.zero
+    }
+    -- His ghost left where he was, with its sound, even where he stays (as the original)
+    FireAll("Teleport", Context.Player.Name, "XTFrisk", Phase, From)
+    const Victim = OnIt ? FindInBall(Character, Root.CFrame, HIT_FORWARD * Size, HIT_RADIUS * Size, Target) : nil
+    if(Victim ~= Target or not TargetRoot or not TargetRoot:IsA("BasePart")) {
+        WaitUnlessInterrupted(MISS_HOLD, Watch)
+        Finish()
+        return
+    }
+
+    -- The punch (its Blunt burst and Punch sound every client's, ResetEffect), then the two in the
+    -- cutscene (held there now, not by the cast)
+    const Hit = Damage(Character, Target, HIT)
+    if(not Hit.Dodged) PlayHurtSound(Target)
+    const Voice = XTFriskSound(Phase, "Normal", "Reset")
+    if(Voice) PlaySound(Voice, Root)
+    -- Killed by the punch, there is no cutscene, and the save goes with it
+    if(IsDead(Target)) {
+        WaitUnlessInterrupted(MISS_HOLD, Watch)
+        Finish()
+        return
+    }
+    const Hold = HoldScene(Character, Target, false)
+    const ReleaseTarget = HoldBefore(Root, FlatFacing(Root), FRONT * Size, Target, TargetRoot)
+    Finish()
+
+    const Anim = XTFriskAnimation(Phase, "Normal", "ResetCutscene")
+    const TargetAnim = XTFriskAnimation(Phase, "Normal", "ResetCutsceneTarget")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action2, 0, "Hold", "Restart")
+    if(TargetAnim) PlayAnimation(Target, TargetAnim, Enum.AnimationPriority.Action2, 0, "Hold", "Restart")
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("XTFriskResetCutscene", Id, StartedAt, Context.Player.Name, Target.Name, Root.CFrame, Size, Phase)
+
+    const Lost = () => Gone() or Target.Parent == nil or Hold.Scene.Left()
+    const WaitFor = (At: number): boolean => {
+        while(workspace:GetServerTimeNow() - StartedAt < At) {
+            if(Lost()) return false
+            task.wait()
+        }
+        return not Lost()
+    }
+    let Loaded = false
+    pcall(() => {
+        if(not WaitFor(LOAD_AT)) return
+        FireAll("XTFriskResetSay", Character, `[LOAD - File ${(Made[Character] ?? 0) + 1}]`, Phase)
+        PressButton(Character, Root, Phase, "Reset2")
+        if(not WaitFor(END)) return
+        Loaded = true
+    })
+
+    if(not Loaded) CancelEffect(Id)
+    if(Anim) StopAnimations(Character, [Anim], 0.1)
+    if(TargetAnim) StopAnimations(Target, [TargetAnim], 0.1)
+    Hold.Release()
+    ReleaseTarget()
+    if(not Loaded or Gone()) return
+
+    SavesOf(Character)[Target] = nil
+    Context.RestoreSnapshot(Saved.Snapshot)
+    Context.MoveTo(Saved.At)
+    Root.AssemblyLinearVelocity = Vector3.zero
+    Context.SetCooldown(LOAD_COOLDOWN)
+    Stun(Character, RELEASE - END, true)
+    if(Target.Parent ~= nil and not IsDead(Target) and TargetRoot.Parent ~= nil) {
+        PutBack(Target, TargetRoot, Saved.TargetAt)
+        Stun(Target, RELEASE - END)
+    }
+}
+
+-- Target put back at Goal by the server: a player's movement check and client told of it, as
+-- his own MoveTo does
+function PutBack(Target: Model, Root: BasePart, Goal: CFrame) {
+    const Owner = Players:GetPlayerFromCharacter(Target)
+    const State = Owner ? PlayerState[Owner] : nil
+    if(Owner and State and State.Type == "ingame") {
+        MoveByServer(Owner, State.Movement, Root, Goal)
+        FireClient(Owner, "MovedTo", Goal)
+    } else {
+        Root.CFrame = Goal
+    }
+    Root.AssemblyLinearVelocity = Vector3.zero
+}
+
+export function Reset(Context: SkillContext) {
+    const Root = Context.Character:FindFirstChild("HumanoidRootPart")
+    const Target = Context.Target
+    if(not Root or not Root:IsA("BasePart") or not Target) return
+    const Saved = SavesOf(Context.Character)[Target]
+    if(Saved) LoadFrom(Context, Root, Target, Saved)
+    else SaveOn(Context, Root, Target)
+}

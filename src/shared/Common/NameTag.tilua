@@ -1,0 +1,82 @@
+import { BaseStats, Ratio } from "../Classes/Stats"
+import { Assets } from "./AssetFolders"
+
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const RunService = game:GetService("RunService")
+
+const Models = Assets:WaitForChild("Models")
+
+const Display = Models:WaitForChild("Display")
+-- Where the numbers of the damage a character takes are drawn, on its root, by each client
+-- (shared/Effects/DamageNumbers)
+const DamageGui = Assets:WaitForChild("UIs"):WaitForChild("Character"):WaitForChild<BillboardGui>("Damage")
+
+export type DisplayGui = typeof ReplicatedStorage.Assets.Models.Display
+
+-- The name tag and the damage numbers' gui, the same for a player's character and a dummy. The tag's
+-- bars are drawn by each client with DrawDisplay, every frame (shared/UIs/DisplayBars)
+export function SetAsset(Character: Model): DisplayGui {
+    if(RunService:IsClient()) throw "This Module Is For Server"
+    const Head = Character:WaitForChild<Part>("Head")
+    -- Roblox's own name and health over the head are never shown: the Display is the tag. A
+    -- client with no character of its own (watching a 1v1, client/Spectate) would show them
+    const Humanoid = Character:FindFirstChildOfClass("Humanoid")
+    if(Humanoid) {
+        Humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+        Humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+    }
+
+    const DisplayClone = Display:Clone() as DisplayGui
+    DisplayClone.Frame.PlayerName.Text = Character.Name
+    DisplayClone.Parent = Head
+    -- What the character says (client/Chat): a gui of its own over the tag, as the tag's canvas
+    -- is too small to hold it (Assets.Models.Speech, from animations/SpeechSetup)
+    const Speech = Models:FindFirstChild("Speech")
+    if(Speech and not Head:FindFirstChild("Speech")) {
+        const SpeechClone = Speech:Clone()
+        SpeechClone.Parent = Head
+    }
+
+    -- A dummy's template can come with one already
+    const Root = Character:WaitForChild<Part>("HumanoidRootPart")
+    if(not Root:FindFirstChild("Damage")) {
+        const DamageClone = DamageGui:Clone()
+        DamageClone.Name = "Damage"
+        DamageClone.Parent = Root
+    }
+    return DisplayClone
+}
+
+-- Draws the tag's bars and numbers as Stats says: on a client, with the stats as it shows them
+export function DrawDisplay(DisplayClone: DisplayGui, Stats: BaseStats) {
+    const Container = DisplayClone.Frame
+    const HealthRatio = Ratio(Stats.Health, Stats.MaxHealth)
+    Container.Health.Bar.Size = UDim2.new(
+        UDim.new(HealthRatio),
+        UDim.new(1)
+    )
+    -- KR from the left end, as far as Health and KR together reach, behind Health: what shows
+    -- of it is the KR past what is left of Health, as in the original game. Kept inside the
+    -- bar: a KR hit can leave Health and KR past MaxHealth together
+    Container.Health.KR.Position = UDim2.fromScale(0, 0)
+    Container.Health.KR.Size = UDim2.new(
+        UDim.new(math.min(Ratio(Stats.Health + Stats.KR, Stats.MaxHealth), 1)),
+        UDim.new(1)
+    )
+    -- Health in front of KR, and the numbers in front of both
+    Container.Health.Bar.ZIndex = Container.Health.KR.ZIndex + 1
+    Container.Health.TextLabel.ZIndex = math.max(Container.Health.TextLabel.ZIndex, Container.Health.Bar.ZIndex + 1)
+    Container.Mana.Bar.Size = UDim2.new(
+        UDim.new(Ratio(Stats.Mana, Stats.MaxMana)),
+        UDim.new(1)
+    )
+    -- The miss bar: what is left of Dodge, as a bar alone, with no numbers. Not shown for one
+    -- that never dodges
+    Container.Ext1.Visible = Stats.MaxDodge > 0
+    Container.Ext1.Bar.Size = UDim2.new(
+        UDim.new(Ratio(Stats.Dodge, Stats.MaxDodge)),
+        UDim.new(1)
+    )
+    -- What is left all told, to the nearest whole number: KR is health still on its way out
+    Container.Health.TextLabel.Text = `${math.round(Stats.Health + Stats.KR)}/${math.round(Stats.MaxHealth)}`
+}

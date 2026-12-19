@@ -1,0 +1,22 @@
+import type { XTFriskConfig } from "../../../shared/Classes/Configs/XTFrisk"
+import type { ClassSkillHandlers } from "../Skills"
+import { DownSlam } from "./DownSlam"
+import { Teleporto } from "./Teleporto"
+import { Run } from "./Run"
+import { Trescuchillos } from "./Trescuchillos"
+import { Counter } from "./Counter"
+import { KnifeRun } from "./KnifeRun"
+import { Heal } from "./Heal"
+import { Reset } from "./Reset"
+import { Rally } from "./Rally"
+import { CrossSummon } from "./CrossSummon"
+import { SoulRip } from "./SoulRip"
+import { Awakening } from "./Awakening"
+import { Rewrite } from "./Rewrite"
+
+-- XTFrisk's skills on the server, one per phase of XTFriskConfig: each page by its name, holding
+-- one handler per skill in the order the page lists them. They are added one by one
+export const XTFriskSkills = [
+    { Normal: [DownSlam, Teleporto, Run, Trescuchillos, Counter, KnifeRun, Reset], Overwrite: [Heal, Rally, SoulRip, Awakening] },
+    { Normal: [DownSlam, Teleporto, Run, Trescuchillos, Counter, KnifeRun, Reset], Overwrite: [Heal, CrossSummon, SoulRip, Rewrite] },
+] as const satisfies ClassSkillHandlers<typeof XTFriskConfig>

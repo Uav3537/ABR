@@ -1,0 +1,90 @@
+import { AssetModels } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FindSpots } from "./BigBlastEffect"
+import { PoseHand, UnposeHand } from "./Hands"
+
+-- GTGaster's Patience (his Patience page's, the original's Patience Snatch) as each client
+-- sees it (server/Skills/GTGaster/Souls). PlayPatience: Hand7 lights cyan and comes out in front
+-- of him (by his own client, whose physics the hands are), kept there until the skill is over.
+-- PlayPatienceCatch: the one caught is bound, a cyan band round their torso and a cyan rope
+-- (Assets.Models.GTGaster.PatienceBind, the original's) from its front to Hand7, until let go.
+-- Where they are pulled is the server's: it holds their body and moves it
+
+const Players = game:GetService("Players")
+
+export const PATIENCE_HAND = 7
+const CYAN = Color3.new(0, 1, 1)
+-- Hand7's ChargeSpot lit over LIGHT_TIME (Quad), the hand POSE_AT from the root over POSE_TIME
+-- (Quint Out, 3 studs in front at the root's height), as the original's tweens (seen live,
+-- 2026-12-16, observed/GTGaster/Patience1); the light put out over DARK_TIME as it ends, the
+-- hand going back then
+const LIGHT_TIME = 0.1
+const POSE_TIME = 0.4
+const POSE_AT = Vector3.new(0, 0, -3)
+const DARK_TIME = 0.5
+
+-- Character's Patience, Id's: started at StartedAt (the server's time), over at Hold from then.
+-- Called off (SkillCancel) before that (it missed, or was interrupted), the hand goes back and
+-- the light goes out at once
+export function PlayPatience(Id: number, Character: Model, StartedAt: number, Hold: number) {
+    const Own = Character == Players.LocalPlayer.Character
+    let Lit: BasePart | nil = nil
+    for(const Spot of FindSpots(Character)) {
+        if(Spot.Index ~= PATIENCE_HAND) continue
+        Spot.Part.Color = CYAN
+        Tween(Spot.Part, LIGHT_TIME, { Transparency: 0 }, Enum.EasingStyle.Quad)
+        Lit = Spot.Part
+    }
+    if(Own) PoseHand(PATIENCE_HAND, StartedAt, Hold, POSE_AT, POSE_TIME)
+    let Done = false
+    const Out = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        if(Lit and Lit.Parent ~= nil) Tween(Lit, DARK_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
+    }
+    OnCancel(Id, () => {
+        if(Own) UnposeHand(PATIENCE_HAND)
+        Out()
+    })
+    task.delay(math.max(StartedAt + Hold - workspace:GetServerTimeNow(), 0), Out)
+}
+
+-- Target, caught by Character's Patience (Id's), bound for Hold from the server's StartedAt:
+-- the band welded round their torso's middle, turned to face them away from it, and the rope
+-- from its front to Hand7's BeamFireCenter. Called off (SkillCancel), it goes at once
+export function PlayPatienceCatch(Id: number, Character: Model, Target: Model, StartedAt: number, Hold: number) {
+    const Template = AssetModels:FindFirstChild("GTGaster")?:FindFirstChild("PatienceBind")
+    const Torso = Target:FindFirstChild("Torso")
+    if(not Template or not Template:IsA("Model") or not Torso or not Torso:IsA("BasePart")) return
+    const Bind = Template:Clone()
+    const Band = Bind:FindFirstChild("Part")
+    if(not Band or not Band:IsA("BasePart")) {
+        Bind:Destroy()
+        return
+    }
+    Bind:ScaleTo(Target:GetScale())
+    Band.CFrame = Torso.CFrame * CFrame.Angles(0, math.pi, 0)
+    const Weld = Instance.new("WeldConstraint")
+    Weld.Part0 = Torso
+    Weld.Part1 = Band
+    Weld.Parent = Band
+    const Rope = Band:FindFirstChild("Beam")
+    const To = Character:FindFirstChild("GasterHands")?:FindFirstChild(`Hand${PATIENCE_HAND}`)?:FindFirstChild("ChargeSpot")?:FindFirstChild("BeamFireCenter")
+    if(Rope and Rope:IsA("Beam")) {
+        if(To and To:IsA("Attachment")) Rope.Attachment1 = To
+        else Rope.Enabled = false
+    }
+    Bind.Parent = EffectsFolder
+    let Done = false
+    const Remove = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        Bind:Destroy()
+    }
+    OnCancel(Id, Remove)
+    task.delay(math.max(StartedAt + Hold - workspace:GetServerTimeNow(), 0), Remove)
+}

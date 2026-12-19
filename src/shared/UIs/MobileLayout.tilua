@@ -1,0 +1,48 @@
+import { LayoutPosition } from "../State/SettingsState"
+import type { MobileLayout } from "../State/SettingsState"
+
+-- How a mobile layout (shared/State/SettingsState's MobileLayout) places the Pro's skill cards
+-- and bars, for the Pro itself (shared/UIs/ProModule) and its picture in the layout editor
+-- (client/MobileLayoutEditor). The cards' row turns into a column as the original's Specials do
+-- (decompiled/ABL_dump/RealSettings' SetSpecial): narrow and tall, filled from the bottom, with
+-- the page's name moved down out of its way. A row stays the size Assets.UIs.Pro gives it
+
+-- The column's size, and where the page's name goes beside it: the original's
+const COLUMN_SIZE = UDim2.new(0.055, 0, 0.8, 0)
+const COLUMN_PAGE_POSITION = UDim2.new(0.5, 0, 0.96, -30)
+-- A row hangs from its top middle, as Assets.UIs.Pro has it; a column stands on its bottom middle
+const ROW_ANCHOR = Vector2.new(0.5, 0)
+const COLUMN_ANCHOR = Vector2.new(0.5, 1)
+
+-- The Pro's own as the asset has them, so a row goes back to them
+export type ProDefaults = {
+    SkillsSize: UDim2,
+    PagePosition: UDim2,
+}
+
+export function ReadProDefaults(Skills: GuiObject, Page: GuiObject | nil): ProDefaults {
+    return {
+        SkillsSize: Skills.Size,
+        PagePosition: Page ? Page.Position : UDim2.new(0.5, 0, 0.85, -60),
+    }
+}
+
+-- The cards' frame and its UIListLayout placed by Layout, and the page's name with them
+export function PlaceSkills(Layout: MobileLayout, Defaults: ProDefaults, Skills: GuiObject, Page: GuiObject | nil) {
+    const Vertical = Layout.SkillsVertical
+    Skills.Size = Vertical ? COLUMN_SIZE : Defaults.SkillsSize
+    Skills.AnchorPoint = Vertical ? COLUMN_ANCHOR : ROW_ANCHOR
+    Skills.Position = LayoutPosition(Layout, "Skills")
+    const List = Skills:FindFirstChildOfClass("UIListLayout")
+    if(List) {
+        List.FillDirection = Vertical ? Enum.FillDirection.Vertical : Enum.FillDirection.Horizontal
+        List.VerticalAlignment = Vertical ? Enum.VerticalAlignment.Bottom : Enum.VerticalAlignment.Center
+        List.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    }
+    if(Page) Page.Position = Vertical ? COLUMN_PAGE_POSITION : Defaults.PagePosition
+}
+
+-- The bars (the Pro's Frame.Container) placed by Layout
+export function PlaceBars(Layout: MobileLayout, Bars: GuiObject) {
+    Bars.Position = LayoutPosition(Layout, "Bars")
+}

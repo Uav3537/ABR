@@ -1,0 +1,26 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+
+-- Knockback immunity, on the server alone (Asgore's Perseverance: nailed to the ground). While it
+-- lasts every hit still lands and deals its damage, but nothing moves the entity: no knockback
+-- (server/Combat/Knockback), no swing's push (server/Handler), no block's push (server/Combat/Block),
+-- no dodge's side step. Each hold on it counts, so one let go never ends another
+
+-- How many holds each entity is under. Each goes once its Model is destroyed (InstanceMap)
+const Holds: { [Model]: number } = InstanceMap()
+
+export function IsKnockbackImmune(Model: Model | nil): boolean {
+    if(not Model) return false
+    return (Holds[Model] ?? 0) > 0
+}
+
+-- Immune until the function it returns is called (once only)
+export function HoldKnockbackImmune(Model: Model): () => void {
+    Holds[Model] = (Holds[Model] ?? 0) + 1
+    let Released = false
+    return () => {
+        if(Released) return
+        Released = true
+        const Left = (Holds[Model] ?? 1) - 1
+        Holds[Model] = Left > 0 ? Left : nil
+    }
+}

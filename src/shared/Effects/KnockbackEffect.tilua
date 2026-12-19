@@ -1,0 +1,94 @@
+import { StartShake, StopShake } from "../Camera/CameraShaker"
+import { GetTemplate, Spawn, Tween } from "./EffectParts"
+
+-- The burst where a knockback launches, as in the original game (EffectsModule.kbeffect): two
+-- swirls thrown forward, a spray of streaks, spinning discs, and a shake for a camera close by.
+-- Each client plays it itself from the knockback's path (KnockbackSmooth)
+
+const RunService = game:GetService("RunService")
+
+-- Not drawn further than this from the camera
+const EFFECT_RANGE = 650
+-- The shake: felt within SHAKE_RANGE of the swirl, as the original's CameraShakeInPart
+const SHAKE_RANGE = 50
+const SHAKE_MAGNITUDE = 20
+const SHAKE_ROUGHNESS = 10
+const SHAKE_FADE_IN = 0.05
+const SHAKE_FADE_OUT = 0.2
+const SHAKE_POSITION = Vector3.new(0.25, 0.35, 0.25)
+const SHAKE_ROTATION = Vector3.new(0.5, 0.25, 1)
+const STREAKS = 12
+
+function Shake() {
+    const Item = StartShake(SHAKE_MAGNITUDE, SHAKE_ROUGHNESS, SHAKE_FADE_IN, SHAKE_POSITION, SHAKE_ROTATION)
+    task.delay(SHAKE_FADE_IN, StopShake, Item, SHAKE_FADE_OUT)
+}
+
+-- At is where it launches, looking the way it flies
+export function PlayKnockbackEffect(At: CFrame, Color?: Color3) {
+    const Camera = workspace.CurrentCamera
+    if((Camera.CFrame.Position - At.Position).Magnitude > EFFECT_RANGE) return
+    const Tint = Color ?? Color3.new(1, 1, 1)
+    const Swirl = GetTemplate(["Swirl"])
+    const Whirl = GetTemplate(["WindEffects", "Whirl"])
+    const Disc = GetTemplate(["Disc"])
+    const Slash = GetTemplate(["Combat", "SlashEffect"])
+    const Thing = GetTemplate(["Combat", "Thing"])
+
+    -- Two swirls, thrown forward as they widen and fade
+    if(Swirl) {
+        const Part = Spawn(Swirl, 1)
+        Part.Transparency = 0.85
+        Part.Size = Vector3.new(20, 19, 20)
+        Part.CFrame = At * CFrame.new(0, 0, -5) * CFrame.Angles(math.pi / 2, 0, 0)
+        Tween(Part, 0.8, { Transparency: 1, CFrame: Part.CFrame * CFrame.new(0, -13, 0) * CFrame.Angles(0, -math.pi, 0), Size: Vector3.new(28, 25, 28) })
+        if((Camera.CFrame.Position - Part.Position).Magnitude <= SHAKE_RANGE) Shake()
+    } else if((Camera.CFrame.Position - At.Position).Magnitude <= SHAKE_RANGE) {
+        Shake()
+    }
+    if(Whirl) {
+        const Part = Spawn(Whirl, 1)
+        Part.Transparency = 0.85
+        Part.Size = Vector3.new(13, 12, 13)
+        Part.CFrame = At * CFrame.new(0, 0, -2) * CFrame.Angles(math.pi / 2, 0, 0)
+        Tween(Part, 0.8, { Transparency: 1, CFrame: Part.CFrame * CFrame.new(0, -3, 0) * CFrame.Angles(0, -math.pi, 0), Size: Vector3.new(13, 15, 13) })
+    }
+
+    -- Streaks shot out every way from where it was hit
+    const Random_ = Random.new()
+    for(_ = 1, STREAKS) {
+        const UseSlash = math.random(1, 3) == 3
+        const Streak = UseSlash ? Slash : Thing
+        if(not Streak) continue
+        const Part = Spawn(Streak, 1)
+        Part.Color = Tint
+        Part.Transparency = UseSlash ? 0.5 : 0.25
+        Part.Size = UseSlash ? Vector3.new(5.23, 1.097, 1.86) : Vector3.new(0.5, 0.5, 8)
+        const Way = Vector3.new(Random_:NextNumber(-1, 1), Random_:NextNumber(-1, 1), Random_:NextNumber(-1, 1))
+        const From = At.Position
+        Part.CFrame = CFrame.new(From, From + Way * 2)
+        Tween(Part, 0.45, { CFrame: CFrame.new(From, From + Way) * CFrame.new(0, 0, -12), Size: Vector3.new(0.5, 0.5, 15) }, Enum.EasingStyle.Quint)
+        task.delay(0.1, () => Tween(Part, 0.2, { Transparency: 1 }))
+    }
+
+    -- Discs opening out at random angles, turning as they go
+    if(Disc) {
+        for(i = 1, 4, 0.75) {
+            const Part = Spawn(Disc, 0.3)
+            Part.Color = Tint
+            Part.Transparency = 0.5
+            Part.Size = Vector3.new(0.5, i * 2, i * 2)
+            const Spin = () => CFrame.Angles(Random_:NextNumber(0, math.pi * 2), Random_:NextNumber(0, math.pi * 2), Random_:NextNumber(0, math.pi * 2))
+            Part.CFrame = At * Spin()
+            Tween(Part, 0.2, { Size: Vector3.new(0.5, i * 25, i * 25), Transparency: 1 })
+            const Until = os.clock() + 0.2
+            const Connection = RunService.RenderStepped:Connect(function() {
+                if(os.clock() >= Until or Part.Parent == nil) {
+                    Connection:Disconnect()
+                    return
+                }
+                Part.CFrame = At * Spin()
+            })
+        }
+    }
+}

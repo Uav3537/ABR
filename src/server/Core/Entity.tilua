@@ -1,0 +1,305 @@
+import { BaseStats, CanHit as CanHitStats, ClassStats, DUMMY_CLASS, EntityStats, MAX_ULT } from "../../shared/Classes/Stats"
+import { HasHealth } from "../../shared/State/Health"
+import { EntityId } from "../../shared/State/EntityState"
+import { DisplayGui, SetAsset } from "../../shared/Common/NameTag"
+import { ClassInfos, Classes, RealStat } from "../../shared/Classes/ClassConfig"
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { FireAll, FireClient } from "./ClientSend"
+
+const Players = game:GetService("Players")
+const ServerStorage = game:GetService("ServerStorage")
+const RunService = game:GetService("RunService")
+const PhysicsService = game:GetService("PhysicsService")
+
+-- Characters and dummies pass through one another: each of their parts is in this group, which
+-- doesn't collide with itself. The floor, walls and the rest still stop them
+const ENTITY_GROUP = "Entities"
+PhysicsService:RegisterCollisionGroup(ENTITY_GROUP)
+PhysicsService:CollisionGroupSetCollidable(ENTITY_GROUP, ENTITY_GROUP, false)
+-- What effects throw about loose (shared/Effects/ImpactEffect's chunks): they bounce on the
+-- map, never on a character or on one another
+const EFFECT_GROUP = "Effects"
+PhysicsService:RegisterCollisionGroup(EFFECT_GROUP)
+PhysicsService:CollisionGroupSetCollidable(EFFECT_GROUP, ENTITY_GROUP, false)
+PhysicsService:CollisionGroupSetCollidable(EFFECT_GROUP, EFFECT_GROUP, false)
+
+function JoinGroup(Part: Instance) {
+    if(Part:IsA("BasePart")) Part.CollisionGroup = ENTITY_GROUP
+}
+
+-- An entity is a Model in one of workspace.Entities' folders: every part of it can be hit
+-- (shared/Common/Hitbox). Its stats are kept here, by the Model, and sent to every client
+-- through the bridge
+
+type EntityRecord = {
+    Id: string,
+    Model: Model,
+    -- What is sent: Stats are the real table, never a proxy, as a remote sends only what a
+    -- table really holds
+    Data: EntityStats,
+    Display: DisplayGui,
+    -- The player whose character it is, who is also sent their own Update
+    Owner: Player | nil,
+}
+
+const Records: { [Model]: EntityRecord } = {}
+-- Which Model holds each id now: a new character can take its id before the old one is gone
+const ById: { [string]: Model } = {}
+-- Changed since the last Heartbeat, sent then, once each
+const Dirty: { [Model]: boolean } = {}
+
+const EntitiesFolder = workspace:WaitForChild("Entities")
+
+-- One of the folders under workspace.Entities, made when the place has none
+export function GetEntityFolder(Name: string): Folder {
+    const Found = EntitiesFolder:FindFirstChild(Name)
+    if(Found and Found:IsA("Folder")) return Found
+    const Folder = Instance.new("Folder")
+    Folder.Name = Name
+    Folder.Parent = EntitiesFolder
+    return Folder
+}
+
+-- Health is the stats' alone: the Humanoid is kept from dying, or falling apart, on its own.
+-- A player's character is simulated by its own client, which does the same (Controller)
+function KeepHumanoid(Model: Model) {
+    const Humanoid = Model:FindFirstChildOfClass("Humanoid")
+    if(not Humanoid) return
+    Humanoid.BreakJointsOnDeath = false
+    Humanoid.RequiresNeck = false
+    Humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+}
+
+function Unregister(Model: Model) {
+    const Record = Records[Model]
+    if(not Record) return
+    Records[Model] = nil
+    -- What changed last (a death's cutscene let go) still reaches the owner, whose UI goes by it
+    if(Dirty[Model] and Record.Owner and Record.Data.Class ~= DUMMY_CLASS) FireClient(Record.Owner, "Update", Record.Data as ClassStats)
+    Dirty[Model] = nil
+    -- A new character under the same id has already been sent
+    if(ById[Record.Id] ~= Model) return
+    ById[Record.Id] = nil
+    FireAll("EntityRemove", Record.Id)
+}
+
+-- Puts Model in Folder and makes it an entity. SetAsset has given it its Display
+export function Register(Model: Model, Folder: Folder, Data: EntityStats, Display: DisplayGui, Owner?: Player) {
+    Model.Parent = Folder
+    const Id = EntityId(Model) as string
+    const Record = { Id: Id, Model: Model, Data: Data, Display: Display, Owner: Owner }
+    Records[Model] = Record
+    ById[Id] = Model
+    KeepHumanoid(Model)
+    -- Every part, and any added later (what it wears, what it holds)
+    for(const [_, Part] of ipairs(Model:GetDescendants())) JoinGroup(Part)
+    const Joining = Model.DescendantAdded:Connect(JoinGroup)
+    -- Its Display's bars are drawn by each client, from what is sent (shared/UIs/DisplayBars)
+    FireAll("EntityUpdate", Id, Data)
+
+    const Connection = Model.AncestryChanged:Connect(function() {
+        if(Model:IsDescendantOf(Folder)) return
+        Connection:Disconnect()
+        Joining:Disconnect()
+        Unregister(Model)
+    })
+}
+
+export function GetEntity(Model: Model | nil): EntityStats | nil {
+    if(not Model) return nil
+    return Records[Model]?.Data
+}
+
+-- Whether Attacker can hit Victim at all (shared/Classes/Stats' CanHit): both entities, and
+-- not kept apart by a 1v1. Every skill and swing leaves out what this says no to, before it
+-- deals, stuns or knocks back anything
+export function CanHit(Attacker: Model, Victim: Model): boolean {
+    const From = GetEntity(Attacker)
+    const To = GetEntity(Victim)
+    if(not From or not To) return false
+    return CanHitStats(Attacker, From.Stats, Victim, To.Stats)
+}
+
+-- An entity whose health is gone, KR counted. Not being an entity yet (a character still
+-- loading) is not dead
+export function IsDead(Model: Model | nil): boolean {
+    const Data = GetEntity(Model)
+    return Data ~= nil and not HasHealth(Data.Stats)
+}
+
+-- What hears of an entity's health running out (server/Core/Death). Kept here, which needs
+-- nothing, so what takes health (server/Combat/Damage) doesn't load what a death does
+const DiedListeners: ((Model: Model) => void)[] = []
+
+export function OnDied(Listener: (Model: Model) => void) {
+    DiedListeners:push(Listener)
+}
+
+-- Called by whatever has just taken the last of Model's health: each listener runs in a thread
+-- of its own, so none holds up the hit
+export function Died(Model: Model) {
+    for(const Listener of DiedListeners) task.spawn(Listener, Model)
+}
+
+-- Sent, and drawn, at the next Heartbeat. Whatever changes an entity's Stats calls this
+export function MarkChanged(Model: Model | nil) {
+    if(Model and Records[Model]) Dirty[Model] = true
+}
+
+export function EachEntity(Callback: (Model: Model, Data: EntityStats) => void) {
+    for(const [Model, Record] of pairs(Records)) {
+        Callback(Model, Record.Data)
+    }
+}
+
+-- Every entity there is, for a player who has just joined
+export function SyncTo(Player: Player) {
+    const List: { Id: string, Data: EntityStats }[] = []
+    for(const [_, Record] of pairs(Records)) {
+        List:push({ Id: Record.Id, Data: Record.Data })
+    }
+    FireClient(Player, "EntitySync", List)
+}
+
+RunService.Heartbeat:Connect(function() {
+    for(const [Model, _] of pairs(Dirty)) {
+        Dirty[Model] = nil
+        const Record = Records[Model]
+        if(not Record) continue
+        FireAll("EntityUpdate", Record.Id, Record.Data)
+        if(Record.Owner and Record.Data.Class ~= DUMMY_CLASS) FireClient(Record.Owner, "Update", Record.Data as ClassStats)
+    }
+})
+
+-- Dummies: templates in ServerStorage.Dummys, each put where it sits, as it was
+-- placed in Studio. They come with no Display: that is given here, as for a player
+const DUMMY_STATS: BaseStats = {
+    Health: 100,
+    MaxHealth: 100,
+    -- Full, and never spent: a knockback's lying time goes by Mana / MaxMana (server/Combat/Knockback)
+    Mana: 100,
+    MaxMana: 100,
+    Stamina: 0,
+    MaxStamina: 0,
+    Ult: 0,
+    MaxUlt: MAX_ULT,
+    Attack: 0,
+    -- A hit is divided by Defense / 100 (server/Combat/Damage): 100 takes it as it is
+    Defense: 100,
+    ShownAttack: 0,
+    ShownDefense: 100,
+    KR: 0,
+    Dodge: 0,
+    MaxDodge: 0,
+    Stunned: false,
+    HitStunned: false,
+    Hanging: false,
+    Knockbacked: false,
+    Invulnerable: false,
+    Cutscene: false,
+    Heavy: false,
+}
+
+const DummyFolder = GetEntityFolder("Dummys")
+
+-- A name no other dummy holds, so its id and its path (how the bridge sends an Instance) are its own
+function FreeDummyName(Base: string): string {
+    let Name = Base
+    let Index = 1
+    while(DummyFolder:FindFirstChild(Name) or ById[`${DummyFolder.Name}/${Name}`]) {
+        Index += 1
+        Name = `${Base}${Index}`
+    }
+    return Name
+}
+
+-- What a dummy starts with, by its template's name:
+--   named after a playable class (Sans): that class's stats, real and shown, as a player of it starts
+--   "<n>DefenseDummy": the plain dummy's, with Defense n
+--   any other: the plain dummy's
+function DummyStats(Name: string): BaseStats {
+    const Stats = table.clone(DUMMY_STATS)
+    if(table.find(Classes, Name) ~= nil) {
+        const Class = ClassInfos[Name as typeof Classes[number]]
+        const Info = RealStat(Class, 1)
+        Stats.Health = Info.Health
+        Stats.MaxHealth = Info.Health
+        Stats.Mana = Info.Mana
+        Stats.MaxMana = Info.Mana
+        Stats.Stamina = Info.Stamina
+        Stats.MaxStamina = Info.Stamina
+        Stats.Attack = Info.Attack
+        Stats.Defense = Info.Defense
+        Stats.ShownAttack = Class.Shown[1].Attack
+        Stats.ShownDefense = Class.Shown[1].Defense
+        Stats.Dodge = Info.Dodge
+        Stats.MaxDodge = Info.Dodge
+        return Stats
+    }
+    -- string.match comes back as its captures in an array (or nil), not the capture itself
+    const Captures = string.match(Name, "^(%d+)DefenseDummy$")
+    const Defense = Captures ? tonumber(Captures[1]) : nil
+    if(Defense ~= nil) {
+        Stats.Defense = Defense
+        Stats.ShownDefense = Defense
+    }
+    return Stats
+}
+
+-- The class each dummy named after one (its template's name) is: it goes through that class's
+-- phases as a player of it does (server/Handler). Each goes once its Model is destroyed
+const DummyClasses: { [Model]: typeof Classes[number] } = InstanceMap()
+
+-- The class Dummy is named after, if it is one such dummy
+export function DummyClassOf(Dummy: Model): typeof Classes[number] | nil {
+    return DummyClasses[Dummy]
+}
+
+-- At: where it goes; left out, where its template sits
+export function SpawnDummy(Template: Model, At?: CFrame): Model {
+    const Dummy = Template:Clone()
+    Dummy.Name = FreeDummyName(Template.Name)
+    if(At) Dummy:PivotTo(At)
+    const Display = SetAsset(Dummy)
+    const Stats = DummyStats(Template.Name)
+    const Class = Classes:find((Name) => Name == Template.Name)
+    if(Class ~= nil) DummyClasses[Dummy] = Class
+    Register(Dummy, DummyFolder, { Class: DUMMY_CLASS, Stats: Stats }, Display)
+    -- Kept the server's, so what moves it here (a knockback) isn't fought by a nearby client.
+    -- Not CanSetNetworkOwnership: it gives two values, which come here as a table, always
+    -- true. Anchored, or welded to what is, is what it refuses
+    const Root = Dummy:FindFirstChild("HumanoidRootPart")
+    if(Root and Root:IsA("BasePart") and not Root:IsGrounded()) Root:SetNetworkOwner(nil)
+    return Dummy
+}
+
+-- The first dummies are laid out as their templates are, that layout's center put on
+-- workspace.Map.DummysCenter: each goes to Center * (its pivot seen from the layout's center),
+-- so the part's rotation turns the whole layout, and each dummy with it
+const Templates = ServerStorage:WaitForChild("Dummys")
+const DummysCenter = workspace:WaitForChild("Map"):WaitForChild("DummysCenter") as BasePart
+const FirstTemplates: Model[] = []
+for(const [_, Template] of ipairs(Templates:GetChildren())) {
+    if(Template:IsA("Model")) table.insert(FirstTemplates, Template)
+}
+if(FirstTemplates.length > 0) {
+    -- Middle of the templates' pivots on each axis, unturned: the layout's own frame
+    let Low = FirstTemplates[1]:GetPivot().Position
+    let High = Low
+    for(const [_, Template] of ipairs(FirstTemplates)) {
+        const Position = Template:GetPivot().Position
+        Low = Low:Min(Position)
+        High = High:Max(Position)
+    }
+    const Layout = CFrame.new((Low + High) / 2)
+    -- Read once, now: the part may be loose and move afterwards
+    const Center = DummysCenter.CFrame
+    for(const [_, Template] of ipairs(FirstTemplates)) {
+        task.spawn(SpawnDummy, Template, Center * Layout:ToObjectSpace(Template:GetPivot()))
+    }
+}
+
+Players.PlayerAdded:Connect(SyncTo)
+for(const [_, Player] of ipairs(Players:GetPlayers())) {
+    SyncTo(Player)
+}

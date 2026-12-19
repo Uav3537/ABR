@@ -1,0 +1,91 @@
+import { FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { GetConfig } from "../../Classes/ClassConfig"
+import { AnimatorOf, CloneStandIn } from "../../Effects/Cutscene"
+import { SayOver } from "../../Effects/Speech"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FADE_HALF, FADE_ON, HEAL_AT, LIFE, SPEED } from "./OverwriteHealTimeline"
+
+-- XTFrisk's Overwrite1 (the original's Overwrite Heal) as each client sees it (server/Skills/
+-- XTFrisk/Heal): his friend stand-in (server/Core/StandIn, R6) on him, its root on his, playing
+-- the original's heal (Overwrite/Heal) as it fades out, as the original's friend did (seen live,
+-- 2026-12-18); as he is healed he says LINE (the original's, in his chat colour and sound). The heal
+-- itself is server/Combat/Heal's, drawn by shared/Effects/HealEffect as every heal is. Called off
+-- (SkillCancel), the friend is gone at once and nothing is said
+
+const RunService = game:GetService("RunService")
+
+const LINE = "Hehee.."
+-- How long to wait for the stand-in to reach this client before going without it
+const STAND_IN_WAIT = 2
+
+-- How see-through the friend is T seconds in
+function FadeAt(T: number): number {
+    if(T < FADE_HALF) return 0.5 * math.max(T, 0) / FADE_HALF
+    if(T < FADE_ON) return 0.5
+    return math.min(0.5 + 0.5 * (T - FADE_ON) / (LIFE - FADE_ON), 1)
+}
+
+-- Character's Overwrite1, Id's, started at StartedAt (the server's time), with the stand-in
+-- StandInName ("" for none) at Scale, in his Phase
+export function PlayOverwriteHeal(Id: number, Character: Model, StartedAt: number, StandInName: string, Scale: number, Phase: number) {
+    let Done = false
+    let Friend: Model | nil = nil
+    let Follow: RBXScriptConnection | nil = nil
+    const Stop = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        Follow?:Disconnect()
+        Friend?:Destroy()
+    }
+    OnCancel(Id, Stop)
+    task.delay(math.max(StartedAt + LIFE - workspace:GetServerTimeNow(), 0), Stop)
+
+    -- What he says as he is healed, unless called off before
+    task.delay(math.max(StartedAt + HEAL_AT - workspace:GetServerTimeNow(), 0), () => {
+        if(Done or Character.Parent == nil) return
+        const Chat = GetConfig("XTFrisk", Phase)?.Chat
+        if(Chat) SayOver(Character, LINE, Chat.Color, Chat.Sound)
+    })
+
+    task.spawn(() => {
+        const Root = Character:FindFirstChild("HumanoidRootPart") as BasePart | nil
+        if(not Root) return
+        const Model = CloneStandIn(StandInName, Scale, Root.CFrame, STAND_IN_WAIT, () => Done)
+        if(not Model) return
+        if(Done) {
+            Model:Destroy()
+            return
+        }
+        Friend = Model
+        const FriendRoot = Model.PrimaryPart as BasePart
+        -- What fades: every part that shows, and the face
+        const Parts: BasePart[] = []
+        const Decals: Decal[] = []
+        for(const [_, Item] of ipairs(Model:GetDescendants())) {
+            if(Item:IsA("BasePart") and Item ~= FriendRoot) Parts:push(Item)
+            else if(Item:IsA("Decal")) Decals:push(Item)
+        }
+        const Draw = () => {
+            const Elapsed = workspace:GetServerTimeNow() - StartedAt
+            if(Root.Parent ~= nil) FriendRoot.CFrame = Root.CFrame
+            const Fade = FadeAt(Elapsed)
+            for(const Part of Parts) Part.Transparency = Fade
+            for(const Decal of Decals) Decal.Transparency = Fade
+        }
+        Draw()
+        Model.Parent = EffectsFolder
+        Follow = RunService.RenderStepped:Connect(Draw)
+
+        const Anim = FindPath(FindClassFolder("Animations", "XTFrisk", Phase), "Overwrite/Heal")
+        const Animator = AnimatorOf(Model)
+        if(Anim and Anim:IsA("Animation") and Animator) {
+            const Track = Animator:LoadAnimation(Anim)
+            Track.Priority = Enum.AnimationPriority.Action
+            Track.Looped = false
+            Track:Play(0, 1, SPEED)
+            Track.TimePosition = math.max(workspace:GetServerTimeNow() - StartedAt, 0) * SPEED
+        }
+    })
+}

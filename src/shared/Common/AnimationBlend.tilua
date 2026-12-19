@@ -1,0 +1,20 @@
+-- How tracks of the same priority mix, as in the original game. There the latest played track
+-- of a priority takes it over: the ones under it show only as much as it is still fading in.
+-- This place blends them by weight instead (Roblox's weighted blending, which the original's old
+-- place predates), so a swing played over the one before came out half of each: measured on
+-- both (2026-11-28), the original's Combo1 and Combo2 together posed as the one played last,
+-- this place's as their average.
+--
+-- Played through here, a track fades every other one of its priority on the same Animator to
+-- nothing over the same fade it comes in with, so the weights add up as the original's do. Those
+-- go on playing (their time runs on, they end by themselves), only unseen
+
+-- Track, on Animator, played over everything else of its priority, fading in over Fade at
+-- Weight and Speed
+export function PlayOver(Animator: Animator, Track: AnimationTrack, Fade: number = 0.1, Weight: number = 1, Speed: number = 1) {
+    const Priority = Track.Priority
+    for(const [_, Other] of ipairs(Animator:GetPlayingAnimationTracks())) {
+        if(Other ~= Track and Other.Priority == Priority) Other:AdjustWeight(0, Fade)
+    }
+    Track:Play(Fade, Weight, Speed)
+}

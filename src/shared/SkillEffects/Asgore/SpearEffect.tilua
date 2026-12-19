@@ -1,0 +1,282 @@
+import { MovesFolder } from "../../Common/Folders"
+import { InstanceMap } from "../../Common/InstanceMap"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- Thrown weapons as each client sees them: Asgore's Spears, and GTFrisk's sword (Hate2). The
+-- server only says where each starts, how fast it flies and when (server/Skills/Asgore/
+-- Spear): the model is cloned and moved here, every frame, so it moves smoothly. Its hits are the
+-- server's alone, which tells every client where it stopped
+
+const RunService = game:GetService("RunService")
+
+-- What a thrown weapon looks like, by the Look the server sends:
+--   Held: the Model in the thrower that holds it, hidden while it is away
+--   Mesh: that Model's part the thrown one is a copy of
+--   Template: Assets.Models.<Template> (the Model, or the mesh alone), for a thrower without one
+--   Rotation: turns the mesh's own axes onto the way it flies (-Z of where it faces)
+type Look = { Held: string, Mesh: string, Template: string[], Rotation: CFrame }
+const LOOKS: { [string]: Look } = {
+    -- Asgore's spear (server/Skills/Asgore/HeldSpear), its long axis along Y
+    Spear: { Held: "Spear", Mesh: "Spear", Template: ["Asgore", "Spear"], Rotation: CFrame.Angles(-math.pi / 2, 0, 0) },
+    -- GTFrisk's sword (server/Skills/GTFrisk/Weapons), its blade's tip along its +Z
+    GTSword: { Held: "GTSword", Mesh: "Sword", Template: ["GTFrisk", "GTSword"], Rotation: CFrame.Angles(0, math.pi, 0) },
+}
+
+-- The thrown mesh: Thrower's own held one when it has it, so the thrown one looks as it did in
+-- the hand, else the one in Assets.Models. Until Studio has that, none is drawn (its hits are the
+-- server's all the same)
+function GetHeld(Thrower: Model | nil, Look: Look): BasePart | nil {
+    const Found = Thrower?:FindFirstChild(Look.Held)?:FindFirstChild(Look.Mesh)
+    if(Found and Found:IsA("BasePart")) return Found
+    return nil
+}
+
+function GetTemplate(Held: BasePart | nil, Look: Look): PVInstance | nil {
+    if(Held) return Held
+    let Found: Instance | nil = AssetModels
+    for(const Name of Look.Template) Found = Found?:FindFirstChild(Name)
+    const Mesh: Instance | nil = Found and Found:IsA("Model") ? Found:FindFirstChild(Look.Mesh) : Found
+    if(Mesh and Mesh:IsA("PVInstance")) return Mesh
+    return nil
+}
+
+-- It leaves the hand over this long: from where the held one was to its path, so it doesn't jump
+const HANDOVER_TIME = 0.08
+
+-- Each character's held spear hidden by a throw: the latest throw's, which alone brings it back
+const Hidden: { [Model]: number } = {}
+
+-- What on the held spear burns while it is lit (server/Skills/Asgore/FireCharge). The
+-- bursts, trails and highlight are left as they are: what the original shows lit wasn't seen
+const LIT_EFFECTS: { [string]: boolean } = { Fire: true, FirePerm: true, FirePerm2: true, FireWall: true }
+-- Each character whose spear is lit, as the server last said
+const Lit: { [Model]: boolean } = InstanceMap()
+
+function IsLitEffect(Child: Instance): boolean {
+    return Child:IsA("ParticleEmitter") and LIT_EFFECTS[Child.Name] == true
+}
+
+-- Its held spear's fire as it should be now: burning while lit, unless a throw hides it
+function ApplyLit(Character: Model) {
+    const Spear = Character:FindFirstChild("Spear")
+    if(not Spear) return
+    const On = Lit[Character] == true and Hidden[Character] == nil
+    for(const [_, Child] of ipairs(Spear:GetDescendants())) {
+        if(IsLitEffect(Child)) (Child as ParticleEmitter).Enabled = On
+    }
+}
+
+-- The server lit Character's spear (On) or it went out
+export function SetSpearLit(Character: Model, On: boolean) {
+    Lit[Character] = On ? true : nil
+    ApplyLit(Character)
+}
+
+-- What brings back each character's hidden held weapon, faded in over ShowTime: the latest
+-- throw's alone
+const Reveals: { [Model]: (ShowTime: number) => void } = InstanceMap()
+-- Every hiding's own token, never given twice
+let LastToken = 0
+
+-- Hides Character's held weapon (Look's: its parts, and everything it gives off) for HideFor
+-- seconds, then fades it back in over ShowTime, as the original summons the next
+function HideHeld(Character: Model, Look: Look, HideFor: number, ShowTime: number) {
+    const Weapon = Character:FindFirstChild(Look.Held)
+    if(not Weapon) return
+    LastToken += 1
+    const Token = LastToken
+    Hidden[Character] = Token
+    const Parts: BasePart[] = []
+    const Effects: (ParticleEmitter | Trail | Beam | Highlight)[] = []
+    for(const [_, Child] of ipairs(Weapon:GetDescendants())) {
+        if(Child:IsA("BasePart")) {
+            Parts:push(Child)
+            Child.LocalTransparencyModifier = 1
+        } else if(IsLitEffect(Child)) {
+            -- Its fire goes out with it and comes back as the spear is lit then (ApplyLit), so
+            -- going out meanwhile isn't undone
+            (Child as ParticleEmitter).Enabled = false
+        } else if(Child:IsA("ParticleEmitter") or Child:IsA("Trail") or Child:IsA("Beam") or Child:IsA("Highlight")) {
+            -- Only what is on now, so it is put back as it was
+            if(Child.Enabled) {
+                Effects:push(Child)
+                Child.Enabled = false
+            }
+        }
+    }
+    let Revealed = false
+    const Reveal = (Time: number) => {
+        if(Revealed or Hidden[Character] ~= Token) return
+        Revealed = true
+        Reveals[Character] = nil
+        task.spawn(function() {
+            const From = os.clock()
+            while(Hidden[Character] == Token and Weapon.Parent ~= nil) {
+                const Alpha = Time > 0 ? math.clamp((os.clock() - From) / Time, 0, 1) : 1
+                for(const Part of Parts) Part.LocalTransparencyModifier = 1 - Alpha
+                if(Alpha >= 1) break
+                RunService.RenderStepped:Wait()
+            }
+            if(Hidden[Character] ~= Token) return
+            Hidden[Character] = nil
+            for(const Effect of Effects) Effect.Enabled = true
+            ApplyLit(Character)
+        })
+    }
+    Reveals[Character] = Reveal
+    task.delay(HideFor, Reveal, ShowTime)
+}
+
+-- Brings Character's hidden held weapon back now, faded in over ShowTime, rather than when its
+-- throw said (GTFrisk's Hate2: back in hand as he is put behind the one it hit)
+export function ShowHeld(Character: Model, ShowTime: number) {
+    Reveals[Character]?.(ShowTime)
+}
+
+type Flying = {
+    Model: PVInstance,
+    -- Turns its mesh onto the way it flies (its Look's)
+    Rotation: CFrame,
+    -- Where it started, facing the way it flies, and how fast (studs a second)
+    Start: CFrame,
+    Speed: number,
+    -- In GetServerTimeNow: a late packet only skips the start
+    StartedAt: number,
+    Lifetime: number,
+    -- How far it flies before the map stops it, where it stays until it is gone
+    Reach: number,
+    -- Where it was in the hand as it was thrown, left over HANDOVER_TIME; nil for none
+    Hand: CFrame | nil,
+    -- Its parts' own transparency, faded from to clear
+    Looks: { Part: BasePart, Transparency: number }[],
+    -- Set once the server stops it in someone: the part it stays held to, where it is from
+    -- that part, when (os.clock()), and how long it stays, then fades
+    Stuck: BasePart | nil,
+    Relative: CFrame | nil,
+    StoppedAt: number,
+    StuckTime: number,
+    StuckFadeTime: number,
+}
+
+const Spears: { [number]: Flying } = {}
+let Connection: RBXScriptConnection | nil = nil
+
+function Remove(Id: number) {
+    const Spear = Spears[Id]
+    if(not Spear) return
+    Spears[Id] = nil
+    Spear.Model:Destroy()
+    if(next(Spears) == nil and Connection) {
+        Connection:Disconnect()
+        Connection = nil
+    }
+}
+
+function SetFade(Spear: Flying, Alpha: number) {
+    for(const Look of Spear.Looks) {
+        Look.Part.Transparency = Look.Transparency + (1 - Look.Transparency) * Alpha
+    }
+}
+
+function Place(Spear: Flying, At: CFrame) {
+    Spear.Model:PivotTo(At * Spear.Rotation)
+}
+
+function Step() {
+    const Now = workspace:GetServerTimeNow()
+    const Clock = os.clock()
+    for(const [Id, Spear] of pairs(Spears)) {
+        if(Spear.Model.Parent == nil) {
+            Remove(Id)
+            continue
+        }
+        const Stuck = Spear.Stuck
+        if(Stuck) {
+            const Since = Clock - Spear.StoppedAt
+            const Alpha = Since <= Spear.StuckTime ? 0 : (Spear.StuckFadeTime > 0 ? (Since - Spear.StuckTime) / Spear.StuckFadeTime : 1)
+            if(Stuck.Parent == nil or Alpha >= 1) {
+                Remove(Id)
+                continue
+            }
+            Place(Spear, Stuck.CFrame * (Spear.Relative as CFrame))
+            SetFade(Spear, Alpha)
+            continue
+        }
+        const Time = math.max(Now - Spear.StartedAt, 0)
+        if(Time >= Spear.Lifetime) {
+            Remove(Id)
+            continue
+        }
+        const Flown = math.min(Spear.Speed * Time, Spear.Reach)
+        const Path = (CFrame.new(Spear.Start.LookVector * Flown) * Spear.Start) * Spear.Rotation
+        if(Spear.Hand and Time < HANDOVER_TIME) {
+            const Alpha = Time / HANDOVER_TIME
+            Spear.Model:PivotTo(Spear.Hand:Lerp(Path, Alpha * (2 - Alpha)))
+        } else {
+            Spear.Model:PivotTo(Path)
+        }
+    }
+}
+
+-- A weapon the server threw, looking as LOOKS' LookName: Id is what its stop is sent with. With
+-- Thrower, the one it held: that leaves the hand, hidden there for HideFor and faded back in over
+-- ShowTime
+export function PlaySpear(Id: number, Start: CFrame, Speed: number, StartedAt: number, Lifetime: number, Reach: number, Thrower: Model | nil, HideFor: number, ShowTime: number, LookName: string) {
+    Remove(Id)
+    const Look = LOOKS[LookName]
+    if(not Look) return
+    const Held = GetHeld(Thrower, Look)
+    const Template = GetTemplate(Held, Look)
+    -- Where this client shows it in the hand now, taken before it is hidden
+    const Hand = Held ? Held.CFrame : nil
+    -- Copied before the held one is hidden, so it flies with what burns on it (a lit spear's fire)
+    const Model = Template ? Template:Clone() : nil
+    if(Thrower and Held) HideHeld(Thrower, Look, HideFor, ShowTime)
+    if(not Model) return
+    if(Model:IsA("BasePart")) Model.LocalTransparencyModifier = 0
+    const Looks: { Part: BasePart, Transparency: number }[] = []
+    const Parts: Instance[] = Model:GetDescendants()
+    Parts:push(Model)
+    for(const Child of Parts) {
+        if(not Child:IsA("BasePart")) continue
+        Looks:push({ Part: Child, Transparency: Child.Transparency })
+        Child.Anchored = true
+        Child.CanCollide = false
+        Child.CanQuery = false
+        Child.CanTouch = false
+    }
+    const Spear: Flying = {
+        Model: Model,
+        Rotation: Look.Rotation,
+        Start: Start,
+        Speed: Speed,
+        StartedAt: StartedAt,
+        Lifetime: Lifetime,
+        Reach: Reach,
+        Hand: Hand,
+        Looks: Looks,
+        Stuck: nil,
+        Relative: nil,
+        StoppedAt: 0,
+        StuckTime: 0,
+        StuckFadeTime: 0,
+    }
+    Model:PivotTo(Hand ?? Start * Look.Rotation)
+    Model.Parent = MovesFolder
+    Spears[Id] = Spear
+    if(not Connection) Connection = RunService.RenderStepped:Connect(Step)
+    Step()
+}
+
+-- The server stopped the Spear in someone: held to Stuck, Relative from it, for StuckTime,
+-- then fading out over FadeTime
+export function StopSpear(Id: number, Stuck: BasePart, Relative: CFrame, StuckTime: number, FadeTime: number) {
+    const Spear = Spears[Id]
+    if(not Spear) return
+    Spear.Stuck = Stuck
+    Spear.Relative = Relative
+    Spear.StoppedAt = os.clock()
+    Spear.StuckTime = math.max(StuckTime, 0)
+    Spear.StuckFadeTime = math.max(FadeTime, 0)
+    Place(Spear, Stuck.CFrame * Relative)
+}

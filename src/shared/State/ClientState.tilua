@@ -1,0 +1,73 @@
+import { ClassStats } from "../Classes/Stats"
+import type { ActionType, SkillKeyType } from "../Classes/ClassConfig"
+
+-- The latest the server sent; nil until the first Update
+export let State: ClassStats | nil = nil
+
+-- Fires after each Update, for whatever draws State
+export const StateChanged = Signal.new()
+
+-- Fires with a skill's page name and index, the keys it waits on, and for how many seconds,
+-- when the server opens them (server/Skills/Skills WaitForKey), for Controller to send the first pressed
+export const SkillKeysOpened = Signal.new<{ Page: string, Index: number, Keys: SkillKeyType[], Duration: number }>()
+
+-- Fires with how many pages on (-1 or 1 from a page key) when the player turns the skill page,
+-- for Pro to follow
+export const PageTurned = Signal.new<number>()
+
+-- Fires with the page shown, from 1, each time Pro shows another (SetPageIndex), as it opens too:
+-- Controller tells the server (its Page message)
+export const PageChanged = Signal.new<number>()
+
+-- Fires with an action (ClassConfig's ActionType) and whether it went down or up, when a button on
+-- the screen stands for its key (a skill's card in Pro): Controller takes it as the key itself
+export const ActionPressed = Signal.new<{ Action: ActionType, Down: boolean }>()
+
+-- Fires with the skill action (Skill1...) waiting on a touch in the world to be used, or nil when
+-- none is (MobileControls), for Pro to mark its card
+export const SkillArmed = Signal.new<ActionType | nil>()
+
+-- Fires when the server refused the block this client put up (server/Handler's Input), for
+-- Controller to let go of it
+export const BlockRefused = Signal.new()
+
+-- Fires with how long it lasts when the server pushes this client's own character (a clash, a
+-- hit, a block broken), for Controller to end its lunge: the lunge's BodyPosition would pull it
+-- back to the swing's goal, cancelling the push
+export const PushedByServer = Signal.new<number>()
+
+-- The server ended every cooldown of this client's character (SkillContext's Refill): the dash's, the
+-- teleport's and the jump's, which the Controller keeps itself, go too
+export const CooldownsEnded = Signal.new()
+
+-- The skill page Pro shows, from 1, which a skill key is sent with (Controller)
+export let PageIndex = 1
+
+export function SetPageIndex(Index: number) {
+    PageIndex = Index
+    PageChanged:Fire(Index)
+}
+
+-- Turns the page Pro shows to Index (from 1), if it isn't there already
+export function TurnToPage(Index: number) {
+    if(Index ~= PageIndex) PageTurned:Fire(Index - PageIndex)
+}
+
+-- State once it is the one for Pro: its class and phase are the ones the server put on it
+-- (server/UIs/Pro). Until the server's first Update for that character (or that phase) comes,
+-- State can still be the last one's (another class, another phase), so whatever a Pro opens
+-- goes by this, not State. Nil until then
+export function StateFor(Pro: Instance): ClassStats | nil {
+    if(not State) return nil
+    const Class = Pro:GetAttribute("Class")
+    if(Class ~= nil and State.Class ~= Class) return nil
+    const Phase = Pro:GetAttribute("Phase")
+    if(Phase ~= nil and State.Phase ~= Phase) return nil
+    return State
+}
+
+-- An import can't be assigned to, so client/Handler sets it through here
+export function SetState(Data: ClassStats) {
+    State = Data
+    StateChanged:Fire()
+}

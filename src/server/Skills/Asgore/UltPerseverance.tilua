@@ -1,0 +1,294 @@
+import type { UltScene } from "./Ult"
+import { BIND_TIME, HammerHit, NAIL_DRIVEN, NAIL_SPOTS, NAIL_STUCK, PERSEVERANCE_TIMES } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { BOUND_CHAIN, BOUND_FROM, BOUND_NAME, BOUND_NAILED } from "../../../shared/SkillEffects/Asgore/PerseveranceTether"
+import { CommonFolder } from "../../../shared/Common/AssetFolders"
+import { MovesFolder } from "../../../shared/Common/Folders"
+import { Smooth } from "../../../shared/Common/Math"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { IsDead } from "../../Core/Entity"
+import { HoldStun, Stun } from "../../Combat/Stun"
+import { PutOutline } from "../../Combat/Outline"
+import { HoldKnockbackImmune } from "../../Combat/KnockbackImmune"
+import { FootDepth, PlayHurtAnimation } from "../../Combat/Knockback"
+import { HoldByServer } from "../../Movement/Movement"
+import { AsgoreAnimation, AsgoreSound } from "./Animations"
+import { GroundUnder } from "./Geyser"
+import { PlaceCaster } from "./UltDetermination"
+
+-- The Soul Ult's Perseverance, on the server: chains whirled and thrown with the left hand bind
+-- both wrists and both ankles of the one pinned, pull it out of the ground and lay it on its back.
+-- The caster pitches four nails, which stick in the ground wide round it (NAIL_SPOTS), each chain's
+-- end with one; then leaps up and hurls a hammer down at each (its clients draw the hammers),
+-- driving it in, the last one hurting (NAIL_DAMAGE), and comes down behind its feet. From the end
+-- of the cutscene it lies there nailed down for BIND_TIME: stunned, held where it is by the server,
+-- and knockback immune (server/Combat/KnockbackImmune), so every hit still lands and deals its
+-- damage but none moves it, outlined in pink (OUTLINE_COLOR) all the while. Only its look is lying
+-- down: it is hit as one standing. Then the chains and nails go and it gets up, still stunned for
+-- AFTER_STUN as a hit stuns: a knockback meanwhile sends it flying as ever
+-- The chains are Perseverance's own (the ball tether's, shared/SkillEffects/Asgore/PerseveranceTether),
+-- drawn by every client between attachments made here: in its limbs, and in the caster's hand or
+-- the nails (a BOUND_NAME model in Workspace.Moves), during the cutscene and after
+
+-- As it comes out (UltScene.Hit), TrueDamage, as the last nail is driven in
+const NAIL_DAMAGE = 12
+-- The common outline (server/Combat/Outline) shown round it while it is nailed down
+const OUTLINE_COLOR = Color3.fromRGB(255, 100, 200)
+-- Let go, it stays stunned this long, a hit's stun: a knockback takes over from it
+const AFTER_STUN = 1
+-- The one pinned was sunk this deep (Ult's PIN_SINK)
+const PIN_SINK = 1.5
+-- Each chain's limb, in NAIL_SPOTS' order, and the end of it the chain is tied to (in the limb's
+-- space: R6 limbs are 2 tall)
+const LIMBS = ["Left Arm", "Right Arm", "Left Leg", "Right Leg"]
+const LIMB_END = Vector3.new(0, -1, 0)
+-- The leap: its top this far back from the root of the one laid down and this high over where the
+-- caster took off; it comes down this far back from that root
+const APEX_BACK = 3
+const APEX_UP = 12
+const LAND_BACK = 7
+-- A nail: this long and wide, its head this wide and thick
+const NAIL_LENGTH = 2.6
+const NAIL_WIDTH = 0.3
+const NAIL_HEAD = 0.75
+const NAIL_HEAD_THICK = 0.18
+const NAIL_COLOR = Color3.fromRGB(70, 66, 74)
+-- What every chain's attachment is called, in the limbs and the caster's hand
+const ATTACHMENT_NAME = "PerseveranceChain"
+
+const KnockbackAnims = CommonFolder("Animations"):WaitForChild("Knockback")
+const LayAnim = KnockbackAnims:WaitForChild<Animation>("Lay")
+const GetupAnim = KnockbackAnims:WaitForChild<Animation>("Getup")
+
+function Attach(Part: BasePart, At: Vector3): Attachment {
+    const Made = Instance.new("Attachment")
+    Made.Name = ATTACHMENT_NAME
+    Made.Position = At
+    Made.Parent = Part
+    return Made
+}
+
+-- A chain from From to To, for every client to draw (PerseveranceTether's bound chains): From
+-- is changed as the chain is nailed
+function MakeChain(From: Attachment, To: Attachment, Parent: Instance): ObjectValue {
+    const Chain = Instance.new("ObjectValue")
+    Chain.Name = BOUND_CHAIN
+    Chain.Value = To
+    const Start = Instance.new("ObjectValue")
+    Start.Name = BOUND_FROM
+    Start.Value = From
+    Start.Parent = Chain
+    Chain.Parent = Parent
+    return Chain
+}
+
+type Nail = { Shaft: BasePart, Head: BasePart, Floor: Vector3, Tied: Attachment }
+
+-- A nail standing in the ground at Floor, Out of it out
+function PlaceNail(Nail: Nail, Out: number) {
+    Nail.Shaft.CFrame = CFrame.new(Nail.Floor + Vector3.new(0, Out - NAIL_LENGTH / 2, 0)) * CFrame.Angles(0, 0, math.pi / 2)
+    Nail.Head.CFrame = CFrame.new(Nail.Floor + Vector3.new(0, Out, 0)) * CFrame.Angles(0, 0, math.pi / 2)
+}
+
+-- A nail stuck in the ground at Floor (NAIL_STUCK of it out), with the attachment its chain is tied
+-- to at its head
+function MakeNail(Floor: Vector3, Parent: Instance): Nail {
+    const Shaft = Instance.new("Part")
+    Shaft.Name = "Nail"
+    Shaft.Shape = Enum.PartType.Cylinder
+    Shaft.Size = Vector3.new(NAIL_LENGTH, NAIL_WIDTH, NAIL_WIDTH)
+    const Head = Instance.new("Part")
+    Head.Name = "Head"
+    Head.Shape = Enum.PartType.Cylinder
+    Head.Size = Vector3.new(NAIL_HEAD_THICK, NAIL_HEAD, NAIL_HEAD)
+    for(const Part of [Shaft, Head]) {
+        Part.Color = NAIL_COLOR
+        Part.Material = Enum.Material.Metal
+        Part.Anchored = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+    }
+    const Tied = Instance.new("Attachment")
+    Tied.Name = ATTACHMENT_NAME
+    Tied.Parent = Head
+    const Nail: Nail = { Shaft: Shaft, Head: Head, Floor: Floor, Tied: Tied }
+    PlaceNail(Nail, NAIL_STUCK)
+    Shaft.Parent = Parent
+    Head.Parent = Parent
+    return Nail
+}
+
+-- Nailed down from now for BIND_TIME (or until it dies or is gone): laid at LaidAt, stunned, held
+-- and knockback immune, its chains and nails (Model, Attachments) there until it gets up
+function NailDown(Target: Model, LaidAt: CFrame, Model: Model, Attachments: Attachment[]) {
+    const Root = Target:FindFirstChild("HumanoidRootPart")
+    const Remove = () => {
+        Model:Destroy()
+        for(const Attachment of Attachments) Attachment:Destroy()
+    }
+    if(not Root or not Root:IsA("BasePart") or IsDead(Target)) {
+        Remove()
+        return
+    }
+    const ReleaseHold = HoldByServer(Target, true)
+    Root.CFrame = LaidAt
+    const ReleaseStun = HoldStun(Target)
+    const ReleaseImmune = HoldKnockbackImmune(Target)
+    const RemoveOutline = PutOutline(Target, OUTLINE_COLOR)
+    PlayAnimation(Target, LayAnim, Enum.AnimationPriority.Action3, 0.1, "Hold", "Continue")
+    task.spawn(() => {
+        const Until = os.clock() + BIND_TIME
+        while(os.clock() < Until and Target.Parent ~= nil and Root.Parent ~= nil and not IsDead(Target)) {
+            task.wait(0.1)
+        }
+        Remove()
+        RemoveOutline()
+        ReleaseImmune()
+        ReleaseHold()
+        -- Stunned on as a hit stuns, now that a knockback moves it again
+        if(Target.Parent ~= nil and not IsDead(Target)) Stun(Target, AFTER_STUN)
+        ReleaseStun()
+        if(Target.Parent == nil or IsDead(Target)) return
+        StopAnimations(Target, [LayAnim], 0.1)
+        PlayAnimation(Target, GetupAnim, Enum.AnimationPriority.Action3, 0.1, "Fade", "Restart")
+    })
+}
+
+export function PlayPerseverance(Scene: UltScene) {
+    const From = Scene.Now()
+    const At = (Time: number) => From + Time
+    const Forward = Scene.Forward
+    const Character = Scene.Character
+    const Target = Scene.Target
+    const TargetRoot = Scene.Held.Root
+    const CasterRoot = Scene.Caster.Root
+    -- Out of the ground, on its back where it was pinned, facing the caster (its feet toward it)
+    const LaidAt = Scene.PinnedAt + Vector3.new(0, PIN_SINK, 0)
+    Scene.Stage("Perseverance", LaidAt, 0)
+
+    const ChainAnim = AsgoreAnimation("Fire/Ult", "ChainThrow")
+    const ThrowAnim = AsgoreAnimation("Fire/Ult", "Throw")
+    const TossAnim = AsgoreAnimation("Fire/Ult", "HammerToss")
+    const PinnedAnim = AsgoreAnimation("Fire/Ult", "Pinned")
+    const NailSound = AsgoreSound("Fire", "GroundHitHard")
+
+    -- The chains and nails, and the attachments in the two
+    const Model = Instance.new("Model")
+    Model.Name = BOUND_NAME
+    Model.Parent = MovesFolder
+    const Attachments: Attachment[] = []
+    let Finished = false
+    Scene.Cleanup = () => {
+        for(const Anim of [ChainAnim, ThrowAnim, TossAnim]) {
+            if(Anim) StopAnimations(Character, [Anim], 0.2)
+        }
+        const Remove = () => {
+            Model:Destroy()
+            for(const Attachment of Attachments) Attachment:Destroy()
+        }
+        -- Ended early: nothing is left of it
+        if(not Finished) {
+            StopAnimations(Target, [LayAnim], 0.1)
+            Remove()
+            return
+        }
+        -- Got to the end, NailDown (After) takes them over; should After not come (either left
+        -- as it ended), they still go
+        task.delay(BIND_TIME + 1, Remove)
+    }
+
+    -- Whirled over the head and thrown: round its wrists and ankles
+    if(ChainAnim) PlayAnimation(Character, ChainAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    if(not Scene.WaitUntil(At(PERSEVERANCE_TIMES.Bind))) return
+    const Hand = Character:FindFirstChild("Left Arm")
+    const Held = Hand and Hand:IsA("BasePart") ? Attach(Hand, LIMB_END) : nil
+    if(Held) Attachments:push(Held)
+    const Chains: (ObjectValue | nil)[] = []
+    for(const [Index, Name] of ipairs(LIMBS)) {
+        const Limb = Target:FindFirstChild(Name)
+        if(not Limb or not Limb:IsA("BasePart") or not Held) continue
+        const Tied = Attach(Limb, LIMB_END)
+        Attachments:push(Tied)
+        Chains[Index] = MakeChain(Held, Tied, Model)
+    }
+    const BindSound = AsgoreSound("Fire/Ult", "ChainBind")
+    if(BindSound and not Scene.Skipped()) PlaySound(BindSound, TargetRoot.Position)
+
+    -- Pulled out of the ground and laid on its back
+    if(not Scene.WaitUntil(At(PERSEVERANCE_TIMES.Lay))) return
+    if(PinnedAnim) StopAnimations(Target, [PinnedAnim], 0.1)
+    PlayAnimation(Target, LayAnim, Enum.AnimationPriority.Action3, 0.1, "Hold", "Restart")
+    Scene.Held.Path = nil
+    TargetRoot.CFrame = LaidAt
+
+    -- The nails pitched with the left hand (its clients draw them flying)
+    if(not Scene.WaitUntil(At(PERSEVERANCE_TIMES.NailThrow))) return
+    if(ThrowAnim) PlayAnimation(Character, ThrowAnim, Enum.AnimationPriority.Action3, 0.1, "None", "Restart")
+
+    -- Stuck in the ground wide round it, each chain's end with its nail
+    if(not Scene.WaitUntil(At(PERSEVERANCE_TIMES.NailLand))) return
+    const Nails: Nail[] = []
+    for(const [Index, Spot] of ipairs(NAIL_SPOTS)) {
+        const Where = (LaidAt * CFrame.new(Spot)).Position
+        const Nail = MakeNail(GroundUnder(Vector3.new(Where.X, Scene.Ground + 1.5, Where.Z)), Model)
+        Nails[Index] = Nail
+        const Link = Chains[Index]
+        const Start = Link?:FindFirstChild(BOUND_FROM)
+        if(Link and Start and Start:IsA("ObjectValue")) {
+            Start.Value = Nail.Tied
+            Link:SetAttribute(BOUND_NAILED, true)
+        }
+    }
+    -- None left in the hand
+    if(Held) Held:Destroy()
+
+    -- The leap: crouched, off the ground, hanging at its top as the hammers are hurled, then down
+    -- behind its feet
+    if(not Scene.WaitUntil(At(PERSEVERANCE_TIMES.Crouch))) return
+    if(ThrowAnim) StopAnimations(Character, [ThrowAnim], 0.15)
+    if(ChainAnim) StopAnimations(Character, [ChainAnim], 0.15)
+    if(TossAnim) PlayAnimation(Character, TossAnim, Enum.AnimationPriority.Action3, 0.1, "None", "Restart")
+    const Start = CasterRoot.CFrame
+    const Facing = (Position: Vector3) => CFrame.lookAt(Position, Position + Forward)
+    const Apex = Vector3.new(0, Start.Y + APEX_UP, 0) + Vector3.new(LaidAt.X, 0, LaidAt.Z) - Forward * APEX_BACK
+    const LandSpot = LaidAt.Position - Forward * LAND_BACK
+    const Landed = Vector3.new(LandSpot.X, GroundUnder(Vector3.new(LandSpot.X, Scene.Ground + 1.5, LandSpot.Z)).Y + FootDepth(Character, CasterRoot), LandSpot.Z)
+    const Times = PERSEVERANCE_TIMES
+    const FallFrom = HammerHit(Times.Hammers.length) - 0.1
+    Scene.Caster.Path = (Now: number) => {
+        const Since = Now - From
+        if(Since < Times.Jump) return Start
+        if(Since < Times.Apex) {
+            const Alpha = (Since - Times.Jump) / (Times.Apex - Times.Jump)
+            const Flat = Start.Position:Lerp(Apex, Alpha)
+            const Up = 1 - (1 - Alpha) * (1 - Alpha)
+            return Facing(Vector3.new(Flat.X, Start.Y + (Apex.Y - Start.Y) * Up, Flat.Z))
+        }
+        if(Since < FallFrom) return Facing(Apex)
+        const Alpha = math.clamp((Since - FallFrom) / (Times.Land - FallFrom), 0, 1)
+        const Flat = Apex:Lerp(Landed, Alpha)
+        return Facing(Vector3.new(Flat.X, Apex.Y + (Landed.Y - Apex.Y) * Alpha * Alpha, Flat.Z))
+    }
+
+    -- Each hammer drives its nail in as it lands
+    for(const [Index, Nail] of ipairs(Nails)) {
+        if(not Scene.WaitUntil(At(HammerHit(Index)))) return
+        PlaceNail(Nail, NAIL_DRIVEN)
+        if(NailSound and not Scene.Skipped()) PlaySound(NailSound, Nail.Floor)
+        if(Index == Nails.length) {
+            Scene.Hit(NAIL_DAMAGE)
+            PlayHurtAnimation(Target)
+        }
+    }
+
+    if(not Scene.WaitUntil(At(Times.Land))) return
+    Scene.Caster.Path = nil
+    const Down = Facing(Landed)
+    CasterRoot.CFrame = Down
+    if(not Scene.WaitUntil(At(Times.End))) return
+    PlaceCaster(Scene, Down)
+    Finished = true
+    -- Let go of by the cutscene, it is held nailed down from there
+    Scene.After = () => NailDown(Target, LaidAt, Model, Attachments)
+}

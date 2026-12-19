@@ -1,0 +1,144 @@
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { GetTargets, PickOne } from "../../../shared/Common/Hitbox"
+import { Damage } from "../../Combat/Damage"
+import { CanHit, GetEntity, IsDead } from "../../Core/Entity"
+import { Knockback, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { Interruption, WaitUnlessInterrupted } from "../../Combat/Stun"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FireAll } from "../../Core/ClientSend"
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- A Bone Stomp, for any skill that makes one: a bone thrusts up out of the ground in front of
+-- the caster, slanted forward, as the BoneStomp model lays it out: its Root is where the
+-- caster's root stands, its Bone and Hitbox where the bone ends up from there. Whoever its
+-- Hitbox catches, at most one (the lock, else the nearest), is thrown up, and once they are up a huge Funny
+-- Bone thrusts at them from below and behind, throwing them on. Caught no one, only the bone
+-- comes. Every client draws the bones from what is sent here (shared/SkillEffects/Sans/BoneStompEffect);
+-- the hits are the server's. Measured on the original (decompiled/SansBo5)
+
+-- Everything a stomp is: none has a default, so each skill says all of it
+export type BoneStompSettings = {
+    -- How long after the skill is used the stomp bone comes
+    Delay: number,
+    -- The stomp bone: how far it thrusts out along itself, over how long, and when and over
+    -- how long it goes back
+    Thrust: number,
+    RiseTime: number,
+    SinkAt: number,
+    SinkTime: number,
+    -- Its hit and how it throws, the way the bone points
+    Damage: DamageInfo,
+    Knockback: KnockbackInfo,
+    -- The Funny Bone: when it comes after the stomp, how far up from the ground ahead it
+    -- points (degrees), how far it thrusts along itself to reach who was caught, over how
+    -- long, and how long it fades once it has hit
+    FunnyAt: number,
+    FunnyAngle: number,
+    FunnyThrust: number,
+    FunnyTime: number,
+    FunnyFadeTime: number,
+    -- Its hit and how it throws, the way it points
+    FunnyDamage: DamageInfo,
+    FunnyKnockback: KnockbackInfo,
+}
+
+-- The model, with a Root, a Bone and a Hitbox. Looked up as a stomp starts
+type Layout = { Hitbox: CFrame, Size: Vector3, Way: Vector3 }
+function GetLayout(): Layout | nil {
+    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("BoneStomp")
+    const Root = Found?:FindFirstChild("Root")
+    const Hitbox = Found?:FindFirstChild("Hitbox")
+    const Bone = Found?:FindFirstChild("Bone")
+    if(not Root or not Root:IsA("BasePart") or not Hitbox or not Hitbox:IsA("BasePart") or not Bone or not Bone:IsA("BasePart")) {
+        return nil
+    }
+    return {
+        Hitbox: Root.CFrame:ToObjectSpace(Hitbox.CFrame),
+        Size: Hitbox.Size,
+        -- The way the bone points, from the Root: along its length, its UpVector
+        Way: Root.CFrame:VectorToObjectSpace(Bone.CFrame.UpVector),
+    }
+}
+
+-- Who Info, with Attacker's hit, does to Victim: whether it landed (not blocked). Dodged, it
+-- still lands: the hit comes off their Dodge and shows as a miss (server/Combat/Damage), but
+-- they are thrown all the same, only not hurt
+function Strike(Attacker: Model, Victim: Model, Info: DamageInfo, Throw: KnockbackInfo, Way: Vector3): boolean {
+    const Result = Damage(Attacker, Victim, Info)
+    if(Result.Blocked) return false
+    if(not Result.Dodged) {
+        PlayHurtAnimation(Victim)
+        PlayHurtSound(Victim)
+    }
+    Knockback(Victim, Way.X, Way.Y, Way.Z, Throw)
+    return true
+}
+
+-- The one the stomp's Hitbox, at Box, catches: an entity with health, not Attacker, Locked if
+-- it is in there, else the one nearest the Hitbox's middle (Hitbox's PickOne). One in a
+-- knockback, flying or lying there, is caught too: the stomp's own throw takes over from it
+function Catch(Attacker: Model, Box: CFrame, Size: Vector3, Locked?: Model): Model | nil {
+    -- Not one a 1v1 keeps apart from the attacker (CanHit)
+    const Targets = GetTargets(Attacker, (Owner) => CanHit(Attacker, Owner))
+    if(Targets.length == 0) return nil
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+    const Found = workspace:GetPartBoundsInBox(Box, Size, Params)
+    return PickOne(Found, Box.Position, Locked, (Victim) => Victim ~= Attacker and not IsDead(Victim) and GetEntity(Victim) ~= nil)?.Victim
+}
+
+-- Stomps for Attacker, Delay after it is used, where its root then stands facing the way it
+-- does across the ground. Returns once it is all over: a miss, once the bone is back in.
+-- Locked: the caster's lock, caught first when the Hitbox has it
+export function BoneStomp(Attacker: Model, Settings: BoneStompSettings, Watch?: Interruption, Locked?: Model) {
+    -- Its caster interrupted (Watch) before the bone comes, none does; after, every client
+    -- sinks the bone (and fades a Funny Bone) there and then, and nothing more is hit
+    if(not WaitUnlessInterrupted(Settings.Delay, Watch)) return
+    if(Attacker.Parent == nil or IsDead(Attacker)) return
+    const Layout = GetLayout()
+    const Root = Attacker:FindFirstChild("HumanoidRootPart")
+    if(not Layout or not Root or not Root:IsA("BasePart")) return
+    let Forward = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    if(Forward.Magnitude < 1e-3) Forward = Vector3.new(0, 0, -1)
+    Forward = Forward.Unit
+    -- Where the model's Root goes: the caster's root, upright
+    const Base = CFrame.lookAt(Root.Position, Root.Position + Forward)
+    const Id = NewEffectId()
+    FireAll("BoneStomp", Id, Base, workspace:GetServerTimeNow(), Settings.Thrust, Settings.RiseTime, Settings.SinkAt, Settings.SinkTime)
+    const FiredAt = os.clock()
+    -- Caught no one, or its hit was blocked: it is over only once the bone has come
+    -- out and gone all the way back in, so the caster is held until then. Interrupted
+    -- meanwhile, the bone goes back in there and then
+    const Missed = () => {
+        const Left = Settings.SinkAt + Settings.SinkTime - (os.clock() - FiredAt)
+        if(not WaitUnlessInterrupted(Left, Watch)) CancelEffect(Id)
+    }
+
+    const Victim = Catch(Attacker, Base * Layout.Hitbox, Layout.Size, Locked)
+    if(not Victim) return Missed()
+    if(not Strike(Attacker, Victim, Settings.Damage, Settings.Knockback, Base:VectorToWorldSpace(Layout.Way))) return Missed()
+
+    -- Once they are up, the Funny Bone: its tip where they are then, pointing the way it throws
+    if(not WaitUnlessInterrupted(Settings.FunnyAt, Watch)) {
+        CancelEffect(Id)
+        return
+    }
+    const VictimRoot = Victim:FindFirstChild("HumanoidRootPart")
+    if(Attacker.Parent == nil or Victim.Parent == nil or IsDead(Victim) or not VictimRoot or not VictimRoot:IsA("BasePart")) return
+    -- The way the caster faces as it comes, not as the stomp did: it can have turned since (a
+    -- lock, shift lock). Across the ground; the stomp's way if it faces straight up or down
+    let Facing = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    Facing = Root.Parent ~= nil and Facing.Magnitude > 1e-3 ? Facing.Unit : Forward
+    const Angle = math.rad(Settings.FunnyAngle)
+    const Way = Facing * math.cos(Angle) + Vector3.new(0, math.sin(Angle), 0)
+    const FunnyId = NewEffectId()
+    FireAll("FunnyBone", FunnyId, VictimRoot.Position, Way, workspace:GetServerTimeNow(), Settings.FunnyThrust, Settings.FunnyTime, Settings.FunnyFadeTime)
+    if(not WaitUnlessInterrupted(Settings.FunnyTime, Watch)) {
+        CancelEffect(Id)
+        CancelEffect(FunnyId)
+        return
+    }
+    if(Attacker.Parent == nil or Victim.Parent == nil or IsDead(Victim)) return
+    Strike(Attacker, Victim, Settings.FunnyDamage, Settings.FunnyKnockback, Way)
+}

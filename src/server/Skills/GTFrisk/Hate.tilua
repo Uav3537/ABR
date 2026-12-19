@@ -1,0 +1,10 @@
+import { PutHate } from "../../../shared/SkillEffects/GTFrisk/Hate"
+
+-- GTFrisk's Hate (shared/SkillEffects/GTFrisk/Hate) put on by the server as his second phase takes
+-- over, so everyone sees it from then. His Awakening has shown it on every client already, under
+-- its smoke: this one takes over from theirs
+
+-- What his face is in a phase: Hate from the second
+export function PhaseHate(Character: Model, Phase: number) {
+    if(Phase >= 2) PutHate(Character)
+}

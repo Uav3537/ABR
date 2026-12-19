@@ -1,0 +1,363 @@
+import type { ClassConfig, ClassInfo } from "../ClassConfig"
+import { ClassFolder, Assets } from "../../Common/AssetFolders"
+import { Dash as DashEffect } from "../../Effects/Effects"
+import { PlayXTFriskAwakening, StopXTFriskAwakening, XTFRISK_AWAKENING_TIME } from "../../SkillEffects/XTFrisk/Awakening"
+
+-- X-Tale Frisk's Config, as Sans's and Asgore's (shared/Classes/Configs): what the client plays
+-- and what the server checks. What the menu and the HUD say of him is XTFriskInfo below.
+--
+-- Two phases, as XTFriskInfo's two stats: the second is what his Overwrite4 brings, for as long
+-- as his Ult bar takes to run out. Values come from the original's Module and Controller, taken live
+-- (decompiled/ABL_dump/XTFriskControllerModule, XTFriskController; its default skin) where they
+-- have them; what is marked Placeholder is a guess, to be tuned. His skills are added one by one,
+-- each with its handler (server/Skills/XTFrisk)
+
+const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("XTFrisk")
+
+-- The character's scale: the original's (its model's GetScale, live)
+const SIZE = 0.9
+
+-- A phase's animations. The original's idle (another one in phase 2), walk, its Run2 (every
+-- class's) and Block (one animation, so it starts the block too), its dashes (every class's)
+-- and Melee1 to Melee5, the same in both phases
+function PhaseAnims(Phase: number): ClassConfig["Anims"] {
+    const Folder = ClassFolder("Animations", "XTFrisk", Phase)
+    const Anim = (Name: string) => Folder:WaitForChild<Animation>(Name)
+    const Lmbs = Folder:WaitForChild("Lmbs")
+    const Swing = (Name: string) => Lmbs:WaitForChild<Animation>(Name)
+    const Dashs = Folder:WaitForChild("Dashs")
+    return {
+        Idle: Anim("Idle"),
+        Walk: Anim("Walk"),
+        Run: Anim("Run"),
+        Block: Anim("Block"),
+        BlockStart: Anim("Block"),
+        Dash: {
+            W: Dashs:WaitForChild<Animation>("Forward"),
+            A: Dashs:WaitForChild<Animation>("Left"),
+            S: Dashs:WaitForChild<Animation>("Backward"),
+            D: Dashs:WaitForChild<Animation>("Right")
+        },
+        Melee: [Swing("1"), Swing("2"), Swing("3"), Swing("4"), Swing("5")]
+    }
+}
+
+const Sounds1 = ClassFolder("Sounds", "XTFrisk", 1)
+const Sounds2 = ClassFolder("Sounds", "XTFrisk", 2)
+const Phase2Chat = Sounds2:WaitForChild<Sound>("Chat")
+
+-- The swing is every class's (5835032207), the hit his KnifeSlashHit (10736127256), but the
+-- third's, a blunt one: Punch (9117969892), seen live. The teleport's is SansWind (858508159),
+-- lowered and distorted, seen live
+function PhaseSounds(Folder: Instance): ClassConfig["Sounds"] {
+    return {
+        Lmb: Folder:WaitForChild<Sound>("Lmb"),
+        LmbHit: Folder:WaitForChild<Sound>("LmbHit"),
+        LmbHits: { [3]: Folder:WaitForChild<Sound>("PunchHit") },
+        Teleport: Folder:WaitForChild<Sound>("Teleport")
+    }
+}
+
+-- The original's (its ChatModule): purple, and its XTFrisk chat sound (10285175022, GTFrisk's too)
+function PhaseChat(Folder: Instance): ClassConfig["Chat"] {
+    return {
+        Color: Color3.fromRGB(238, 0, 255),
+        Sound: Folder:WaitForChild<Sound>("Chat")
+    }
+}
+
+-- Placeholder: Sans's
+const Stamina: ClassConfig["Stamina"] = {
+    DashCost: 10,
+    RunDrain: 10,
+    Regen: 15,
+    RegenDelay: 1
+}
+
+-- The original's walkspeed and runspeed. Dash: as the original's (it has no dashspeed), it is
+-- pushed at 90 studs a second by its Vel for its dashtime (0.2 s, Cooldown.DashTime), as GTFrisk's
+const Speed: ClassConfig["Speed"] = {
+    Walk: 7,
+    Run: 68.75,
+    Dash: 90
+}
+
+-- The original's dashcd. Teleport: placeholder, GTFrisk's and GTGaster's as seen live
+const DefaultCooldown: ClassConfig["DefaultCooldown"] = {
+    Dash: 0.7,
+    Teleport: 2
+}
+
+const Combo: ClassConfig["Combo"] = {
+    -- The original's Comboamt, attackdebounce, combodebounce, combodebounce2 (unset: 1.5) and
+    -- the Controller's 0.475 s swing
+    Amount: 5,
+    AttackDebounce: 0.35,
+    Debounce: 2,
+    Reset: 1.5,
+    SwingTime: 0.475,
+    -- Nothing is held out for the swings, so this is not used
+    BoneTime: 0,
+    Hitbox: {
+        -- The original hits a sphere of radius 2.5, centred 2.5 studs in front (his Module's
+        -- HitDistEquation)
+        Shape: Hitboxes:WaitForChild<Part>("Lmb"),
+        Offset: 2.5,
+        -- The original Controller's 0.15 + 0.05
+        Delay: 0.2,
+        -- Every class's push here (the original's is 7 studs a second, 4 studs by the next
+        -- swing's hit, seen live) and stun
+        Knockback: 6,
+        KnockbackTime: 0.8,
+        -- A hit goes by his Attack and the victim's Defense, unlike Sans's
+        Damage: {
+            Damage: 1,
+            KR: false,
+            TrueDamage: false,
+            BreakBlock: false,
+            Melee: true
+        },
+        -- Seen live (observed/XTFrisk/Lmb): the third, a blunt one, deals half of the others
+        Damages: {
+            [3]: {
+                Damage: 0.5,
+                KR: false,
+                TrueDamage: false,
+                BreakBlock: false,
+                Melee: true
+            }
+        },
+        Stun: 0.9
+    },
+    Finisher: {
+        -- The original's Combodel
+        ExtraDelay: 0.08,
+        Up: 0,
+        Damage: {
+            Damage: 1,
+            KR: false,
+            TrueDamage: false,
+            BreakBlock: true,
+            Melee: true
+        },
+        -- Seen live: the 150DefenseDummy flew 32 studs in its first 0.51 s, then slid at 1.03
+        Knockback: {
+            Strength: 60,
+            AirTime: 0.5,
+            SlideDivide: 1.03
+        }
+    }
+}
+
+-- The original's MeleeSlashDirs: a slash on every swing but the third, two crossed on the last.
+-- Purple, red from phase 2 (its Awake). The first's 2.98023 radians are the original's own (in its
+-- live bytecode), odd as they look: without them it sweeps the wrong way
+function PhaseSlashes(Color: Color3): ClassConfig["MeleeSlashes"] {
+    return {
+        [1]: { Delay: 0.25, Rotation: CFrame.Angles(math.rad(-140), 2.98023, math.rad(75)) * CFrame.Angles(0, math.rad(-60), 0), Speed: 1, Color: Color },
+        [2]: { Delay: 0.25, Rotation: CFrame.Angles(0, math.rad(15), 0) * CFrame.Angles(0, 0, math.rad(-70)), Speed: 1, Color: Color },
+        [4]: { Delay: 0.25, Rotation: CFrame.Angles(0, math.rad(-35), 0) * CFrame.Angles(0, 0, math.rad(-55)), Speed: 1, Color: Color },
+        [5]: {
+            Delay: 0.45,
+            Rotation: CFrame.Angles(0, math.rad(-12), 0) * CFrame.Angles(0, 0, math.rad(50)) * CFrame.Angles(math.rad(55), 0, 0),
+            Cross: CFrame.Angles(0, math.rad(-12), 0) * CFrame.Angles(0, 0, math.rad(-50)) * CFrame.Angles(math.rad(55), 0, 0),
+            Speed: 1,
+            Color: Color
+        }
+    }
+}
+
+-- The original's hit effects (seen live, a whole combo on its 150DefenseDummy): XFriskHit, but the
+-- third's, Blunt. Phase 2's third is taken to be the same
+const LMB_HIT_EFFECTS: ClassConfig["LmbHitEffects"] = { [3]: "Blunt" }
+
+const Death: ClassConfig["Death"] = {
+    -- Placeholder: no death effect yet
+    Time: 3,
+    Play: () => {}
+}
+
+-- What the menu and the HUD say of him (shared/Classes/ClassConfig's ClassInfos), from the
+-- original game's ReplicatedStorage.CharacterInfo: one stat per phase
+export const XTFriskInfo = {
+    Name: "X-Frisk",
+    Image: 18756329522,
+    OldImage: 115228002514191,
+    Theme: 8852036661,
+    Desc: "The first prototype of the X-Event and the younger brother of X!Chara, X!Frisk has become a true test experiment for X!Gaster. He is forced to relive and reexperience his life and tragedies over and over and over again. This leaves him to be sad and depressed all the time, but with X!Chara now influencing his every move, is now learning how to use his anger and the power of OVERWRITE with RESET to strike back against X!Gaster to get his free will back.",
+    Shown: [
+        { Attack: 115, Defense: 170, Health: 240, Mana: 150, Stamina: 150, Dodge: 0 },
+        { Attack: 155, Defense: 240, Health: 240, Mana: 150, Stamina: 150, Dodge: 0 },
+    ],
+    Scale: { Attack: 1, Defense: 0.55 },
+} as const satisfies ClassInfo
+
+export const XTFriskConfig = [
+    {
+        Anims: PhaseAnims(1),
+        Stamina: Stamina,
+        -- The original's music (13770931239)
+        Music: Sounds1:WaitForChild<Sound>("Theme"),
+        Chat: PhaseChat(Sounds1),
+        Sounds: PhaseSounds(Sounds1),
+        Speed: Speed,
+        DashPush: true,
+        -- He teleports in both phases (his Module's teleevent). Range and Mana: placeholders, as
+        -- DefaultCooldown's Teleport
+        TeleportRange: 100,
+        TeleportMana: 5,
+        Size: SIZE,
+        DefaultCooldown: DefaultCooldown,
+        JumpCooldown: 0.15 + 10.69,
+        Combo: Combo,
+        Cooldown: {
+            -- The original's default dashtime
+            DashTime: 0.2,
+            Callback: () => {}
+        },
+        -- The original's first page. Its skills are added as they are made
+        Pages: [
+            {
+                Name: "Normal",
+                Skills: [
+                    -- DownSlam: a grab straight ahead, the one it catches slammed down behind him
+                    -- and cut three times (server/Skills/XTFrisk/DownSlam). 30 s seen live; 8.75
+                    -- of his 150 Mana was gone a moment on, part of it already back, so 9
+                    { Cooldown: 30, Ult: 0, Holdable: false, Mana: 9, NoAim: true },
+                    -- Teleporto: after a warning, put before the locked target or the cursor and
+                    -- stabbing one there (server/Skills/XTFrisk/Teleporto). 35 s and 10 Mana seen
+                    -- live; it follows the aim until it goes
+                    { Cooldown: 35, Ult: 0, Holdable: false, Mana: 10, AimTime: 0.7 },
+                    -- Run: after a warning, a run straight ahead into the first one it reaches,
+                    -- past a block (server/Skills/XTFrisk/Run). 32 s and 10 Mana seen live
+                    { Cooldown: 32, Ult: 0, Holdable: false, Mana: 10, NoAim: true },
+                    -- Trescuchillos: a slash straight ahead along the ground, then the ground along
+                    -- it going up (server/Skills/XTFrisk/Trescuchillos). 42 s and 12.5 Mana seen live
+                    { Cooldown: 42, Ult: 0, Holdable: false, Mana: 12.5, NoAim: true },
+                    -- Counter: his OVERWRITE button out, the first swing to hit him in 1 s is caught and
+                    -- played out as a short cutscene: he presses it, and the swinger is in a black
+                    -- place, knives all round it (server/Skills/XTFrisk/Counter). ABR's own, the
+                    -- user's: 15 Mana, 45 s
+                    { Cooldown: 45, Ult: 0, Holdable: false, Mana: 15, NoAim: true },
+                    -- KnifeRun: after a warning, a dash straight ahead that stuns whoever it touches, past
+                    -- a block, and knives left all round its way, then thrown at the locked target or the
+                    -- cursor, followed until the last (server/Skills/XTFrisk/KnifeRun). 35 s and 12.6 Mana
+                    -- seen live
+                    { Cooldown: 35, Ult: 0, Holdable: false, Mana: 12.5, AimTime: 2.4 },
+                    -- Reset: on the locked target, a save of his Mana, Stamina and cooldowns the first
+                    -- time, then a load from it: a teleport to it, a cutscene, and all of it put back
+                    -- (server/Skills/XTFrisk/Reset). Saving takes no cooldown, loading 600 s (both seen
+                    -- live, set there); AimTime follows his lock to the teleport. Its Mana not seen:
+                    -- placeholder
+                    { Cooldown: 0, Ult: 0, Holdable: false, Mana: 10, NeedsTarget: true, AimTime: 0.84 },
+                ],
+                OnChange: () => {}
+            },
+            -- The original's second page, shown only while E is held (HeldPage), his OVERWRITE
+            -- button out the while (server/Skills/XTFrisk/Overwrite). Its skills are added as they
+            -- are made
+            {
+                Name: "Overwrite",
+                Skills: [
+                    -- Heal: his friend comes in on him, and he is healed 25 (server/Skills/XTFrisk/
+                    -- Heal). 160 s seen live; its Mana not seen: placeholder
+                    { Cooldown: 160, Ult: 0, Holdable: false, Mana: 10, NoAim: true },
+                    -- Rally: a spin kick on his hand, past a block, in his DownSlam's ball; the one it
+                    -- lands on is sent back and forth between his friend and him, faster and faster,
+                    -- and thrown down (server/Skills/XTFrisk/Rally). ABR's own, the user's: 15 Mana, 30 s
+                    { Cooldown: 70, Ult: 0, Holdable: false, Mana: 15, NoAim: true },
+                    -- SoulRip: after a warning on the locked target, judged once as it ends, its soul torn
+                    -- out, thrown down and stamped on in a cutscene, then a kick away; no damage, its Attack
+                    -- and Defense down a while (server/Skills/XTFrisk/SoulRip). ABR's own, the user's; its
+                    -- Cooldown and Mana the original's third (100 s, 17.5, seen live), and its range
+                    { Cooldown: 100, Ult: 0, Holdable: false, Mana: 17.5, NeedsTarget: true, TargetRange: 150, NoAim: true },
+                    -- Awakening: his Ult, on a full bar, into phase 2 (server/Skills/XTFrisk/
+                    -- Awakening). Phase 1's alone
+                    { Cooldown: 0, Ult: 100, Holdable: false, Mana: 0, NoAim: true },
+                ],
+                OnChange: () => {}
+            }
+        ],
+        HeldPage: "Overwrite",
+        KeepStats: true,
+        LmbHitEffect: "XFrisk",
+        LmbHitEffects: LMB_HIT_EFFECTS,
+        OnMelee: () => {},
+        MeleeSlashes: PhaseSlashes(Color3.fromRGB(183, 0, 255)),
+        Death: Death,
+        -- Placeholder: Sans's fade and ghost
+        OnDash: DashEffect,
+        OnTeleport: () => {}
+    },
+    -- Phase 2, as the original's Awake has it: another idle, its own music (13235787829), and
+    -- his slashes and hits red
+    {
+        Anims: PhaseAnims(2),
+        Stamina: Stamina,
+        Music: Sounds2:WaitForChild<Sound>("Theme"),
+        Chat: PhaseChat(Sounds2),
+        Sounds: PhaseSounds(Sounds2),
+        Speed: Speed,
+        DashPush: true,
+        TeleportRange: 100,
+        TeleportMana: 5,
+        Size: SIZE,
+        DefaultCooldown: DefaultCooldown,
+        JumpCooldown: 0.15 + 10.69,
+        Combo: Combo,
+        Cooldown: {
+            DashTime: 0.2,
+            Callback: () => {}
+        },
+        Pages: [
+            {
+                Name: "Normal",
+                Skills: [
+                    -- Phase 1's
+                    { Cooldown: 30, Ult: 0, Holdable: false, Mana: 9, NoAim: true },
+                    { Cooldown: 35, Ult: 0, Holdable: false, Mana: 10, AimTime: 0.7 },
+                    { Cooldown: 32, Ult: 0, Holdable: false, Mana: 10, NoAim: true },
+                    { Cooldown: 42, Ult: 0, Holdable: false, Mana: 12.5, NoAim: true },
+                    { Cooldown: 45, Ult: 0, Holdable: false, Mana: 15, NoAim: true },
+                    { Cooldown: 35, Ult: 0, Holdable: false, Mana: 12.5, AimTime: 2.4 },
+                    { Cooldown: 0, Ult: 0, Holdable: false, Mana: 10, NeedsTarget: true, AimTime: 0.84 },
+                ],
+                OnChange: () => {}
+            },
+            {
+                Name: "Overwrite",
+                Skills: [
+                    -- Phase 1's
+                    { Cooldown: 160, Ult: 0, Holdable: false, Mana: 10, NoAim: true },
+                    -- CrossSummon, in place of phase 1's Rally: his friend comes in beside him and
+                    -- flies at the locked target, its blade landing 1.5 s in (server/Skills/XTFrisk/
+                    -- CrossSummon). 65 s and 14 Mana seen live
+                    { Cooldown: 65, Ult: 0, Holdable: false, Mana: 14, NeedsTarget: true, NoAim: true },
+                    { Cooldown: 100, Ult: 0, Holdable: false, Mana: 17.5, NeedsTarget: true, TargetRange: 150, NoAim: true },
+                    -- Rewrite, in place of phase 1's Awakening: a punch on DownSlam's ball (blocked, for
+                    -- nothing) sends it rolling off and time stops; eight attacks each undone by his RESET
+                    -- button, then he presses OVERWRITE and seven come back as afterimages, landing faster and faster, and a kick
+                    -- (server/Skills/XTFrisk/Rewrite). ABR's own, the user's: 30 Mana, 500 s
+                    { Cooldown: 500, Ult: 0, Holdable: false, Mana: 30, NoAim: true },
+                ],
+                OnChange: () => {}
+            }
+        ],
+        HeldPage: "Overwrite",
+        KeepStats: true,
+        -- Two minutes from a full bar, then back to phase 1
+        Drain: { Time: 120, Back: 1 },
+        Cutscene: {
+            Time: XTFRISK_AWAKENING_TIME,
+            Play: (Character: Model, StartedAt: number) => PlayXTFriskAwakening(Character, StartedAt, Color3.fromRGB(238, 0, 255), Phase2Chat),
+            Stop: StopXTFriskAwakening
+        },
+        LmbHitEffect: "XFriskRed",
+        LmbHitEffects: LMB_HIT_EFFECTS,
+        OnMelee: () => {},
+        MeleeSlashes: PhaseSlashes(Color3.fromRGB(255, 0, 0)),
+        Death: Death,
+        OnDash: DashEffect,
+        OnTeleport: () => {}
+    }
+] as const satisfies readonly ClassConfig[]

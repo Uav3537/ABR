@@ -1,0 +1,43 @@
+-- Where animations and sounds are in ReplicatedStorage.Assets (tools/RestructureAssets):
+--   <Kind>/Common/...                              what every class uses (knockback, hurt, block)
+--   <Kind>/Classes/<Class>/<Skin>/...              a class without phases (Sans, Asgore)
+--   <Kind>/Classes/<Class>/<Skin>/Phase<N>/...     a class with phases (GTFrisk)
+-- Under a class's folder: its own (Idle, Lmbs, Theme, ...) and a folder per page (Bones,
+-- Determination, ...) with what that page's skills use. Each phase has all it uses, what two
+-- phases share copied into both. Skins: only Default so far
+
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+export type AssetKind = "Animations" | "Sounds"
+
+export const DEFAULT_SKIN = "Default"
+
+-- ReplicatedStorage.Assets, and its folders that are not laid out by class as above
+export const Assets = ReplicatedStorage:WaitForChild("Assets")
+export const AssetModels = Assets:WaitForChild("Models")
+export const AssetUIs = Assets:WaitForChild("UIs")
+
+-- Assets.<Kind>.Common
+export function CommonFolder(Kind: AssetKind): Instance {
+    return Assets:WaitForChild(Kind):WaitForChild("Common") as Instance
+}
+
+-- Assets.<Kind>.Classes.<Class>.<Skin>, and its Phase<Phase> for a class with phases. Waits for it
+export function ClassFolder(Kind: AssetKind, Class: string, Phase?: number, Skin?: string): Instance {
+    const Classes = Assets:WaitForChild(Kind):WaitForChild("Classes") as Instance
+    const SkinFolder = (Classes:WaitForChild(Class) as Instance):WaitForChild(Skin ?? DEFAULT_SKIN) as Instance
+    return Phase ~= nil ? SkinFolder:WaitForChild(`Phase${Phase}`) as Instance : SkinFolder
+}
+
+-- As ClassFolder, without waiting: nil when Studio doesn't have it
+export function FindClassFolder(Kind: AssetKind, Class: string, Phase?: number, Skin?: string): Instance | nil {
+    const SkinFolder = Assets:FindFirstChild(Kind)?:FindFirstChild("Classes")?:FindFirstChild(Class)?:FindFirstChild(Skin ?? DEFAULT_SKIN)
+    return Phase ~= nil ? SkinFolder?:FindFirstChild(`Phase${Phase}`) : SkinFolder
+}
+
+-- Folder's descendant at Path ("Fire/Ult/Kick"), nil when it isn't there
+export function FindPath(Folder: Instance | nil, Path: string): Instance | nil {
+    let At = Folder
+    for(const [Name] of Path:gmatch("[^/]+")) At = At?:FindFirstChild(Name)
+    return At
+}

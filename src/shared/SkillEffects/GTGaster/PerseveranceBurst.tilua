@@ -1,0 +1,156 @@
+import { InRange, ShakeNear, Tween } from "../../Effects/EffectParts"
+import { EffectsFolder } from "../../Common/Folders"
+import { PunchFov } from "../../Camera/Fov"
+import { ShowPart, Sparks, Swell, WaveRing } from "./UltProps"
+
+-- What GTGaster's Perseverance has on each client over the original's hands and spikes (the
+-- user's, 2026-12-18), each called by PerseveranceEffect on its timeline: purple light drawn in
+-- from the hands to the middle as they charge, a lance of light through it along each spike, a
+-- burst as it hits, and lightning from the hands to the middle while the spikes stay out
+
+const RunService = game:GetService("RunService")
+
+const PURPLE = Color3.fromRGB(200, 0, 255)
+const DEEP = Color3.fromRGB(90, 0, 160)
+const PALE = Color3.fromRGB(240, 200, 255)
+
+-- A ball of light gathering at Center over Time, streaks running into it from Hands (where each
+-- hand is). What it gives back takes it away
+const STREAK_EVERY = 0.03
+const CORE = 3
+export function Gather(Center: Vector3, Hands: Vector3[], Time: number, Scale: number): () => void {
+    if(not InRange(Center) or Hands.length == 0 or Time <= 0) return () => {}
+    const Rng = Random.new()
+    const Core = ShowPart("PersCore", DEEP, Vector3.one * 0.2)
+    Core.Shape = Enum.PartType.Ball
+    Core.CFrame = CFrame.new(Center)
+    const Light = Instance.new("PointLight")
+    Light.Color = PURPLE
+    Light.Range = 22
+    Light.Brightness = 0
+    Light.Parent = Core
+    Core.Parent = EffectsFolder
+    Tween(Core, Time, { Size: Vector3.one * CORE * Scale, Color: PURPLE })
+    Tween(Light, Time, { Brightness: 5 })
+
+    const Began = os.clock()
+    let Next = 0
+    let Over = false
+    const Connection = RunService.RenderStepped:Connect(() => {
+        const Now = os.clock() - Began
+        if(Now < Next or Now >= Time) return
+        Next = Now + STREAK_EVERY
+        for(const Hand of Hands) {
+            if(Rng:NextNumber() < 0.4) continue
+            const Off = Vector3.new(Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1)) * 2 * Scale
+            const From = Hand + Off
+            if((Center - From).Magnitude < 1e-3) continue
+            const Streak = ShowPart("PersStreak", Rng:NextNumber() < 0.3 ? PALE : PURPLE, Vector3.new(0.14, 0.14, 1.6) * Scale)
+            Streak.CFrame = CFrame.lookAt(From, Center)
+            Streak.Parent = EffectsFolder
+            Tween(Streak, 0.18, { CFrame: CFrame.lookAt(From, Center) + (Center - From) * 0.95, Size: Vector3.new(0.04, 0.04, 2.6) * Scale, Transparency: 0.3 })
+            task.delay(0.18, () => Streak:Destroy())
+        }
+    })
+    return () => {
+        if(Over) return
+        Over = true
+        Connection:Disconnect()
+        Tween(Core, 0.1, { Size: Vector3.zero, Transparency: 1 })
+        task.delay(0.1, () => Core:Destroy())
+    }
+}
+
+-- A lance of light shot from Hand through Center and out past it, pale in purple, thinning away
+const LANCE_PAST = 6
+const LANCE_TIME = 0.4
+export function Lance(Hand: Vector3, Center: Vector3, Scale: number) {
+    const Offset = Center - Hand
+    if(not InRange(Center) or Offset.Magnitude < 1e-3) return
+    const Long = Offset.Magnitude + LANCE_PAST * Scale
+    const Start = CFrame.lookAt(Hand, Center)
+    for(const [_, Layer] of ipairs([{ Wide: 1.5, Color: PURPLE, Clear: 0.45 }, { Wide: 0.6, Color: PALE, Clear: 0 }])) {
+        const Wide = Layer.Wide * Scale
+        const Part = ShowPart("PersLance", Layer.Color, Vector3.new(Wide, Wide, 0.1))
+        Part.Transparency = Layer.Clear
+        Part.CFrame = Start
+        Part.Parent = EffectsFolder
+        Tween(Part, 0.07, { Size: Vector3.new(Wide, Wide, Long), CFrame: Start * CFrame.new(0, 0, -Long / 2) })
+        task.delay(0.09, () => Tween(Part, LANCE_TIME, { Size: Vector3.new(0, 0, Long), Transparency: 1 }))
+        task.delay(0.09 + LANCE_TIME, () => Part:Destroy())
+    }
+    Sparks(Center + Offset.Unit * Scale, Offset.Unit, PURPLE)
+}
+
+-- The burst as it hits, at Center
+export function StabBurst(Center: Vector3, Scale: number) {
+    if(not InRange(Center)) return
+    Swell(Center, 11 * Scale, 0.18, PALE, 0, Enum.Material.Neon)
+    Swell(Center, 17 * Scale, 0.4, PURPLE, 0.35, Enum.Material.Neon)
+    Swell(Center, 28 * Scale, 0.6, PURPLE, 0, Enum.Material.ForceField)
+    const Ground = Center - Vector3.new(0, 2.3, 0) * Scale
+    WaveRing(Ground, 34 * Scale, 6 * Scale, 0.5, PALE, 0.2)
+    task.delay(0.08, () => WaveRing(Ground, 48 * Scale, 4 * Scale, 0.7, PURPLE, 0.25))
+
+    const Flash = ShowPart("PersFlash", PURPLE, Vector3.one * 0.1)
+    Flash.Transparency = 1
+    Flash.CFrame = CFrame.new(Center)
+    const Light = Instance.new("PointLight")
+    Light.Color = PURPLE
+    Light.Range = 40
+    Light.Brightness = 9
+    Light.Parent = Flash
+    Flash.Parent = EffectsFolder
+    Tween(Light, 0.5, { Brightness: 0 })
+    task.delay(0.5, () => Flash:Destroy())
+
+    ShakeNear(Center, 60, 14, 14, 0.04, 0.35, Vector3.new(0.25, 0.25, 0.25), Vector3.new(0.4, 0.3, 0.9))
+    if(InRange(Center, 60)) PunchFov(5, 0.3)
+}
+
+-- Lightning jumping from each of Hands to Center until what it gives back is called, which goes
+-- in a last small burst when Closing
+const BOLT_STEPS = 4
+const BOLT_EVERY = 0.05
+export function Lightning(Center: Vector3, Hands: Vector3[], Scale: number): (Closing: boolean) => void {
+    if(not InRange(Center)) return () => {}
+    const Rng = Random.new()
+    const Parts: Part[] = []
+    for(i = 1, Hands.length * BOLT_STEPS) {
+        const Part = ShowPart("PersBolt", i % 3 == 0 ? PALE : PURPLE, Vector3.one * 0.1)
+        Part.Parent = EffectsFolder
+        Parts:push(Part)
+    }
+    let Next = 0
+    let Over = false
+    const Connection = RunService.RenderStepped:Connect(() => {
+        const Now = os.clock()
+        if(Now < Next) return
+        Next = Now + BOLT_EVERY
+        let Used = 0
+        for(const Hand of Hands) {
+            let From = Hand
+            for(Step = 1, BOLT_STEPS) {
+                Used += 1
+                const Off = Step == BOLT_STEPS ? 0 : 0.9 * Scale
+                const To = Hand:Lerp(Center, Step / BOLT_STEPS) + Vector3.new(Rng:NextNumber(-Off, Off), Rng:NextNumber(-Off, Off), Rng:NextNumber(-Off, Off))
+                const Part = Parts[Used]
+                const Thick = Rng:NextNumber(0.08, 0.28) * Scale
+                Part.Size = Vector3.new(Thick, Thick, (To - From).Magnitude)
+                Part.CFrame = CFrame.lookAt((From + To) / 2, To)
+                From = To
+            }
+        }
+    })
+    return (Closing: boolean) => {
+        if(Over) return
+        Over = true
+        Connection:Disconnect()
+        for(const Part of Parts) Part:Destroy()
+        if(not Closing) return
+        Swell(Center, 9 * Scale, 0.3, PURPLE, 0.3, Enum.Material.Neon)
+        for(const Hand of Hands) {
+            if((Hand - Center).Magnitude > 1e-3) Sparks(Center, (Hand - Center).Unit, PALE)
+        }
+    }
+}

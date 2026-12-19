@@ -1,0 +1,71 @@
+-- The command bar's commands (client/CommandBar types them, server/Core/Admin runs them), only
+-- for the game's creator (and anyone in Studio) and, in a private server, its owner. What each is called, takes and does is here,
+-- shared, so the bar can list and complete them; what each does is the server's alone.
+--
+-- A command is words split by spaces: its name, then its arguments. A players argument is
+-- me, all, others, or names (a player's Name or DisplayName, or the start of one, case ignored),
+-- several joined by commas. A reason is every word left, and a user a player's Name or UserId,
+-- who need not be here. ban takes either: each of its names not one here is a user
+
+export type CommandArg = "players" | "player" | "class" | "phase" | "stat" | "value" | "toggle" | "command" | "reason" | "user"
+
+export type CommandSpec = {
+    Name: string,
+    Aliases: string[],
+    -- In order; past Required, each may be left off
+    Args: CommandArg[],
+    Required: number,
+    Usage: string,
+    Description: string,
+}
+
+export const COMMANDS: CommandSpec[] = [
+    { Name: "help", Aliases: ["?"], Args: ["command"], Required: 0, Usage: "help [command]", Description: "Lists the commands, or tells what one does" },
+    { Name: "list", Aliases: ["players"], Args: [], Required: 0, Usage: "list", Description: "Every player: in the menu, or their class and phase" },
+    { Name: "spawn", Aliases: ["sp"], Args: ["players", "class", "phase"], Required: 2, Usage: "spawn <players> <class> [phase]", Description: "A new character of the class, in the phase (1 if left off), at once, with no cutscene" },
+    { Name: "phase", Aliases: ["ph"], Args: ["players", "phase", "toggle"], Required: 2, Usage: "phase <players> <phase> [cut]", Description: "Their class's phase at once; cut plays its cutscene, as a change in play does" },
+    { Name: "stat", Aliases: ["set"], Args: ["players", "stat", "value"], Required: 3, Usage: "stat <players> <stat> <value|max>", Description: "Sets a stat. Attack and Defense are the real ones a hit goes by (100 is x1)" },
+    { Name: "refill", Aliases: ["full"], Args: ["players"], Required: 1, Usage: "refill <players>", Description: "Health, Mana, Stamina, Ult and Dodge full, Karma gone, every cooldown over" },
+    { Name: "cd", Aliases: ["rcd"], Args: ["players"], Required: 1, Usage: "cd <players>", Description: "Every skill's cooldown over, each skill's uses back" },
+    { Name: "kill", Aliases: [], Args: ["players"], Required: 1, Usage: "kill <players>", Description: "Their character dies, as one with no health left" },
+    { Name: "menu", Aliases: [], Args: ["players"], Required: 1, Usage: "menu <players>", Description: "Back to the menu" },
+    { Name: "tp", Aliases: ["to"], Args: ["players", "player"], Required: 2, Usage: "tp <players> <player>", Description: "Puts them by the player" },
+    { Name: "bring", Aliases: [], Args: ["players"], Required: 1, Usage: "bring <players>", Description: "Puts them in front of you" },
+    { Name: "kick", Aliases: [], Args: ["players", "reason"], Required: 1, Usage: "kick <players> [reason]", Description: "Takes them out of this server; they can join again" },
+    { Name: "ban", Aliases: [], Args: ["players", "reason"], Required: 1, Usage: "ban <players|name|userId> [reason]", Description: "Bans them for good, here or not: from the whole game for the creator, from this private server for its owner" },
+    { Name: "unban", Aliases: ["pardon"], Args: ["user"], Required: 1, Usage: "unban <name|userId>", Description: "Lifts a ban: the game's and this private server's for the creator, this private server's for its owner" },
+]
+
+-- What stat takes, by name (lower case), and the Stats field each sets. Max fields bring the
+-- value down with them when it is over. Attack and Defense are given as shown: the real one
+-- (Scaled) goes with it, times the class's Scale (shared/Classes/ClassConfig)
+export const STATS: { [string]: { Field: string, Max?: string, Scaled?: "Attack" | "Defense" } } = {
+    health: { Field: "Health", Max: "MaxHealth" },
+    maxhealth: { Field: "MaxHealth" },
+    mana: { Field: "Mana", Max: "MaxMana" },
+    maxmana: { Field: "MaxMana" },
+    stamina: { Field: "Stamina", Max: "MaxStamina" },
+    maxstamina: { Field: "MaxStamina" },
+    ult: { Field: "Ult", Max: "MaxUlt" },
+    dodge: { Field: "Dodge", Max: "MaxDodge" },
+    maxdodge: { Field: "MaxDodge" },
+    kr: { Field: "KR" },
+    attack: { Field: "ShownAttack", Scaled: "Attack" },
+    defense: { Field: "ShownDefense", Scaled: "Defense" },
+}
+
+-- The words of Text, split by spaces
+export function Words(Text: string): string[] {
+    const List: string[] = []
+    for(const [Word] of Text:gmatch("%S+")) List:push(Word)
+    return List
+}
+
+-- The command Name stands for, by its name or an alias, case ignored
+export function FindCommand(Name: string): CommandSpec | nil {
+    const Lower = Name:lower()
+    for(const Spec of COMMANDS) {
+        if(Spec.Name == Lower or Spec.Aliases:includes(Lower)) return Spec
+    }
+    return nil
+}

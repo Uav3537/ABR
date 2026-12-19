@@ -1,0 +1,1177 @@
+import type { Hate3Catch, Hate3Layout } from "./Hate3Timeline"
+import { CaughtAt, CasterAt, Hate3Cut as Cut, Hate3Times as Times, KickWay, LayoutApex, RadiusAt, RISE_TIME, SLASH_COUNT, SLASH_LEAVE, SLASH_TRAVEL, SlashAt, SlashAway, SlashGoal, STAB_EVERY, TargetAt, VORTEX_AHEAD, VORTEX_FADE, VORTEX_FOOT, VORTEX_HEIGHT, VORTEX_LIFE, VORTEX_TOP, VortexCenter } from "./Hate3Timeline"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { EffectsFolder } from "../../Common/Folders"
+import { GetTemplate, InRange, ShakeNear, Spawn, Tween } from "../../Effects/EffectParts"
+import { Chunks, ChunkLine, Rubble } from "../../Effects/ImpactEffect"
+import { PlayKnockbackEffect } from "../../Effects/KnockbackEffect"
+import { CloseScreen, FlashScreen, IsViewer, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+import type { Shake as CameraShake } from "../../Camera/CameraShaker"
+import { Smooth, Lerp, FlatUnit } from "../../Common/Math"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- GTFrisk's Hate3 (Hate's third skill, phase 2) as each client sees it, on the server's clock
+-- (SkillEffects/GTFrisk/Hate3Timeline). The server holds and moves everyone and deals every hit; drawn here:
+--   the gathering (PlayHate3Cast), for everyone: black and red streaks drawn in to where the
+--     vortex will rise, a small black funnel winding up there, a red outline on the caster;
+--   the vortex (PlayHate3Vortex), for everyone: a black tornado (spiral funnels, red lattice and
+--     glow through their gaps, spinning rings, ground rings), rocks torn off the ground spun up
+--     round it, chunks of ground torn up along its way, smoke, red wind lines and embers; it bursts
+--     out of the ground as it is let go and opens out and fades once it is done;
+--   each one it caught (PlayHate3Caught), spun round it and up, played here every frame so it
+--     moves smoothly, as a knockback's flight is, outlined red, with a burst as it is thrown out
+--     of the top;
+--   the cutscene (PlayHate3Cutscene), for everyone in the world: the caster and the target put
+--     where it has them every frame, black-red afterimages of the caster as it runs and leaps, the
+--     kick's burst, the crater it comes down into, the black slashes gathering over the target and
+--     going into it, the push's burst and the ground torn up under it, the black daggers in the
+--     caster's hands, sparks as they stab, and the last hit's burst. The caster and the target alone also get
+--     the letterbox bars, a dark red grade and the camera's shots (as every cutscene: shared/Effects/Cutscene)
+
+const RunService = game:GetService("RunService")
+const Lighting = game:GetService("Lighting")
+
+const UP = Vector3.yAxis
+const BLACK = Color3.new(0, 0, 0)
+const DARK = Color3.fromRGB(12, 10, 14)
+-- Hate's colours: the black of its body, the deep red glowing through it, and its brightest red
+const VOID = Color3.fromRGB(5, 3, 5)
+const BLOOD = Color3.fromRGB(140, 0, 10)
+const EMBER = Color3.fromRGB(255, 35, 25)
+
+const SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+const SPARK_TEXTURE = "rbxasset://textures/particles/sparkles_main.dds"
+-- Long thin streaks (the original's wind lines, Assets.Models.Asgore.Impact's LinesCB)
+const LINES_TEXTURE = "rbxassetid://7136536841"
+
+-- The vortex. Its body: SHELLS spiral funnels (Effects.Swirl) the whole height, each this wide
+-- against its top (VORTEX_TOP * 2), turning this many times a second; red ones glow through the
+-- gaps of the black ones. Inside them, LATTICE pieces of red wind lattice (WindEffects.Whirl) up
+-- its middle. Round it, RINGS spinning rings (WindSwirl) up its height and FOOT_RINGS round its
+-- foot, with a skirt of dust (Wave). All grown up out of the ground over GROW_TIME, leaning a
+-- little this way and that as it goes
+type ShellSpec = { Width: number, Turns: number, See: number, Red: boolean }
+const SHELLS: ShellSpec[] = [
+    { Width: 1.22, Turns: 1.7, See: 0.05, Red: false },
+    { Width: 1.06, Turns: 2.6, See: 0.1, Red: false },
+    { Width: 1.36, Turns: -1.2, See: 0.4, Red: false },
+    { Width: 0.84, Turns: -1.8, See: 0.3, Red: true },
+]
+const LATTICE = 3
+const LATTICE_WIDTH = 0.62
+const RINGS = 9
+const RING_TURNS = [2.4, 0.9] as const
+const RING_THICK = 2.5
+const RING_SEE = [0.15, 0.5] as const
+type FootSpec = { Height: number, Width: number, Turns: number, Red: boolean }
+const FOOT_RINGS: FootSpec[] = [
+    { Height: 0.4, Width: 3.4, Turns: 3.4, Red: false },
+    { Height: 1.4, Width: 2.6, Turns: -2.7, Red: true },
+    { Height: 2.8, Width: 2, Turns: 4.1, Red: false },
+]
+const GROW_TIME = 0.35
+const LEAN = math.rad(4)
+-- Rocks torn off the ground: ROCKS of them, each spun up round it from the ground to ROCK_TOP of
+-- its height and round again, once every ROCK_CYCLE seconds (at random between the two)
+const ROCKS = 30
+const ROCK_TOP = 0.7
+const ROCK_CYCLE = [2.2, 3.6] as const
+const ROCK_SIZE = [0.6, 2.6] as const
+-- Its trail: chunks of ground torn up either side of its foot every TRAIL_STEP studs it goes, and
+-- black cracks every CRACK_STEP
+const TRAIL_STEP = 5
+const CRACK_STEP = 16
+const TRAIL_LIFE = 3
+-- Nothing of it is drawn further than this from the camera
+const SHOW_RANGE = 700
+
+-- Afterimages of the caster: one every AFTERIMAGE_EVERY, starting this see-through, gone over
+-- AFTERIMAGE_FADE, going from deep red to black as they go
+const AFTERIMAGE_EVERY = 0.035
+const AFTERIMAGE_FROM = 0.35
+const AFTERIMAGE_FADE = 0.35
+const AFTERIMAGE_COLOR = Color3.fromRGB(110, 0, 8)
+
+-- The slashes: Assets.Models.GTFrisk.Slash at SLASH_SIZE, made black, popped in over SLASH_IN
+const SLASH_SIZE = 2.5
+const SLASH_IN = 0.15
+
+-- The camera
+const CAMERA_BIND = "GTFriskHate3Camera"
+const CAMERA_FOLLOW = 0.16
+-- The grade over what the caster and the target see, and the red it flashes to on the big hits
+const GRADE_SATURATION = -0.35
+const GRADE_CONTRAST = 0.18
+const GRADE_TINT = Color3.fromRGB(255, 228, 228)
+const GRADE_FLASH = Color3.fromRGB(255, 140, 140)
+
+-- A part only for show, in the Effects folder
+function NewPart(Size: Vector3, Color: Color3, Material: Enum.Material, Transparency: number, Parent?: Instance): Part {
+    const Part = Instance.new("Part")
+    Part.Size = Size
+    Part.Color = Color
+    Part.Material = Material
+    Part.Transparency = Transparency
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Parent = Parent ?? EffectsFolder
+    return Part
+}
+
+-- A copy of Assets.Models.Effects' Name (a MeshPart, Path into its folders), only for show, in
+-- Color, glowing (Neon)
+const EffectModels = AssetModels:WaitForChild("Effects")
+function EffectMesh(Path: string[], Color: Color3, Parent: Instance): BasePart | nil {
+    let Template: Instance | nil = EffectModels
+    for(const Name of Path) Template = Template?:FindFirstChild(Name)
+    if(not Template or not Template:IsA("BasePart")) return nil
+    const Part = Template:Clone()
+    for(const [_, Child] of ipairs(Part:GetChildren())) Child:Destroy()
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.Neon
+    Part.Color = Color
+    Part.Parent = Parent
+    return Part
+}
+
+type EmitterSpec = {
+    Texture: string,
+    Color: ColorSequence,
+    Size: NumberSequence,
+    Transparency: NumberSequence,
+    Life: [number, number],
+    Speed: [number, number],
+    Rate: number,
+    Spread?: number,
+    Light?: number,
+    Acceleration?: Vector3,
+    Drag?: number,
+    Lines?: boolean,
+    RotSpeed?: number,
+    Locked?: boolean,
+}
+-- Given off from all through Part, upward
+function Emitter(Part: BasePart, Spec: EmitterSpec): ParticleEmitter {
+    const Item = Instance.new("ParticleEmitter")
+    Item.Texture = Spec.Texture
+    Item.Color = Spec.Color
+    Item.Size = Spec.Size
+    Item.Transparency = Spec.Transparency
+    Item.Lifetime = NumberRange.new(Spec.Life[1], Spec.Life[2])
+    Item.Speed = NumberRange.new(Spec.Speed[1], Spec.Speed[2])
+    Item.Rate = Spec.Rate
+    Item.SpreadAngle = Vector2.new(Spec.Spread ?? 25, Spec.Spread ?? 25)
+    Item.LightEmission = Spec.Light ?? 0
+    Item.LightInfluence = 0
+    Item.Acceleration = Spec.Acceleration ?? Vector3.zero
+    Item.Drag = Spec.Drag ?? 0
+    Item.LockedToPart = Spec.Locked ?? false
+    if(Spec.Lines) Item.Orientation = Enum.ParticleOrientation.VelocityParallel
+    else {
+        Item.Rotation = NumberRange.new(0, 360)
+        const Spin = Spec.RotSpeed ?? 120
+        Item.RotSpeed = NumberRange.new(-Spin, Spin)
+    }
+    Item.Shape = Enum.ParticleEmitterShape.Box
+    Item.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+    Item.EmissionDirection = Enum.NormalId.Top
+    Item.Parent = Part
+    return Item
+}
+
+function Seq(...Points: [number, number][]): NumberSequence {
+    return NumberSequence.new(Points:map((Point) => NumberSequenceKeypoint.new(Point[1], Point[2])))
+}
+
+-- Black smoke given off from Part, Rate a second, rising Speed
+function Smoke(Part: BasePart, Rate: number, Size: number, Speed: number, Life: number): ParticleEmitter {
+    return Emitter(Part, {
+        Texture: SMOKE_TEXTURE,
+        Color: ColorSequence.new(DARK),
+        Size: Seq([0, Size * 0.6], [1, Size * 1.5]),
+        Transparency: Seq([0, 0.3], [0.7, 0.55], [1, 1]),
+        Life: [Life * 0.7, Life],
+        Speed: [Speed * 0.6, Speed],
+        Rate: Rate,
+    })
+}
+
+-- What the rocks and cracks are put on: the map, not the entities or what is made at run time
+function MapParams(): RaycastParams {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = []
+    for(const Name of ["Entities", "Sounds", "Moves", "Effects"]) {
+        const Folder = workspace:FindFirstChild(Name)
+        if(Folder) Ignored:push(Folder)
+    }
+    Params.FilterDescendantsInstances = Ignored
+    return Params
+}
+
+-- The ground under At (looked for from a little above it), if any
+function GroundUnder(At: Vector3, Params: RaycastParams): RaycastResult | nil {
+    return workspace:Raycast(At + UP * 6, UP * -20, Params)
+}
+
+-- Bursts ---------------------------------------------------------------------------------------
+
+-- A ring of wind (Effects.Wave) lying across At's up, opening out from From to To studs wide over
+-- Time, turning, fading from See
+function WaveRing(At: CFrame, Color: Color3, From: number, To: number, Time: number, See: number, Height: number = 3) {
+    const Template = GetTemplate(["Wave"])
+    if(not Template) return
+    const Ring = Spawn(Template, Time + 0.1)
+    Ring.Material = Enum.Material.Neon
+    Ring.Color = Color
+    Ring.Transparency = See
+    Ring.Size = Vector3.new(From, Height, From)
+    Ring.CFrame = At
+    Tween(Ring, Time, {
+        Size: Vector3.new(To, Height * 0.4, To),
+        CFrame: At * CFrame.Angles(0, math.rad(120), 0),
+        Transparency: 1,
+    }, Enum.EasingStyle.Quint)
+}
+
+-- Thin glowing streaks shot out of At, Count of them, round Way (any way when it is nil)
+function Streaks(At: Vector3, Count: number, Length: number, Way?: Vector3, Spread: number = 0.5) {
+    const Rng = Random.new()
+    for(i = 1, Count) {
+        const Dir = Way ? (Way.Unit + Rng:NextUnitVector() * Spread).Unit : Rng:NextUnitVector()
+        const Color = i % 2 == 0 ? VOID : EMBER
+        const Streak = NewPart(Vector3.new(0.3, 0.3, Length * 0.4), Color, Enum.Material.Neon, 0)
+        Streak.CFrame = CFrame.lookAt(At + Dir * Length * 0.2, At + Dir * Length)
+        const Time = Rng:NextNumber(0.2, 0.35)
+        Tween(Streak, Time, {
+            Size: Vector3.new(0.05, 0.05, Length),
+            CFrame: CFrame.lookAt(At + Dir * Length * 0.9, At + Dir * Length * 2),
+            Transparency: 1,
+        }, Enum.EasingStyle.Quart)
+        task.delay(Time + 0.05, () => Streak:Destroy())
+    }
+}
+
+-- A ball of black opening out round At to Size, a red one inside it
+function Blast(At: Vector3, Size: number, Time: number) {
+    for(const [Color, Share, See] of [[VOID, 1, 0.1], [BLOOD, 0.75, 0.2]] as [Color3, number, number][]) {
+        const Ball = NewPart(Vector3.one * 2, Color, Enum.Material.Neon, See)
+        Ball.Shape = Enum.PartType.Ball
+        Ball.CFrame = CFrame.new(At)
+        Tween(Ball, Time, { Size: Vector3.one * Size * Share, Transparency: 1 }, Enum.EasingStyle.Quint)
+        task.delay(Time + 0.05, () => Ball:Destroy())
+    }
+}
+
+-- A puff of black smoke and red embers out of At
+function Puff(At: Vector3, Smokes: number, Sparks: number, Size: number) {
+    const Holder = NewPart(Vector3.one * Size * 0.5, BLACK, Enum.Material.SmoothPlastic, 1)
+    Holder.CFrame = CFrame.new(At)
+    const Cloud = Emitter(Holder, {
+        Texture: SMOKE_TEXTURE, Color: ColorSequence.new(DARK),
+        Size: Seq([0, Size * 0.5], [1, Size * 1.4]), Transparency: Seq([0, 0.2], [0.6, 0.5], [1, 1]),
+        Life: [0.8, 1.4], Speed: [Size * 1.2, Size * 2.6], Rate: 0, Spread: 180, Drag: 4,
+    })
+    const Sparks_ = Emitter(Holder, {
+        Texture: SPARK_TEXTURE, Color: ColorSequence.new(EMBER),
+        Size: Seq([0, 0.6], [1, 0]), Transparency: Seq([0, 0], [1, 1]),
+        Life: [0.5, 1], Speed: [Size * 3, Size * 6], Rate: 0, Spread: 180, Light: 1, Drag: 3,
+        Acceleration: Vector3.new(0, -20, 0),
+    })
+    Cloud:Emit(Smokes)
+    Sparks_:Emit(Sparks)
+    task.delay(1.6, () => Holder:Destroy())
+}
+
+-- Black cracks on the ground under At, gone after Life
+function Cracks(At: Vector3, Size: number, Life: number, Params: RaycastParams) {
+    const Hit = GroundUnder(At, Params)
+    const Template = GetTemplate(["Flat", "Cracks"])
+    if(not Hit or not Template) return
+    const Part = Spawn(Template, Life + 1)
+    Part.Size = Vector3.new(Size, Size, 0.01)
+    Part.CFrame = CFrame.lookAt(Hit.Position + Hit.Normal * 0.05, Hit.Position + Hit.Normal) * CFrame.Angles(0, 0, math.random() * math.pi * 2)
+    for(const [_, Child] of ipairs(Part:GetDescendants())) {
+        if(Child:IsA("Decal")) {
+            Child.Color3 = VOID
+            task.delay(Life, () => Tween(Child, 1, { Transparency: 1 }))
+        } else if(Child:IsA("ParticleEmitter")) {
+            Child.Color = ColorSequence.new(DARK)
+            Child:Emit(15)
+        }
+    }
+}
+
+-- Where something is slammed into the ground at At (its feet): the ground torn up round it, rocks
+-- thrown up, black cracks, black and red rings, smoke and embers
+function Crater(At: Vector3, Size: number) {
+    if(not InRange(At)) return
+    const Params = MapParams()
+    const Hit = GroundUnder(At, Params)
+    const Ground = Hit ? Hit.Position : At
+    const Like = Hit and Hit.Instance:IsA("BasePart") ? Hit.Instance : nil
+    Chunks(CFrame.lookAt(Ground, Ground - UP), 3 * Size, 7 * Size, 4, 1)
+    Chunks(CFrame.lookAt(Ground, Ground - UP), 2 * Size, 11 * Size, 3.5, 0.6)
+    Cracks(Ground, 22 * Size, 6, Params)
+    const Flat = CFrame.new(Ground + UP * 0.5)
+    WaveRing(Flat, VOID, 6, 55 * Size, 0.7, 0.1)
+    WaveRing(Flat, BLOOD, 4, 40 * Size, 0.5, 0.2)
+    Puff(Ground + UP * 2, 18, 30, 4 * Size)
+    const Rng = Random.new()
+    for(_ = 1, 16) {
+        const Way = (UP * Rng:NextNumber(1, 2) + Rng:NextUnitVector() * Vector3.new(1, 0, 1)).Unit
+        Rubble(Ground + UP, Way * Rng:NextNumber(0.6, 1.3), Like, Rng, [0.6, 2])
+    }
+}
+
+-- Vortices -------------------------------------------------------------------------------------
+
+type VortexInfo = { ReleasedAt: number, Start: CFrame, Distance: number }
+const Vortices: { [number]: VortexInfo } = {}
+
+-- The gathering, from StartedAt (the server's time it was pressed) until the vortex is let go
+-- (Times.Release): where it will rise, before Caster, black and red streaks drawn in, a small
+-- black funnel winding up; Caster outlined red. Called off early by Id (the caster hit meanwhile)
+export function PlayHate3Cast(Id: number, Caster: Model, StartedAt: number) {
+    const Root = Caster:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(not Root or Now() >= Times.Release or not InRange(Root.Position)) return
+    const Params = MapParams()
+    const Holder = Instance.new("Model")
+    Holder.Name = "Hate3Cast"
+    Holder.Parent = EffectsFolder
+    const Funnel = EffectMesh(["Swirl"], VOID, Holder)
+    const Inner = EffectMesh(["Swirl"], BLOOD, Holder)
+    const Ring = EffectMesh(["WindSwirl"], BLOOD, Holder)
+    const Glow = Instance.new("Highlight")
+    Glow.FillTransparency = 1
+    Glow.OutlineColor = EMBER
+    Glow.OutlineTransparency = 1
+    Glow.DepthMode = Enum.HighlightDepthMode.Occluded
+    Glow.Parent = Caster
+    Tween(Glow, 0.2, { OutlineTransparency: 0 })
+    const Rng = Random.new()
+    let LastStreak = -math.huge
+
+    let Connection: RBXScriptConnection | nil = nil
+    let Ended = false
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        Connection?:Disconnect()
+        ClearCancel(Id)
+        Tween(Glow, 0.3, { OutlineTransparency: 1 })
+        task.delay(0.35, () => Glow:Destroy())
+        for(const [_, Part] of ipairs(Holder:GetChildren())) {
+            if(Part:IsA("BasePart")) Tween(Part, 0.15, { Transparency: 1 })
+        }
+        task.delay(0.2, () => Holder:Destroy())
+    }
+    OnCancel(Id, Finish)
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Time = Now()
+        if(Time >= Times.Release or Root.Parent == nil) {
+            Finish()
+            return
+        }
+        const Look = FlatUnit(Root.CFrame.LookVector, Vector3.new(0, 0, -1))
+        const Ahead = Root.Position + Look * VORTEX_AHEAD
+        const Hit = GroundUnder(Ahead, Params)
+        const Spot = Hit ? Hit.Position : Ahead - UP * 3
+        const U = math.clamp(Time / Times.Release, 0, 1)
+        const Spin = Time * math.pi * 2
+        if(Funnel) {
+            const Height = 2 + 12 * Smooth(U)
+            Funnel.Size = Vector3.new(Height * 0.8, Height, Height * 0.8)
+            Funnel.CFrame = CFrame.new(Spot + UP * Height / 2) * CFrame.Angles(0, Spin * 3, 0)
+            Funnel.Transparency = Lerp(0.6, 0.05, U)
+        }
+        if(Inner) {
+            const Height = 1.5 + 10 * Smooth(U)
+            Inner.Size = Vector3.new(Height * 0.6, Height, Height * 0.6)
+            Inner.CFrame = CFrame.new(Spot + UP * Height / 2) * CFrame.Angles(0, -Spin * 4, 0)
+            Inner.Transparency = Lerp(0.8, 0.2, U)
+        }
+        if(Ring) {
+            const Width = Lerp(34, 6, Smooth(U))
+            Ring.Size = Vector3.new(Width, 1.2, Width)
+            Ring.CFrame = CFrame.new(Spot + UP * 0.6) * CFrame.Angles(0, Spin * 2.5, 0)
+            Ring.Transparency = Lerp(0.7, 0.1, U)
+        }
+        -- Streaks drawn in from round it
+        if(Time - LastStreak >= 0.02) {
+            LastStreak = Time
+            for(i = 1, 2) {
+                const Angle = Rng:NextNumber(0, math.pi * 2)
+                const From = Spot + Vector3.new(math.cos(Angle), 0, math.sin(Angle)) * Rng:NextNumber(12, 20) + UP * Rng:NextNumber(0.5, 9)
+                const To = Spot + UP * Rng:NextNumber(1, 4)
+                const Streak = NewPart(Vector3.new(0.2, 0.2, 4), i == 1 ? VOID : EMBER, Enum.Material.Neon, 0.1, Holder)
+                Streak.CFrame = CFrame.lookAt(From, To)
+                Tween(Streak, 0.22, { CFrame: CFrame.lookAt(To, To + (To - From)), Size: Vector3.new(0.05, 0.05, 1), Transparency: 1 }, Enum.EasingStyle.Quad)
+                task.delay(0.25, () => Streak:Destroy())
+            }
+        }
+    })
+}
+
+-- The vortex let go at ReleasedAt (the server's time), its foot at Start facing the way it goes,
+-- going Distance before it stops
+export function PlayHate3Vortex(Id: number, ReleasedAt: number, Start: CFrame, Distance: number) {
+    const Info: VortexInfo = { ReleasedAt: ReleasedAt, Start: Start, Distance: Distance }
+    Vortices[Id] = Info
+    const Now = () => workspace:GetServerTimeNow() - ReleasedAt
+    task.delay(math.max(VORTEX_LIFE - Now(), 0) + 1, () => { Vortices[Id] = nil })
+    if(Now() >= VORTEX_LIFE) return
+    const Params = MapParams()
+    const Rng = Random.new()
+
+    const Holder = Instance.new("Model")
+    Holder.Name = "Hate3Vortex"
+    Holder.Parent = EffectsFolder
+    -- Everything that turns round its middle: Width across (studs) as it is fully grown, Height
+    -- (studs) tall, Base its bottom over the foot (studs)
+    type Spinner = { Part: BasePart, Base: number, Height: number, Width: number, Turns: number, Offset: number, See: number }
+    const Spinners: Spinner[] = []
+    for(const [i, Spec] of ipairs(SHELLS)) {
+        const Part = EffectMesh(["Swirl"], Spec.Red ? BLOOD : VOID, Holder)
+        if(not Part) break
+        Spinners:push({ Part: Part, Base: 0, Height: VORTEX_HEIGHT, Width: VORTEX_TOP * 2 * Spec.Width, Turns: Spec.Turns, Offset: i * 1.9, See: Spec.See })
+    }
+    for(i = 1, LATTICE) {
+        const Part = EffectMesh(["WindEffects", "Whirl"], BLOOD, Holder)
+        if(not Part) break
+        const Base = (i - 1) / LATTICE * VORTEX_HEIGHT
+        const Height = VORTEX_HEIGHT / LATTICE * 1.15
+        Spinners:push({ Part: Part, Base: Base, Height: Height, Width: RadiusAt(Base + Height / 2) * 2 * LATTICE_WIDTH, Turns: i % 2 == 0 ? -3.2 : 3.6, Offset: i, See: 0.3 })
+    }
+    for(i = 1, RINGS) {
+        const Part = EffectMesh(["WindSwirl"], VOID, Holder)
+        if(not Part) break
+        const Share = (i - 0.5) / RINGS
+        const Base = Share * VORTEX_HEIGHT
+        Spinners:push({ Part: Part, Base: Base, Height: RING_THICK, Width: RadiusAt(Base) * 2.35, Turns: Lerp(RING_TURNS[1], RING_TURNS[2], Share), Offset: i * 0.77, See: Lerp(RING_SEE[1], RING_SEE[2], Share) })
+    }
+    for(const [i, Spec] of ipairs(FOOT_RINGS)) {
+        const Part = EffectMesh(["WindSwirl"], Spec.Red ? BLOOD : VOID, Holder)
+        if(not Part) break
+        Spinners:push({ Part: Part, Base: Spec.Height, Height: 1.6, Width: VORTEX_FOOT * 2 * Spec.Width, Turns: Spec.Turns, Offset: i * 2.3, See: Spec.Red ? 0.35 : 0.15 })
+    }
+    const Skirt = EffectMesh(["Wave"], VOID, Holder)
+    if(Skirt) Spinners:push({ Part: Skirt, Base: 0, Height: 6, Width: VORTEX_FOOT * 2 * 2.6, Turns: 2.2, Offset: 0, See: 0.3 })
+
+    -- The rocks spun up round it, in the colour and material of the ground under it
+    type Rock = { Part: Part, Phase: number, Cycle: number, Angle: number, Turns: number, Out: number, Size: number, Tumble: Vector3 }
+    const Rocks: Rock[] = []
+    for(_ = 1, ROCKS) {
+        const Size = Rng:NextNumber(ROCK_SIZE[1], ROCK_SIZE[2])
+        const Part = NewPart(Vector3.one * Size, DARK, Enum.Material.Slate, 0, Holder)
+        Rocks:push({
+            Part: Part, Phase: Rng:NextNumber(), Cycle: Rng:NextNumber(ROCK_CYCLE[1], ROCK_CYCLE[2]),
+            Angle: Rng:NextNumber(0, math.pi * 2), Turns: Rng:NextNumber(1.1, 1.9), Out: Rng:NextNumber(0.5, 4),
+            Size: Size, Tumble: Rng:NextUnitVector() * Rng:NextNumber(2, 6),
+        })
+    }
+    let GroundLook = -1
+    const TakeGroundLook = (Foot: Vector3) => {
+        const Hit = GroundUnder(Foot, Params)
+        if(not Hit or not Hit.Instance:IsA("BasePart")) return
+        const Color = Hit.Instance.Color:Lerp(BLACK, 0.35)
+        for(const Item of Rocks) {
+            Item.Part.Material = Hit.Material
+            Item.Part.Color = Color
+        }
+    }
+
+    -- Smoke rolling off its foot and up through it, a cloud at its top, red wind lines up it,
+    -- embers, and a red light inside it
+    const FootSmoke = NewPart(Vector3.new(VORTEX_FOOT * 4, 2, VORTEX_FOOT * 4), BLACK, Enum.Material.SmoothPlastic, 1, Holder)
+    const Column = NewPart(Vector3.new(VORTEX_TOP * 1.1, VORTEX_HEIGHT * 0.85, VORTEX_TOP * 1.1), BLACK, Enum.Material.SmoothPlastic, 1, Holder)
+    -- Round its outside, for the smoke and the wind lines going round it
+    const Around = NewPart(Vector3.new(VORTEX_TOP * 2.2, VORTEX_HEIGHT * 0.9, VORTEX_TOP * 2.2), BLACK, Enum.Material.SmoothPlastic, 1, Holder)
+    const Top = NewPart(Vector3.new(VORTEX_TOP * 2.4, 4, VORTEX_TOP * 2.4), BLACK, Enum.Material.SmoothPlastic, 1, Holder)
+    const Emitters: ParticleEmitter[] = [
+        Emitter(FootSmoke, {
+            Texture: SMOKE_TEXTURE, Color: ColorSequence.new(DARK),
+            Size: Seq([0, 6], [1, 15]), Transparency: Seq([0, 0.35], [0.6, 0.6], [1, 1]),
+            Life: [1, 1.6], Speed: [10, 22], Rate: 45, Spread: 75, Drag: 2.5,
+        }),
+        Smoke(Column, 30, 10, 8, 1.2),
+        Smoke(Around, 22, 12, 10, 1.1),
+        Smoke(Top, 18, 20, 3, 1.6),
+        Emitter(Around, {
+            Texture: LINES_TEXTURE, Color: ColorSequence.new(EMBER, VOID),
+            Size: Seq([0, 9], [1, 6]), Transparency: Seq([0, 0], [1, 1]),
+            Life: [0.35, 0.6], Speed: [8, 16], Rate: 40, Spread: 12, Light: 0.8, Lines: true, Locked: true,
+        }),
+        Emitter(Around, {
+            Texture: LINES_TEXTURE, Color: ColorSequence.new(VOID),
+            Size: Seq([0, 10], [1, 7]), Transparency: Seq([0, 0.1], [1, 1]),
+            Life: [0.4, 0.7], Speed: [6, 12], Rate: 30, Spread: 12, Lines: true, Locked: true,
+        }),
+        Emitter(Column, {
+            Texture: SPARK_TEXTURE, Color: ColorSequence.new(EMBER),
+            Size: Seq([0, 0.7], [1, 0]), Transparency: Seq([0, 0], [1, 1]),
+            Life: [0.8, 1.4], Speed: [6, 18], Rate: 45, Spread: 180, Light: 1,
+            Acceleration: Vector3.new(0, 25, 0),
+        }),
+    ]
+    const Light = Instance.new("PointLight")
+    Light.Color = EMBER
+    Light.Range = 50
+    Light.Brightness = 0
+    Light.Shadows = false
+    Light.Parent = Column
+
+    let Connection: RBXScriptConnection | nil = nil
+    const Hide = () => {
+        for(const Item of Spinners) Item.Part.Transparency = 1
+        for(const Item of Rocks) Item.Part.Transparency = 1
+        for(const Item of Emitters) Item.Enabled = false
+        Light.Enabled = false
+    }
+    const Finish = () => {
+        Connection?:Disconnect()
+        Connection = nil
+        for(const Item of Emitters) Item.Enabled = false
+        task.delay(2, () => Holder:Destroy())
+    }
+    OnCancel(Id, Finish)
+
+    -- Burst out of the ground as it is let go, if this client is in time for it
+    if(Now() < 0.3 and InRange(Start.Position)) {
+        Crater(Start.Position, 1.1)
+        Blast(Start.Position + UP * 3, 26, 0.4)
+        ShakeNear(Start.Position, 90, 7, 12, 0, 0.6, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+    }
+    let LastTrail = VortexCenter(Start, Distance, math.max(Now(), 0))
+    let LastCrack = LastTrail
+    let LastLook = -math.huge
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Time = Now()
+        if(Time >= VORTEX_LIFE) {
+            ClearCancel(Id)
+            Finish()
+            Hide()
+            return
+        }
+        const Foot = VortexCenter(Start, Distance, Time)
+        if(not InRange(Foot, SHOW_RANGE)) {
+            Hide()
+            return
+        }
+        if(Time - LastLook >= 0.5) {
+            LastLook = Time
+            TakeGroundLook(Foot)
+        }
+        -- Grown up out of the ground; opened out and faded at the end
+        const Grown = Smooth(Time / GROW_TIME)
+        const Fade = math.clamp((Time - (VORTEX_LIFE - VORTEX_FADE)) / VORTEX_FADE, 0, 1)
+        const Open = 1 + 0.35 * Fade
+        const Shown = Grown * VORTEX_HEIGHT
+        const Turn = Start.Rotation
+        -- Leaning a little this way and that, round its foot
+        const Lean = CFrame.fromAxisAngle(Turn.RightVector, LEAN * math.sin(Time * 1.7)) * CFrame.fromAxisAngle(Turn.LookVector, LEAN * math.cos(Time * 1.3))
+        const Base = CFrame.new(Foot) * Lean
+        for(const Item of Spinners) {
+            const Spin = Item.Offset + Time * Item.Turns * math.pi * 2
+            const Height = math.max(math.min(Item.Height, Shown - Item.Base), 0)
+            if(Height <= 0) {
+                Item.Part.Transparency = 1
+                continue
+            }
+            Item.Part.Size = Vector3.new(Item.Width * Open, Height, Item.Width * Open)
+            Item.Part.CFrame = Base * CFrame.new(0, Item.Base + Height / 2, 0) * Turn * CFrame.Angles(0, Spin, 0)
+            Item.Part.Transparency = Lerp(Item.See, 1, Fade)
+        }
+        -- The rocks: up round it from the ground, flung off at the top and round again
+        for(const Item of Rocks) {
+            const U = (Time / Item.Cycle + Item.Phase) % 1
+            const Height = U * VORTEX_HEIGHT * ROCK_TOP * Grown
+            const Angle = Item.Angle + Time * Item.Turns * math.pi * 2
+            const Radius = (RadiusAt(Height) + Item.Out) * (1 + U * 0.25)
+            const Out = Turn.RightVector * math.cos(Angle) + Turn.LookVector * math.sin(Angle)
+            const Grow = math.min(U / 0.08, 1) * math.min((1 - U) / 0.15, 1)
+            Item.Part.Size = Vector3.one * Item.Size * Grow
+            Item.Part.CFrame = CFrame.new(Foot + Out * Radius + UP * Height) * CFrame.Angles(Item.Tumble.X * Time, Item.Tumble.Y * Time, Item.Tumble.Z * Time)
+            Item.Part.Transparency = Fade
+        }
+        FootSmoke.CFrame = CFrame.new(Foot + UP)
+        Column.CFrame = CFrame.new(Foot + UP * (VORTEX_HEIGHT * 0.45))
+        -- Turning, the wind lines locked to it going round with it
+        Around.CFrame = Column.CFrame * CFrame.Angles(0, Time * math.pi * 2 * 1.4, 0)
+        Top.CFrame = CFrame.new(Foot + UP * (VORTEX_HEIGHT - 2))
+        const Going = Fade < 0.4
+        for(const [i, Item] of ipairs(Emitters)) Item.Enabled = Going and (i == 1 or Grown >= 1)
+        Light.Enabled = true
+        Light.Brightness = (3 + math.sin(Time * 23) * 0.8 + math.sin(Time * 7) * 0.6) * Grown * (1 - Fade)
+
+        -- Its way torn up behind it
+        if((Foot - LastTrail).Magnitude >= TRAIL_STEP) {
+            const Side = Turn.RightVector * (VORTEX_FOOT + 2)
+            ChunkLine(LastTrail + Side, Foot + Side, 2.4, TRAIL_LIFE, 0.7)
+            ChunkLine(LastTrail - Side, Foot - Side, 2.4, TRAIL_LIFE, 0.7)
+            LastTrail = Foot
+        }
+        if((Foot - LastCrack).Magnitude >= CRACK_STEP and InRange(Foot)) {
+            Cracks(Foot, 18, TRAIL_LIFE + 2, Params)
+            LastCrack = Foot
+        }
+    })
+}
+
+-- Caught ---------------------------------------------------------------------------------------
+
+-- Victim, caught by vortex VortexId: spun round it and up until it comes out of the top, its root
+-- put there every frame, outlined red; a burst as it comes out. Called off early by its CaughtId
+export function PlayHate3Caught(CaughtId: number, VortexId: number, Victim: Model, Catch: Hate3Catch) {
+    const Info = Vortices[VortexId]
+    const Root = Victim:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(not Info or not Root) return
+    const Until = Catch.Time + RISE_TIME
+    const Now = () => workspace:GetServerTimeNow() - Info.ReleasedAt
+    if(Now() >= Until) return
+    const Glow = Instance.new("Highlight")
+    Glow.FillColor = VOID
+    Glow.FillTransparency = 0.6
+    Glow.OutlineColor = EMBER
+    Glow.OutlineTransparency = 0
+    Glow.DepthMode = Enum.HighlightDepthMode.Occluded
+    Glow.Parent = Victim
+    let Connection: RBXScriptConnection | nil = nil
+    let Ended = false
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        Connection?:Disconnect()
+        Connection = nil
+        ClearCancel(CaughtId)
+        Tween(Glow, 0.4, { FillTransparency: 1, OutlineTransparency: 1 })
+        task.delay(0.45, () => Glow:Destroy())
+    }
+    OnCancel(CaughtId, Finish)
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Time = Now()
+        if(Root.Parent == nil) {
+            Finish()
+            return
+        }
+        Root.CFrame = CaughtAt(Info.Start, Info.Distance, Catch, math.min(Time, Until))
+        if(Time >= Until) {
+            Finish()
+            -- Thrown out of the top
+            if(InRange(Root.Position)) {
+                const At = Root.Position
+                WaveRing(CFrame.new(At), VOID, 8, 45, 0.6, 0.15)
+                WaveRing(CFrame.new(At), BLOOD, 5, 30, 0.45, 0.25)
+                Streaks(At, 8, 14, UP, 0.8)
+                Puff(At, 10, 20, 3)
+            }
+        }
+    })
+}
+
+-- Afterimages and daggers ----------------------------------------------------------------------
+
+-- A deep red see-through copy of Model as it stands now, going black as it fades out
+function BlackAfterimage(Model: Model) {
+    const Ghost = Instance.new("Model")
+    Ghost.Name = "Hate3Afterimage"
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(not Item:IsA("BasePart") or Item.Transparency >= 1 or Item.Name == "HumanoidRootPart") continue
+        const Copy = Item:Clone()
+        for(const [_, Child] of ipairs(Copy:GetChildren())) {
+            if(not Child:IsA("DataModelMesh")) Child:Destroy()
+        }
+        if(Copy:IsA("MeshPart")) Copy.TextureID = ""
+        const Mesh = Copy:FindFirstChildOfClass("SpecialMesh")
+        if(Mesh) Mesh.TextureId = ""
+        Copy.Anchored = true
+        Copy.CanCollide = false
+        Copy.CanQuery = false
+        Copy.CanTouch = false
+        Copy.CastShadow = false
+        Copy.Massless = true
+        Copy.Material = Enum.Material.Neon
+        Copy.Color = AFTERIMAGE_COLOR
+        Copy.CFrame = Item.CFrame
+        Copy.Transparency = AFTERIMAGE_FROM
+        Copy.Parent = Ghost
+        Tween(Copy, AFTERIMAGE_FADE, { Transparency: 1, Color: VOID })
+    }
+    Ghost.Parent = EffectsFolder
+    task.delay(AFTERIMAGE_FADE + 0.1, () => Ghost:Destroy())
+}
+
+-- A black dagger in Arm's hand, held reversed: its handle across the fist, its blade out of the
+-- little-finger side along the arm's Z (Way: +1 back, -1 forward, as the arm hangs), which, with
+-- the arms out to the sides as it spins (Hate3Spin), points the way that hand goes round
+function Dagger(Arm: BasePart, Way: number, Parent: Instance): BasePart[] {
+    const Scale = Arm.Size.Y / 2
+    const Parts: BasePart[] = []
+    const Hand = CFrame.new(0, -Arm.Size.Y / 2 - 0.05 * Scale, 0)
+    const Piece = (Size: Vector3, Offset: CFrame, Color: Color3, Material: Enum.Material, Wedge: boolean) => {
+        const Part = Wedge ? Instance.new("WedgePart") : Instance.new("Part")
+        Part.Size = Size * Scale
+        Part.Color = Color
+        Part.Material = Material
+        Part.Anchored = false
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.CastShadow = false
+        Part.Massless = true
+        Part.Transparency = 1
+        const Weld = Instance.new("Weld")
+        Weld.Part0 = Arm
+        Weld.Part1 = Part
+        Weld.C0 = Hand * CFrame.new(Offset.Position * Scale) * Offset.Rotation
+        Weld.Parent = Part
+        Part.Parent = Parent
+        Parts:push(Part)
+        return Part
+    }
+    const Along = (Distance: number) => CFrame.new(0, 0, Distance * Way)
+    Piece(Vector3.new(0.22, 0.22, 0.75), Along(0), Color3.fromRGB(25, 20, 22), Enum.Material.SmoothPlastic, false)
+    Piece(Vector3.new(0.6, 0.14, 0.12), Along(0.42), BLACK, Enum.Material.Metal, false)
+    Piece(Vector3.new(0.07, 0.3, 1.35), Along(1.15), BLACK, Enum.Material.Glass, false)
+    -- The tip: a wedge pointing on along the blade
+    const Tip = Piece(Vector3.new(0.07, 0.3, 0.5), Along(2.07) * (Way > 0 ? CFrame.identity : CFrame.Angles(0, math.pi, 0)), BLACK, Enum.Material.Glass, true)
+    -- A red glowing edge along the blade
+    Piece(Vector3.new(0.09, 0.05, 1.5), CFrame.new(0, -0.15, 1.2 * Way), EMBER, Enum.Material.Neon, false)
+    -- A red-to-black trail off the blade as it goes round
+    const Base = Instance.new("Attachment")
+    Base.Position = Vector3.new(0, 0, -0.4 * Scale)
+    Base.Parent = Tip
+    const End = Instance.new("Attachment")
+    End.Position = Vector3.new(0, 0, 0.25 * Scale)
+    End.Parent = Tip
+    const Trail = Instance.new("Trail")
+    Trail.Attachment0 = Base
+    Trail.Attachment1 = End
+    Trail.Color = ColorSequence.new(EMBER, VOID)
+    Trail.Transparency = NumberSequence.new([NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(1, 1)])
+    Trail.Lifetime = 0.22
+    Trail.LightEmission = 0.6
+    Trail.FaceCamera = true
+    Trail.Parent = Tip
+    return Parts
+}
+
+-- Both daggers into Caster's hands, faded in. Gives back what takes them away
+function GiveDaggers(Caster: Model): () => void {
+    const Holder = Instance.new("Folder")
+    Holder.Name = "Hate3Daggers"
+    const Parts: BasePart[] = []
+    const Right = Caster:FindFirstChild("Right Arm")
+    const Left = Caster:FindFirstChild("Left Arm")
+    -- As it spins (Hate3Spin), the right hand goes back round and the left forward
+    if(Right and Right:IsA("BasePart")) for(const Part of Dagger(Right, 1, Holder)) Parts:push(Part)
+    if(Left and Left:IsA("BasePart")) for(const Part of Dagger(Left, -1, Holder)) Parts:push(Part)
+    Holder.Parent = Caster
+    for(const Part of Parts) Tween(Part, 0.2, { Transparency: 0 })
+    -- His own sword and shield (server/Skills/GTFrisk/Weapons) put away meanwhile
+    const Hidden: { Part: BasePart, Transparency: number }[] = []
+    for(const Name of ["GTSword", "GTShield"]) {
+        const Weapon = Caster:FindFirstChild(Name)
+        if(not Weapon) continue
+        for(const [_, Item] of ipairs(Weapon:GetDescendants())) {
+            if(not Item:IsA("BasePart") or Item.Transparency >= 1) continue
+            Hidden:push({ Part: Item, Transparency: Item.Transparency })
+            Tween(Item, 0.2, { Transparency: 1 })
+        }
+    }
+    let Gone = false
+    return () => {
+        if(Gone) return
+        Gone = true
+        for(const Part of Parts) Tween(Part, 0.2, { Transparency: 1 })
+        for(const Item of Hidden) Tween(Item.Part, 0.2, { Transparency: Item.Transparency })
+        task.delay(0.25, () => Holder:Destroy())
+    }
+}
+
+-- Slashes --------------------------------------------------------------------------------------
+
+type SlashMade = { Model: Model, Decals: Decal[] }
+let SlashTemplate: Model | nil = nil
+-- A black copy of Assets.Models.GTFrisk.Slash, at SLASH_SIZE, its decals unseen until it pops in
+function NewSlash(): SlashMade | nil {
+    if(not SlashTemplate) {
+        const Found = AssetModels:FindFirstChild("GTFrisk")?:FindFirstChild("Slash")
+        if(not Found or not Found:IsA("Model")) return nil
+        SlashTemplate = Found
+    }
+    const Model = SlashTemplate:Clone()
+    Model:ScaleTo(SLASH_SIZE)
+    const Decals: Decal[] = []
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("BasePart")) {
+            Item.Anchored = true
+            Item.CanCollide = false
+            Item.CanQuery = false
+            Item.CanTouch = false
+        } else if(Item:IsA("Decal")) {
+            Item.Color3 = BLACK
+            Item.Transparency = 1
+            Decals:push(Item)
+        } else if(Item:IsA("ParticleEmitter")) {
+            Item.Color = ColorSequence.new(BLACK)
+            Item.LightEmission = 0
+        } else if(Item:IsA("Trail")) {
+            Item.Color = ColorSequence.new(BLACK)
+            Item.LightEmission = 0
+        }
+    }
+    Model.Parent = EffectsFolder
+    return { Model: Model, Decals: Decals }
+}
+
+-- A spark where a slash goes in, along Way: black and red streaks on through, a red ring, a
+-- black flash
+function SlashSpark(At: Vector3, Way: Vector3, Size: number = 1) {
+    if(not InRange(At)) return
+    const Rng = Random.new()
+    for(i = 1, 4) {
+        const Streak = NewPart(Vector3.new(0.3, 0.3, 7) * Size, i % 2 == 0 ? EMBER : VOID, Enum.Material.Neon, 0.05)
+        const Tilt = CFrame.Angles(Rng:NextNumber(-0.45, 0.45), Rng:NextNumber(-0.45, 0.45), 0)
+        Streak.CFrame = CFrame.lookAt(At, At + Way) * Tilt
+        Tween(Streak, 0.25, { Size: Vector3.new(0.05, 0.05, 13) * Size, CFrame: Streak.CFrame * CFrame.new(0, 0, -4 * Size), Transparency: 1 })
+        task.delay(0.3, () => Streak:Destroy())
+    }
+    for(const [Color, Grow] of [[EMBER, 10], [VOID, 7]] as [Color3, number][]) {
+        const Ring = NewPart(Vector3.new(0.2, 3, 3) * Size, Color, Enum.Material.Neon, 0.15)
+        Ring.Shape = Enum.PartType.Cylinder
+        Ring.CFrame = CFrame.lookAt(At, At + Way) * CFrame.Angles(0, math.pi / 2, 0)
+        Tween(Ring, 0.25, { Size: Vector3.new(0.05, Grow, Grow) * Size, Transparency: 1 })
+        task.delay(0.3, () => Ring:Destroy())
+    }
+}
+
+-- The cutscene ---------------------------------------------------------------------------------
+
+const Playing: { [number]: () => void } = {}
+
+-- The cutscene the server started as the target was caught: CasterName and TargetName, as the
+-- server names them; Caster and Target, their models, if this client has them; the vortex's
+-- caught one is driven by CaughtId's until the launch. Called off early by Id
+export function PlayHate3Cutscene(Id: number, VortexId: number, CasterName: string, TargetName: string, Caster: Model | nil, Target: Model | nil, Layout: Hate3Layout) {
+    const Since = () => workspace:GetServerTimeNow() - Layout.LaunchAt
+    if(Since() >= Cut.End) return
+    Playing[Id]?.()
+    const CasterRoot = Caster?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const TargetRoot = Target?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+
+    let Ended = false
+    let Connection: RBXScriptConnection | nil = nil
+    let ReleaseViewer: (() => void) | nil = nil
+    let TakeDaggers: (() => void) | nil = nil
+    const Slashes: { [number]: SlashMade } = {}
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        Playing[Id] = nil
+        ClearCancel(Id)
+        ReleaseViewer?.()
+        Connection?:Disconnect()
+        TakeDaggers?.()
+        for(const [_, Slash] of pairs(Slashes)) Slash.Model:Destroy()
+    }
+    Playing[Id] = Finish
+    OnCancel(Id, Finish)
+
+    if(IsViewer(CasterName, TargetName)) ReleaseViewer = PlayViewer(Since, Layout, Target, Vortices[VortexId])
+
+    const Apex = LayoutApex(Layout)
+    const Away = SlashAway(Layout)
+    const Goal = SlashGoal(Layout)
+    let LastAfterimage = -math.huge
+    let Kicked = false
+    let Landed = false
+    let Pushed = false
+    let Stabs = 0
+    let Ended_ = false
+    const Appeared: { [number]: boolean } = {}
+    const Arrived: { [number]: boolean } = {}
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Time = Since()
+        if(Time >= Cut.End) {
+            Finish()
+            return
+        }
+        -- Both where the cutscene has them; the caster held where it stood until the launch
+        if(Time < Cut.Final) {
+            if(CasterRoot and CasterRoot.Parent ~= nil) CasterRoot.CFrame = Time < 0 ? Layout.CasterStart : CasterAt(Layout, Time)
+            if(TargetRoot and TargetRoot.Parent ~= nil and Time >= 0) TargetRoot.CFrame = TargetAt(Layout, Time)
+        }
+
+        -- Black afterimages as the caster runs, and leaps, and as it goes round with the daggers
+        const Moving = (Time >= Cut.RunStart and Time < Cut.KickHit) or (Time >= Cut.Run2Start and Time < Cut.OrbitEnd)
+        if(Caster and Moving and Time - LastAfterimage >= AFTERIMAGE_EVERY) {
+            LastAfterimage = Time
+            BlackAfterimage(Caster)
+        }
+
+        if(not Kicked and Time >= Cut.KickHit) {
+            Kicked = true
+            const Way = KickWay(Layout)
+            PlayKnockbackEffect(CFrame.lookAt(Apex, Apex + Way), BLACK)
+            if(InRange(Apex)) {
+                Blast(Apex, 16, 0.3)
+                WaveRing(CFrame.lookAt(Apex, Apex + Way) * CFrame.Angles(-math.pi / 2, 0, 0), BLOOD, 4, 30, 0.4, 0.15, 2)
+                Streaks(Apex, 10, 16, Way, 0.45)
+            }
+            ShakeNear(Apex, 60, 8, 12, 0.02, 0.3, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+        }
+        -- Slammed into the ground: a crater
+        if(not Landed and Time >= Cut.Land) {
+            Landed = true
+            Crater(Layout.Land - UP * Layout.TargetFeet, 1)
+            ShakeNear(Layout.Land, 80, 10, 12, 0, 0.5, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+        }
+
+        -- The slashes: popped in over the target one after another, then each going into it
+        for(i = 1, SLASH_COUNT) {
+            const AppearAt = Cut.Appear + (i - 1) * Cut.AppearGap
+            if(Time < AppearAt or Arrived[i]) continue
+            if(not Appeared[i]) {
+                Appeared[i] = true
+                const Made = NewSlash()
+                if(Made) {
+                    Slashes[i] = Made
+                    for(const Decal of Made.Decals) Tween(Decal, SLASH_IN, { Transparency: 0 })
+                }
+            }
+            const Slash = Slashes[i] as SlashMade | nil
+            if(Time >= SLASH_LEAVE[i] + SLASH_TRAVEL) {
+                Arrived[i] = true
+                if(Slash) {
+                    Slash.Model:Destroy()
+                    Slashes[i] = nil
+                }
+                const From = SlashAt(Layout, i, SLASH_LEAVE[i])
+                SlashSpark(Goal, (Goal - From.Position).Unit)
+                continue
+            }
+            if(Slash) Slash.Model:PivotTo(SlashAt(Layout, i, Time))
+        }
+
+        if(not Pushed and Time >= Cut.PushStart) {
+            Pushed = true
+            PlayKnockbackEffect(CFrame.lookAt(Layout.Land, Layout.Land + Away), BLACK)
+            if(InRange(Layout.Land)) {
+                const Feet = Layout.Land - UP * Layout.TargetFeet
+                WaveRing(CFrame.new(Feet + UP * 0.5), VOID, 6, 40, 0.6, 0.15)
+                WaveRing(CFrame.lookAt(Layout.Land, Layout.Land + Away) * CFrame.Angles(-math.pi / 2, 0, 0), BLOOD, 4, 26, 0.4, 0.2, 2)
+                Streaks(Layout.Land, 8, 14, Away, 0.4)
+                ChunkLine(Feet, Layout.Slide - UP * Layout.TargetFeet, 2.6, 4, 0.7)
+            }
+        }
+        -- Each stab of the lap: a spark on the target
+        if(Time >= Cut.Run2End and Time < Cut.Final) {
+            const Due = math.floor((Time - Cut.Run2End) / STAB_EVERY) + 1
+            if(Due > Stabs) {
+                Stabs = Due
+                const At = TargetRoot and TargetRoot.Parent ~= nil ? TargetRoot.Position : TargetAt(Layout, Time).Position
+                SlashSpark(At, Random.new():NextUnitVector(), 0.6)
+            }
+        }
+        -- The last hit
+        if(not Ended_ and Time >= Cut.Final) {
+            Ended_ = true
+            const At = TargetRoot and TargetRoot.Parent ~= nil ? TargetRoot.Position : TargetAt(Layout, Cut.Final).Position
+            if(InRange(At)) {
+                Blast(At, 30, 0.45)
+                WaveRing(CFrame.lookAt(At, At + Away) * CFrame.Angles(-math.pi / 2, 0, 0), VOID, 6, 60, 0.6, 0.1, 3)
+                WaveRing(CFrame.lookAt(At, At + Away) * CFrame.Angles(-math.pi / 2, 0, 0), BLOOD, 4, 42, 0.45, 0.15, 3)
+                Streaks(At, 14, 22, Away, 0.6)
+                Puff(At, 16, 40, 4)
+            }
+            ShakeNear(At, 90, 12, 14, 0, 0.6, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+        }
+        if(Caster and not TakeDaggers and Time >= Cut.Daggers and Time < Cut.End) TakeDaggers = GiveDaggers(Caster)
+        if(TakeDaggers and Time >= Cut.Final + 0.3) {
+            TakeDaggers()
+        }
+    })
+}
+
+-- What the caster and the target see besides: the bars and the camera, all gone by Cut.End.
+-- Gives back what puts it all back sooner (the cutscene called off)
+function PlayViewer(Since: () => number, Layout: Hate3Layout, Target: Model | nil, Vortex: VortexInfo | nil): () => void {
+    const Screen = OpenScreen(false)
+    const TargetRoot = Target?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const TargetPosition = (Time: number) => TargetRoot and TargetRoot.Parent ~= nil ? TargetRoot.Position : TargetAt(Layout, math.max(Time, 0)).Position
+    const Away = SlashAway(Layout)
+    const Side = Away:Cross(UP)
+    const KickFlat = FlatUnit(KickWay(Layout), Away)
+    const KickSide = KickFlat:Cross(UP)
+
+    type Shot = { Shot: number, Eye: Vector3, Look: Vector3, Fov: number }
+    const ShotAt = (Time: number): Shot => {
+        const Target = TargetPosition(Time)
+        if(Time < 0) {
+            -- Spun up the vortex: from outside it, after the target
+            const Middle = Vortex ? VortexCenter(Vortex.Start, Vortex.Distance, workspace:GetServerTimeNow() - Vortex.ReleasedAt) : Layout.CasterStart.Position
+            const Out = FlatUnit(Target - Middle, -Away)
+            return { Shot: 1, Eye: Target + Out * 16 + UP * 5, Look: Target, Fov: 75 }
+        }
+        if(Time < Cut.KickHit) {
+            -- After the caster as it runs and leaps, at the target
+            const Caster = CasterAt(Layout, Time).Position
+            const Toward = (Target - Caster).Magnitude > 1e-3 ? (Target - Caster).Unit : Away
+            return { Shot: 2, Eye: Caster - Toward * 13 + UP * 4 + Toward:Cross(UP) * 3, Look: Target, Fov: 80 }
+        }
+        if(Time < Cut.Land + 0.3) {
+            -- From the ground where it comes down, after it
+            return { Shot: 3, Eye: Layout.Land + KickSide * 18 + UP * 5 - KickFlat * 4, Look: Target, Fov: 75 }
+        }
+        if(Time < Cut.SideShot) {
+            -- On it, lying there; looking up toward the caster as the slashes gather beside it
+            const Up = Smooth((Time - Cut.Appear + 0.2) / 0.5)
+            return { Shot: 4, Eye: Layout.Land + KickSide * 14 + UP * 4, Look: (Layout.Land + UP):Lerp(Layout.Spot, 0.55 * Up), Fov: 72 }
+        }
+        if(Time < Cut.Swing + 0.35) {
+            -- Beside the caster in the air, past it down at the target, as it swings
+            const Caster = Layout.Spot
+            const Down = (Layout.Land - Caster).Unit
+            return { Shot: 5, Eye: Caster + Side * 5 + UP * 1.5 - Away * 3, Look: Caster + Down * 8, Fov: 70 }
+        }
+        if(Time < Cut.SlashEnd) {
+            -- Moving out to the caster's right, level with the middle of the way down: the whole
+            -- flight of the slashes from beside it into the target, side on
+            const Goal = SlashGoal(Layout)
+            const Span = (Layout.Spot - Goal).Magnitude
+            const U = Smooth((Time - Cut.Swing - 0.35) / (Cut.SlashEnd - Cut.Swing - 0.35))
+            const Middle = Layout.Spot:Lerp(Goal, 0.5)
+            return { Shot: 8, Eye: Middle + Side * Span * 0.65 + UP * Span * 0.05, Look: Layout.Spot:Lerp(Goal, 0.45 + 0.15 * U), Fov: 70 }
+        }
+        if(Time < Cut.Daggers) {
+            -- On the target, thrown back off the ground into its slow flight
+            return { Shot: 9, Eye: Layout.Land + Side * 14 + UP * 4 - Away * 4, Look: TargetPosition(Time) + UP, Fov: 75 }
+        }
+        if(Time < Cut.Run2Start) {
+            -- Before the caster, the daggers coming into its hands
+            const Caster = Layout.Spot
+            return { Shot: 6, Eye: Caster + Away * 6 + UP * 1 + Side * 1.5, Look: Caster + UP * 0.3, Fov: 65 }
+        }
+        if(Time < Cut.Final) {
+            -- On the target in its slow flight as the caster dashes in, then round the two of them,
+            -- slowly, as it goes round it
+            const U = (Time - Cut.Run2Start) / (Cut.Final - Cut.Run2Start)
+            const Angle = U * math.rad(50)
+            const Around = Side * math.cos(Angle) + Away * math.sin(Angle)
+            return { Shot: 7, Eye: Target + Around * 13 + UP * 3.5, Look: Target - UP * 0.5, Fov: 70 }
+        }
+        -- Thrown away: after it
+        return { Shot: 7, Eye: Layout.Slide + Side * 13 + UP * 4.5, Look: Target, Fov: 74 }
+    }
+
+    -- A dark red grade over it all
+    const Grade = Instance.new("ColorCorrectionEffect")
+    Grade.Name = "Hate3Grade"
+    Grade.Saturation = 0
+    Grade.Contrast = 0
+    Grade.TintColor = Color3.new(1, 1, 1)
+    Grade.Parent = Lighting
+    Tween(Grade, 0.4, { Saturation: GRADE_SATURATION, Contrast: GRADE_CONTRAST, TintColor: GRADE_TINT })
+    const GradeFlash = () => {
+        Grade.TintColor = GRADE_FLASH
+        Grade.Contrast = GRADE_CONTRAST + 0.25
+        Tween(Grade, 0.35, { TintColor: GRADE_TINT, Contrast: GRADE_CONTRAST })
+    }
+
+    const Camera = workspace.CurrentCamera
+    let Shake: CameraShake | nil = nil
+    let ReleaseCamera: (() => void) | nil = nil
+    let Released = false
+    const Release = () => {
+        if(Released) return
+        Released = true
+        ReleaseCamera?.()
+        if(Shake) StopShake(Shake, 0.2)
+        Shake = nil
+        CloseScreen(Screen)
+        Tween(Grade, 0.3, { Saturation: 0, Contrast: 0, TintColor: Color3.new(1, 1, 1) })
+        task.delay(0.35, () => Grade:Destroy())
+    }
+    const Punch = (Size: number, Time: number) => {
+        if(Shake) StopShake(Shake, 0.1)
+        const Made = StartShake(Size, 16, 0, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+        Shake = Made
+        task.delay(Time, () => {
+            if(Shake == Made) {
+                StopShake(Made, 0.2)
+                Shake = nil
+            }
+        })
+    }
+
+    let LastShot = 0
+    let Eye = Camera.CFrame.Position
+    let Look = Eye + Camera.CFrame.LookVector
+    let Fov = Camera.FieldOfView
+    let FovPunch = 0
+    let Stage = 0
+    ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta: number) => {
+        const Time = Since()
+        if(Time >= Cut.End) {
+            Release()
+            return
+        }
+        const Want = ShotAt(Time)
+        const Share = 1 - (1 - CAMERA_FOLLOW) ^ (Delta * 60)
+        if(Want.Shot ~= LastShot and LastShot ~= 0 and Want.Shot ~= 5 and Want.Shot ~= 8 and Want.Shot ~= 2) {
+            Eye = Want.Eye
+            Look = Want.Look
+            Fov = Want.Fov
+        } else {
+            Eye = Eye:Lerp(Want.Eye, Share)
+            Look = Look:Lerp(Want.Look, Share)
+            Fov = Lerp(Fov, Want.Fov, Share)
+        }
+        LastShot = Want.Shot
+        FovPunch *= (1 - 0.12) ^ (Delta * 60)
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = CFrame.lookAt(Eye, Look)
+        Camera.FieldOfView = Fov + FovPunch
+
+        if(Stage < 1 and Time >= Cut.KickHit) {
+            Stage = 1
+            FlashScreen(Screen, Color3.new(1, 1, 1), 0.35, 0.3)
+            FovPunch = 12
+            Punch(5, 0.25)
+            GradeFlash()
+        }
+        if(Stage < 2 and Time >= Cut.Land) {
+            Stage = 2
+            Punch(7, 0.35)
+            GradeFlash()
+        }
+        if(Stage < 3 and Time >= Cut.Swing) {
+            Stage = 3
+            FovPunch = 6
+        }
+        if(Stage < 4 and Time >= Cut.SlashEnd) {
+            Stage = 4
+            Punch(4, 0.2)
+            GradeFlash()
+        }
+        if(Stage < 5 and Time >= Cut.Final) {
+            Stage = 5
+            FlashScreen(Screen, EMBER, 0.3, 0.3)
+            FovPunch = 14
+            Punch(6, 0.3)
+            GradeFlash()
+        }
+    })
+    return Release
+}

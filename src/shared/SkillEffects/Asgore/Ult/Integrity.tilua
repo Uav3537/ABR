@@ -1,0 +1,235 @@
+import { INTEGRITY_FLIPS, INTEGRITY_TIMES, IntegrityFlipHit, IntegrityStory, SOULS } from "../UltTimeline"
+import { EffectsFolder } from "../../../Common/Folders"
+import { Smooth } from "../../../Common/Math"
+import { CHAIN_SEEN, Now, RootOf, PartOf, Conceal, Reveal, ImpaleBurst, LightBall, Shake } from "./Common"
+import type { Concealed, IntegrityState, Playing } from "./Common"
+
+-- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Integrity's part
+
+const TweenService = game:GetService("TweenService")
+
+-- Integrity: the chain out of the caster's right hand, CHAIN_LINKS links CHAIN_PITCH apart (each a
+-- frame of four bars, LINK_LENGTH by LINK_WIDTH, every other one turned across), see-through
+const CHAIN_LINKS = 18
+
+const CHAIN_PITCH = 0.55
+
+const LINK_LENGTH = 0.8
+
+const LINK_WIDTH = 0.42
+
+const LINK_BAR = 0.09
+
+const CHAIN_COLOR = SOULS[6].Color:Lerp(Color3.new(1, 1, 1), 0.25)
+
+-- How it moves: each link goes the way the arm pointed a moment ago (the tip CHAIN_LAG seconds
+-- behind the hand), so it trails and whips after it; slow, it hangs down (by up to CHAIN_SAG),
+-- taut at CHAIN_TAUT radians a second. The arm's way is kept for CHAIN_HISTORY
+const CHAIN_LAG = 0.09
+
+const CHAIN_SAG = 0.9
+
+const CHAIN_TAUT = 10
+
+const CHAIN_HISTORY = 0.4
+
+-- It comes out of the hand over this long, with a burst of light this big
+const CHAIN_OUT_TIME = 0.15
+
+const CHAIN_BURST = 3
+
+-- Its hits' bursts, and how far round the two the camera watches the flips from (on the side
+-- they started from), and how high
+const CHAIN_HIT_BURST = 5
+
+const CHAIN_VANISH_BURST = 7
+
+-- The chain's links, unseen until first placed: four bars each, glowing, touching nothing
+function MakeChain(Integrity: IntegrityState) {
+    for(i = 1, CHAIN_LINKS * 4) {
+        const Long = i % 4 <= 1
+        const Bar = Instance.new("Part")
+        Bar.Name = "IntegrityChain"
+        Bar.Anchored = true
+        Bar.CanCollide = false
+        Bar.CanQuery = false
+        Bar.CanTouch = false
+        Bar.CastShadow = false
+        Bar.Material = Enum.Material.Neon
+        Bar.Color = CHAIN_COLOR
+        Bar.Transparency = Integrity.Seen
+        Bar.Size = Long ? Vector3.new(LINK_BAR, LINK_BAR, LINK_LENGTH) : Vector3.new(LINK_WIDTH, LINK_BAR, LINK_BAR)
+        Bar.Parent = EffectsFolder
+        Integrity.Bars:push(Bar)
+    }
+}
+
+-- Where each of a link's four bars sits in it (its length along Z): the two sides, then the ends
+const BAR_SPOTS = [
+    CFrame.new((LINK_WIDTH - LINK_BAR) / 2, 0, 0),
+    CFrame.new(-(LINK_WIDTH - LINK_BAR) / 2, 0, 0),
+    CFrame.new(0, 0, (LINK_LENGTH - LINK_BAR) / 2),
+    CFrame.new(0, 0, -(LINK_LENGTH - LINK_BAR) / 2),
+]
+
+-- The way the arm pointed at At (local clock), between the two kept round it
+function ChainWayAt(History: { At: number, Way: Vector3 }[], At: number): Vector3 {
+    const Last = History[History.length]
+    if(At >= Last.At) return Last.Way
+    for(i = History.length - 1, 1, -1) {
+        const Older = History[i]
+        if(Older.At <= At) {
+            const Newer = History[i + 1]
+            const Alpha = (At - Older.At) / math.max(Newer.At - Older.At, 1e-4)
+            const Way = Older.Way:Lerp(Newer.Way, Alpha)
+            return Way.Magnitude > 1e-3 ? Way.Unit : Newer.Way
+        }
+    }
+    return History[1].Way
+}
+
+-- The chain laid out from the caster's right hand: each link the way the arm pointed a moment ago
+-- (further along, longer ago), hanging down where that was slow, never under the ground. Grow is
+-- how far out of the hand it is (0 to 1). Clock is Integrity's own time (it stands still in a hit
+-- stop, and the chain with it)
+function PlaceChain(Integrity: IntegrityState, Arm: BasePart, Grow: number, Clock: number) {
+    const History = Integrity.History
+    const Newest = History[History.length]
+    if(Newest and Newest.At >= Clock) {
+        Newest.Way = -Arm.CFrame.UpVector
+    } else {
+        History:push({ At: Clock, Way: -Arm.CFrame.UpVector })
+    }
+    while(History.length > 2 and History[1].At < Clock - CHAIN_HISTORY) History:shift()
+    const Parts: BasePart[] = []
+    const Frames: CFrame[] = []
+    const Pitch = CHAIN_PITCH * Grow
+    let At = (Arm.CFrame * Vector3.new(0, -Arm.Size.Y / 2, 0))
+    const Ground = Integrity.Floor + LINK_BAR
+    for(i = 1, CHAIN_LINKS) {
+        const Share = i / CHAIN_LINKS
+        const Then = Clock - CHAIN_LAG * Share
+        const Way = ChainWayAt(History, Then)
+        -- How fast it was turning then: taut when fast, hanging when slow
+        const Before = ChainWayAt(History, Then - 0.03)
+        const Turn = math.acos(math.clamp(Way:Dot(Before), -1, 1)) / 0.03
+        const Taut = math.clamp(Turn / CHAIN_TAUT, 0, 1)
+        let Dir = Way - Vector3.yAxis * (CHAIN_SAG * (1 - Taut) * Share)
+        Dir = Dir.Magnitude > 1e-3 ? Dir.Unit : Way
+        let Next = At + Dir * Pitch
+        if(Next.Y < Ground) Next = Vector3.new(Next.X, Ground, Next.Z)
+        const Middle = (At + Next) / 2
+        const Along = Next - At
+        const Facing = Along.Magnitude > 1e-3 ? Along.Unit : Dir
+        const Upward = math.abs(Facing.Y) > 0.99 ? Vector3.xAxis : Vector3.yAxis
+        const Link = CFrame.lookAt(Middle, Middle + Facing, Upward) * CFrame.Angles(0, 0, i % 2 == 0 ? math.pi / 2 : 0)
+        for(j = 1, 4) {
+            const Bar = Integrity.Bars[(i - 1) * 4 + j]
+            if(not Bar) continue
+            Parts:push(Bar)
+            Frames:push(Link * BAR_SPOTS[j])
+        }
+        At = Next
+    }
+    workspace:BulkMoveTo(Parts, Frames, Enum.BulkMoveMode.FireCFrameChanged)
+}
+
+-- Integrity as everyone sees it, by how long since it started
+export function StepIntegrity(Play: Playing) {
+    const Integrity = Play.Integrity
+    if(not Integrity) return
+    const Since = IntegrityStory(Now() - (Play.StageAt["Integrity"] ?? Now()))
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    const Caster = Play.Find(Play.Caster)
+    const Arm = PartOf(Caster, "Right Arm")
+    const Torso = PartOf(Play.Find(Play.Target), "Torso") ?? RootOf(Play.Find(Play.Target))
+
+    -- Out of the hand in place of the spear, with a burst of light
+    if(Once("ChainOut", 0) and Caster and Since < INTEGRITY_TIMES.ChainGone) {
+        MakeChain(Integrity)
+        const Held = Caster:FindFirstChild("Spear")
+        if(Held) Integrity.HeldSpear = Conceal(Held)
+        if(Arm) {
+            const Burst = LightBall("IntegrityChainOut", CHAIN_COLOR, 0.5, Arm.CFrame * Vector3.new(0, -Arm.Size.Y / 2, 0))
+            Burst.Transparency = 0.3
+            TweenService:Create(Burst, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size: Vector3.one * CHAIN_BURST, Transparency: 1 }):Play()
+            task.delay(0.3, () => Burst:Destroy())
+        }
+    }
+
+    -- Gone in a flash of the soul's colour, the chain with it, and back the same way high over the
+    -- one thrown
+    const Flash = () => {
+        const Torso = PartOf(Caster, "Torso") ?? RootOf(Caster)
+        if(Torso) ImpaleBurst(Torso.Position, Play.Forward, CHAIN_COLOR, CHAIN_VANISH_BURST)
+    }
+    if(Once("Vanish", INTEGRITY_TIMES.Vanish) and Caster and Since < INTEGRITY_TIMES.Appear) {
+        Flash()
+        Integrity.Caster = Conceal(Caster)
+        for(const Bar of Integrity.Bars) Bar.Transparency = 1
+    }
+    if(Once("Appear", INTEGRITY_TIMES.Appear)) {
+        const Hidden = Integrity.Caster as Concealed | nil
+        Integrity.Caster = nil
+        if(Hidden) Reveal(Hidden)
+        for(const Bar of Integrity.Bars) Bar.Transparency = Integrity.Seen
+        Flash()
+    }
+    if(Integrity.Bars.length > 0 and Arm and not Integrity.Caster) PlaceChain(Integrity, Arm, math.clamp(Since / CHAIN_OUT_TIME, 0.05, 1), Since)
+
+    -- Each hit: a burst of the soul's colour on the one hit, across the way the chain came
+    const Struck = (Name: string, At: number) => {
+        if(Once(Name, At) and Torso and Since < At + 0.3) {
+            const CasterRoot = RootOf(Caster)
+            const Way = CasterRoot ? Torso.Position - CasterRoot.Position : Play.Forward
+            ImpaleBurst(Torso.Position, Way.Magnitude > 1e-3 ? Way.Unit : Play.Forward, CHAIN_COLOR, CHAIN_HIT_BURST)
+        }
+    }
+    Struck("ChainHit0", INTEGRITY_TIMES.Swing)
+    for(i = 1, INTEGRITY_FLIPS) Struck(`ChainHit${i}`, IntegrityFlipHit(i))
+
+    -- Fading out, then gone, the spear back
+    if(Since >= INTEGRITY_TIMES.ChainGone and Integrity.Bars.length > 0) {
+        const Seen = CHAIN_SEEN + (1 - CHAIN_SEEN) * Smooth((Since - INTEGRITY_TIMES.ChainGone) / INTEGRITY_TIMES.ChainFade)
+        if(Seen >= 1) {
+            EndIntegrity(Integrity)
+        } else if(Seen ~= Integrity.Seen) {
+            Integrity.Seen = Seen
+            for(const Bar of Integrity.Bars) Bar.Transparency = Seen
+        }
+    }
+}
+
+-- What only its two get: the camera's shakes
+export function StepIntegrityView(Play: Playing) {
+    const Since = IntegrityStory(Now() - (Play.StageAt["Integrity"] ?? Now()))
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    if(Once("ViewSwing", INTEGRITY_TIMES.Swing)) Shake(3, 0.4)
+    for(i = 1, INTEGRITY_FLIPS - 1) {
+        if(Once(`ViewFlip${i}`, IntegrityFlipHit(i))) Shake(2, 0.3)
+    }
+    if(Once("ViewLanded", INTEGRITY_TIMES.Landed)) Shake(6, 0.7)
+    if(Once("ViewCasterLand", INTEGRITY_TIMES.CasterLand)) Shake(1.5, 0.3)
+}
+
+-- The chain gone and the spear back, however it ended
+export function EndIntegrity(Integrity: IntegrityState) {
+    -- The caster first: its undo puts the held spear back as hidden, the spear's own shows it
+    const Hidden: Concealed | nil = Integrity.Caster
+    Integrity.Caster = nil
+    if(Hidden) Reveal(Hidden)
+    for(const Bar of Integrity.Bars) Bar:Destroy()
+    Integrity.Bars = []
+    Integrity.History = []
+    const Held = Integrity.HeldSpear
+    if(Held) Reveal(Held)
+    Integrity.HeldSpear = nil
+}

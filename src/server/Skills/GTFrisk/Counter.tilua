@@ -1,0 +1,150 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { DODGE_SIDE, END_AT, GTFriskCounterTimes as Times, SWINGER_AT, THROW_WAY } from "../../../shared/SkillEffects/GTFrisk/CounterTimeline"
+import { ArmCounter } from "../../Combat/Counter"
+import { HoldInvulnerable } from "../../Combat/Invulnerable"
+import { Damage } from "../../Combat/Damage"
+import { FootDepth, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GroundHeight, HoldBody, HoldScene } from "../../Core/Cutscene"
+import { GTFriskAnimation } from "./Animations"
+import { FireAll } from "../../Core/ClientSend"
+
+-- GTFrisk's counter (Determination, the fifth skill of both phases), on the server, as Sans's
+-- Telekinesis2 (server/Skills/Sans/TeleCounter) without its run-up. Used, the caster is seen
+-- stepping right out of the way (CounterDodge) while its root, and its hitbox, stay where they
+-- were, and stands armed for COUNTER_WINDOW: the first swing to hit it then, a plain one or the
+-- finisher (server/Combat/Counter), is caught and does nothing. Caught nothing, it is moved right
+-- to where it was seen at the end. Caught something, then, on SkillEffects/GTFrisk/CounterTimeline's clock: under
+-- the black the swinger is put before the caster's root, facing it, held there; the caster, from
+-- where it stepped to, plants its left hand on the ground, its body spun round the hand, slowly,
+-- and kicks the swinger in the back with its right leg (CounterKick): a hit, past any block, and a
+-- throw the way it was kicked; the caster lands behind it facing back, and is moved there as the
+-- kick ends. Both are in a cutscene (server/Core/Cutscene) until the hit, their clients getting the
+-- black, the bars and the camera (shared/SkillEffects/GTFrisk/CounterEffect). Damage, knockback
+-- and Mana are placeholders, to be tuned
+
+const RunService = game:GetService("RunService")
+
+-- How long after it is used a swing is caught (CounterDodge's DODGE_END)
+const COUNTER_WINDOW = 1
+-- How long the caster is stunned from when it is used, whether or not anything is caught
+const CASTER_STUN = 1.5
+-- Stopped otherwise (interrupted), CounterDodge fades out over this, its body going back to its root
+const DODGE_FADE = 0.2
+-- The kick: past any block, and through the cutscene's hold on the swinger
+const KICK: DamageInfo = { Damage: 10, KR: false, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true }
+const THROW: KnockbackInfo = { Strength: 75, AirTime: 0.5, SlideDivide: 1.03 }
+
+-- Plays it out on Attacker, whose swing Character caught: returns once it is over, or once
+-- either is gone. Origin: the caster's root as the swing was caught
+function PlayKick(Phase: number, Character: Model, Attacker: Model, Origin: CFrame, MoveTo: (Goal: CFrame) => void) {
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    const TargetRoot = Attacker:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart") or not TargetRoot or not TargetRoot:IsA("BasePart")) return
+    if(IsDead(Attacker)) return
+    const Dodge = GTFriskAnimation(Phase, "Determination", "CounterDodge")
+    const Kick = GTFriskAnimation(Phase, "Determination", "CounterKick")
+
+    -- Both held, in the cutscene (short, so it can't be skipped), and neither hittable by anyone
+    -- else meanwhile; the swinger held by the server, its lunge stopped
+    const Hold = HoldScene(Character, Attacker, false)
+    const Held = HoldBody(Attacker, TargetRoot)
+    -- The caster can't be hit until it has landed, after the cutscene lets go at the hit
+    const ReleaseInvulnerable = HoldInvulnerable(Character)
+    let Id: number | nil = nil
+    let Kicked = false
+    let Landed = false
+    const Scale = Character:GetScale()
+
+    const CasterGone = () => Character.Parent == nil or IsDead(Character) or Hold.Scene.Left()
+    const TargetGone = () => Attacker.Parent == nil or TargetRoot.Parent == nil or IsDead(Attacker)
+    pcall(() => {
+        -- The swinger, before the caster's root on the ground there, facing it
+        const Spot = (Origin * (SWINGER_AT * Scale))
+        const Floor = GroundHeight(Spot) ?? Origin.Position.Y - CasterRoot.Size.Y / 2 - 2 * Scale
+        const Place = Vector3.new(Spot.X, Floor + FootDepth(Attacker, TargetRoot), Spot.Z)
+        const Facing = Vector3.new(Origin.Position.X, Place.Y, Origin.Position.Z)
+        TargetRoot.CFrame = OpenTeleportGoal(Attacker, TargetRoot, (Place - Facing).Magnitude > 1e-3 ? CFrame.lookAt(Place, Facing) : CFrame.new(Place))
+
+        const StartedAt = workspace:GetServerTimeNow()
+        Id = NewEffectId()
+        FireAll("GTFriskCounter", Id, StartedAt, Character.Name, Attacker.Name, Origin, Scale)
+        const Elapsed = () => workspace:GetServerTimeNow() - StartedAt
+        -- Waits until time At: false if either went meanwhile (the swinger only matters until the hit)
+        const WaitFor = (At: number): boolean => {
+            while(Elapsed() < At) {
+                if(CasterGone() or (not Kicked and TargetGone())) return false
+                RunService.Heartbeat:Wait()
+            }
+            return not CasterGone() and (Kicked or not TargetGone())
+        }
+
+        -- The kick, from where the dodge left it
+        if(not WaitFor(Times.Swap)) return
+        if(Kick) PlayAnimation(Character, Kick, Enum.AnimationPriority.Action, 0, "Hold", "Restart")
+        if(Dodge) StopAnimations(Character, [Dodge], 0)
+
+        -- The hit: let go of, struck past any block and thrown away from its back
+        if(not WaitFor(Times.Hit)) return
+        Kicked = true
+        Hold.Release()
+        Held.Release()
+        const Struck = Damage(Character, Attacker, KICK)
+        if(not Struck.Dodged and not Struck.Blocked) PlayHurtSound(Attacker)
+        const Way = Origin:VectorToWorldSpace(THROW_WAY)
+        Knockback(Attacker, Way.X, 0, Way.Z, THROW)
+
+        -- Landed: the caster moved to where it is seen, turned half round, as the kick stops
+        if(not WaitFor(Times.KickEnd)) return
+        MoveTo(OpenTeleportGoal(Character, CasterRoot, Origin * CFrame.new(END_AT * Scale) * CFrame.Angles(0, math.pi, 0)))
+        if(Kick) StopAnimations(Character, [Kick], 0)
+        Landed = true
+    })
+
+    -- Everything back, however it ended
+    if(not Landed and Id ~= nil) CancelEffect(Id)
+    if(not Landed and Kick) StopAnimations(Character, [Kick], DODGE_FADE)
+    Hold.Release()
+    Held.Release()
+    ReleaseInvulnerable()
+}
+
+-- Armed for COUNTER_WINDOW, held where it stands, seen stepping right: a swing hitting it then is
+-- caught and played out (PlayKick). Caught nothing, it is moved to where it was seen;
+-- interrupted first, it just ends
+export function Counter(Context: SkillContext) {
+    const Character = Context.Character
+    const Dodge = GTFriskAnimation(Context.Phase, "Determination", "CounterDodge")
+    const ReleaseCaster = HoldStun(Character, true)
+    Stun(Character, CASTER_STUN, true)
+    if(Dodge) PlayAnimation(Character, Dodge, Enum.AnimationPriority.Action, 0.05, "Hold", "Restart")
+    const Watch = WatchInterrupt(Character)
+    const Caught: { By: Model | nil } = { By: nil }
+    const Disarm = ArmCounter(Character, (Attacker) => {
+        Caught.By = Attacker
+    })
+    const Until = os.clock() + COUNTER_WINDOW
+    while(Caught.By == nil and os.clock() < Until and not Watch.Interrupted() and Character.Parent ~= nil and not IsDead(Character)) {
+        RunService.Heartbeat:Wait()
+    }
+    Disarm()
+    const Interrupted = Watch.Interrupted()
+    Watch.Stop()
+    const Attacker = Caught.By
+    const Alive = Character.Parent ~= nil and not IsDead(Character)
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(Attacker and Alive and Root and Root:IsA("BasePart")) {
+        pcall(() => PlayKick(Context.Phase, Character, Attacker, Root.CFrame, Context.MoveTo))
+    } else if(Alive and not Interrupted and Root and Root:IsA("BasePart")) {
+        -- Where it was seen after the step, short of any wall
+        Context.MoveTo(OpenTeleportGoal(Character, Root, Root.CFrame * CFrame.new(DODGE_SIDE * Character:GetScale(), 0, 0)))
+        if(Dodge) StopAnimations(Character, [Dodge], 0)
+    }
+    if(Dodge) StopAnimations(Character, [Dodge], DODGE_FADE)
+    ReleaseCaster()
+}

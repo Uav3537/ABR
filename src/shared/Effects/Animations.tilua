@@ -1,0 +1,201 @@
+import { InstanceMap } from "../Common/InstanceMap"
+import { PlayOver } from "../Common/AnimationBlend"
+
+-- The animations the server decides (a skill's, being hurt, dodging, a knockback's), played by
+-- each client itself on whichever character it is told (server/Core/Animation), from when the
+-- server started it: so every client has it in step with the effects that go with it, however
+-- late the packet came. The server plays none of them.
+--
+-- A player's own client playing one on its own character replicates it to every other client.
+-- Each of them plays its own already: the copy that comes in is stopped there, on that client
+-- alone, for every animation the server has had played on that character (Directed). What a
+-- client plays of its own (walking, a swing: Controller) is never a copy, and is left alone, even
+-- one the server has had played on another (the attack dummy swings with Asgore's own swings)
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+if(RunService:IsServer()) throw "This Module Is For Client"
+
+-- A track that isn't looped snaps back to the standing pose the moment it ends. Watched here
+-- until it has stopped, it doesn't: a Hold one stays on its last pose (flying, sliding, lying
+-- there), a Fade one goes into whatever is under it over its fade (getting up), a Linger one
+-- stays on its last pose while it fades out over LINGER_FADE (being hurt, dodging)
+const END_MARGIN = 0.05
+-- As the original (2026-11-28, its hurts and dodges): a track that runs to its end stays on its
+-- last pose there and fades out over 0.3 s, whatever its speed
+const LINGER_FADE = 0.3
+-- How long a late start waits at most for its animation to load and say how long it is
+const LOAD_WAIT = 1
+
+export type AnimationMode = "None" | "Hold" | "Fade" | "Linger"
+-- How a play starts: Restart from the beginning, cut at once (a skill, a hurt); Replay over
+-- itself, fading in (a dodge); Continue one already playing as it is (a knockback's)
+export type AnimationStart = "Restart" | "Replay" | "Continue"
+
+-- Each Animator's tracks this client loaded, once each. An entry goes as its Animator does
+const Tracks: { [Animator]: { [Animation]: AnimationTrack } } = InstanceMap()
+-- The AnimationIds the server has had played, by the Animator it played them on: a track of one
+-- of them this client didn't load, on that Animator, is a copy
+const Directed: { [Animator]: { [string]: boolean } } = InstanceMap()
+-- Held or faded at their end, below, with their fade. A Linger one, once it is at its end, is
+-- Ending: kept on its last pose while it fades out
+const Watched: { [AnimationTrack]: { Mode: AnimationMode, Fade: number, Ending?: boolean } } = {}
+
+function GetAnimator(Character: Model): Animator | nil {
+    const Holder = Character:FindFirstChildOfClass("Humanoid") ?? Character:FindFirstChildOfClass("AnimationController")
+    return Holder?:FindFirstChildOfClass("Animator")
+}
+
+function IsOwn(Animator: Animator, Track: AnimationTrack): boolean {
+    const Anim = Track.Animation
+    return Anim ~= nil and Tracks[Animator]?.[Anim] == Track
+}
+
+-- A copy the character's owner sent of one the server had played: stopped here
+function IsCopy(Animator: Animator, Track: AnimationTrack): boolean {
+    const Anim = Track.Animation
+    return Anim ~= nil and Directed[Animator]?.[Anim.AnimationId] == true and not IsOwn(Animator, Track)
+}
+
+-- Another player's character: only its owner's copies come in. This client's own character's
+-- tracks are the ones that go out, and nothing comes back
+function TakesCopies(Character: Model): boolean {
+    const Owner = Players:GetPlayerFromCharacter(Character)
+    return Owner ~= nil and Owner ~= Players.LocalPlayer
+}
+
+-- Any copy of Anim playing now, as one can come in before this client is told to play it
+function StopCopies(Animator: Animator, Anim: Animation) {
+    for(const [_, Track] of ipairs(Animator:GetPlayingAnimationTracks())) {
+        if(Track.Animation?.AnimationId == Anim.AnimationId and not IsOwn(Animator, Track)) Track:Stop(0)
+    }
+}
+
+function GetTrack(Character: Model, Animator: Animator, Anim: Animation): AnimationTrack {
+    let Loaded = Tracks[Animator]
+    if(not Loaded) {
+        Loaded = {}
+        Tracks[Animator] = Loaded
+        -- Every copy that comes in after, from the first time this client plays one on it
+        if(TakesCopies(Character)) {
+            Animator.AnimationPlayed:Connect(function(Track: AnimationTrack) {
+                if(IsCopy(Animator, Track)) Track:Stop(0)
+            })
+        }
+    }
+    let Track = Loaded[Anim]
+    if(not Track) {
+        Track = Animator:LoadAnimation(Anim)
+        Loaded[Anim] = Track
+    }
+    return Track
+}
+
+-- Elapsed seconds into Track, once it says how long it is: a packet that came late starts
+-- where the others have got to
+function SkipTo(Track: AnimationTrack, Elapsed: number) {
+    if(Elapsed <= 0) return
+    task.spawn(function() {
+        const From = os.clock()
+        while(Track.Length <= 0 and Track.IsPlaying and os.clock() - From < LOAD_WAIT) task.wait()
+        if(not Track.IsPlaying or Track.Length <= 0) return
+        const At = Elapsed + (os.clock() - From)
+        Track.TimePosition = Track.Looped ? At % Track.Length : math.min(At * Track.Speed, Track.Length - END_MARGIN)
+    })
+}
+
+export function PlayAnimation(Character: Model, Anim: Animation, Priority: Enum.AnimationPriority, Fade: number, Mode: AnimationMode, Start: AnimationStart, StartedAt: number, Speed: number = 1) {
+    const Animator = GetAnimator(Character)
+    if(not Animator) return
+    const Ids = Directed[Animator] ?? {}
+    Directed[Animator] = Ids
+    Ids[Anim.AnimationId] = true
+    if(TakesCopies(Character)) StopCopies(Animator, Anim)
+    const Track = GetTrack(Character, Animator, Anim)
+    Track.Priority = Priority
+    const Playing = Track.IsPlaying
+    if(Start == "Restart") Track:Stop(0)
+    -- Played again over itself: from its start, its weight going on from where it is
+    if(Start == "Replay") Track.TimePosition = 0
+    -- One held on its last pose (speed 0) goes on again
+    Track:AdjustSpeed(Speed)
+    if(Start ~= "Continue" or not Playing) {
+        -- Over whatever else of its priority plays on it, as the original's blending has it
+        PlayOver(Animator, Track, Fade, 1, Speed)
+        SkipTo(Track, workspace:GetServerTimeNow() - StartedAt)
+    }
+    if(Mode == "None") Watched[Track] = nil
+    else Watched[Track] = { Mode: Mode, Fade: Fade }
+}
+
+-- Each of Anims on Character stopped over Fade, held on its last pose or not. A fade goes at
+-- the track's speed, so one held at speed 0 would never fade out: it is set going again first
+export function StopAnimations(Character: Model, Anims: Animation[], Fade: number) {
+    const Animator = GetAnimator(Character)
+    if(not Animator) return
+    const Loaded = Tracks[Animator]
+    for(const Anim of Anims) {
+        const Track = Loaded?.[Anim]
+        if(Track) {
+            Watched[Track] = nil
+            if(Track.Speed == 0) Track:AdjustSpeed(1)
+            Track:Stop(Fade)
+        }
+        if(TakesCopies(Character)) StopCopies(Animator, Anim)
+    }
+}
+
+-- Anim on Character, playing, set going at Speed from TimePosition as of At (the server's time):
+-- a late packet puts it where it has got to since. For a skill that slows its animation to its
+-- own timing (a charge held) and speeds it up again
+export function SetAnimationSpeed(Character: Model, Anim: Animation, Speed: number, TimePosition: number, At: number) {
+    const Animator = GetAnimator(Character)
+    if(not Animator) return
+    const Track = Tracks[Animator]?.[Anim]
+    if(not Track or not Track.IsPlaying) return
+    const Late = math.max(workspace:GetServerTimeNow() - At, 0)
+    const Length = Track.Length
+    const Position = TimePosition + Late * Speed
+    Track.TimePosition = Length > 0 ? math.min(Position, Length - END_MARGIN) : Position
+    Track:AdjustSpeed(Speed)
+}
+
+-- How far short of its end a Linger track is kept: as close to its last pose as can be, yet
+-- far enough that the next frame or two can't carry it over the end
+function LingerAt(Track: AnimationTrack, Delta: number): number {
+    return Track.Length - math.min(Track.Length / 2, math.max(Delta * math.abs(Track.Speed) * 2, 0.01))
+}
+
+RunService.Heartbeat:Connect(function(Delta: number) {
+    for(const [Track, Watch] of pairs(Watched)) {
+        -- Ending: stopped already, fading out on its last pose. Kept there until it is gone, as
+        -- a track that runs to its end would snap back to the standing pose
+        if(Watch.Ending) {
+            if(Track.WeightCurrent <= 0) Watched[Track] = nil
+            else if(Track.Length > 0) Track.TimePosition = LingerAt(Track, Delta)
+            continue
+        }
+        if(not Track.IsPlaying) {
+            Watched[Track] = nil
+            continue
+        }
+        if(Track.Looped or Track.Length <= 0 or Track.Speed <= 0) continue
+        if(Watch.Mode == "Linger") {
+            const At = LingerAt(Track, Delta)
+            if(Track.TimePosition >= At) {
+                Track.TimePosition = At
+                Watch.Ending = true
+                Track:Stop(LINGER_FADE)
+            }
+        } else if(Watch.Mode == "Hold") {
+            if(Track.TimePosition >= Track.Length - END_MARGIN) {
+                Track:AdjustSpeed(0)
+                Track.TimePosition = Track.Length - END_MARGIN
+            }
+        } else if(Track.TimePosition >= Track.Length - Watch.Fade) {
+            Watched[Track] = nil
+            Track:Stop(Watch.Fade)
+        }
+    }
+})

@@ -1,0 +1,142 @@
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { PlaySound } from "../../Common/Sound"
+import { Disc, InRange } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { KNIFE_LIFE, KNIFE_SPEED, KnifeSpots, SpotCFrame, THROW_AT, THROW_FOR, ThrownCFrame } from "./KnifeRunTimeline"
+import type { KnifeSpot } from "./KnifeRunTimeline"
+
+-- XTFrisk's KnifeRun as each client sees it (server/Skills/XTFrisk/KnifeRun): red knives
+-- (Assets.Models.XTFrisk.RedKnife, the original's) coming out round his way as he dashes, then each
+-- turned to where he aims and gone as the server throws it. Its hits are the server's
+
+const RunService = game:GetService("RunService")
+
+-- A thrown knife fades out from this long into its flight, over FADE_TIME; one called off, at once
+const FADE_AT = 0.34
+const FADE_TIME = 0.1
+-- How long after the last should have been thrown all of it goes, whatever came
+const SPARE_TIME = 1
+
+-- A knife's parts, where each is from its middle, and how see-through each is
+type Piece = { Part: BasePart, Offset: CFrame, Transparency: number }
+type Knife = {
+    Spot: KnifeSpot,
+    -- None until it comes, and again once it is gone
+    Pieces: Piece[],
+    -- Where it flies from and since when (GetServerTimeNow), once thrown
+    Thrown: { From: CFrame, At: number } | nil,
+    Gone: boolean,
+}
+type Run = { Start: CFrame, Size: number, Phase: number, Root: BasePart | nil, Knives: Knife[], CancelledAt: number | nil }
+const Runs: { [number]: Run } = {}
+
+-- The model's parts but the hitbox, cloned at Size. Without the model, none are drawn
+function MakePieces(Size: number): Piece[] {
+    const Pieces: Piece[] = []
+    const Template = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("RedKnife")
+    const Hitbox = Template?:FindFirstChild("Hitbox")
+    if(not Template or not Hitbox or not Hitbox:IsA("BasePart")) return Pieces
+    for(const [_, Child] of ipairs(Template:GetChildren())) {
+        if(not Child:IsA("BasePart") or Child == Hitbox) continue
+        const Offset = Hitbox.CFrame:ToObjectSpace(Child.CFrame)
+        const Part = Child:Clone()
+        Part.Size = Child.Size * Size
+        Part.Anchored = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.CastShadow = false
+        Pieces:push({ Part: Part, Offset: CFrame.new(Offset.Position * Size) * Offset.Rotation, Transparency: Child.Transparency })
+    }
+    return Pieces
+}
+
+function Remove(Knife: Knife) {
+    Knife.Gone = true
+    for(const Piece of Knife.Pieces) Piece.Part:Destroy()
+    Knife.Pieces = []
+}
+
+-- The dash set off at StartedAt (in GetServerTimeNow) from Start, facing the way it goes. A late
+-- packet only skips the start
+export function PlayKnifeRun(Id: number, StartedAt: number, Character: Model, Start: CFrame, Size: number, Phase: number, Seed: number) {
+    if(not InRange(Start.Position)) return
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    const Knives: Knife[] = []
+    for(const Spot of KnifeSpots(Seed)) Knives:push({ Spot: Spot, Pieces: [], Thrown: nil, Gone: false })
+    const Run: Run = { Start: Start, Size: Size, Phase: Phase, Root: Root and Root:IsA("BasePart") ? Root : nil, Knives: Knives, CancelledAt: nil }
+    Runs[Id] = Run
+    -- Those not thrown yet go; those that are fly on
+    OnCancel(Id, () => {
+        Run.CancelledAt = workspace:GetServerTimeNow()
+    })
+
+    const Connection = RunService.RenderStepped:Connect(function() {
+        const Now = workspace:GetServerTimeNow()
+        const Over = Now - StartedAt > THROW_AT + THROW_FOR + KNIFE_LIFE + SPARE_TIME
+        const Parts: BasePart[] = []
+        const Places: CFrame[] = []
+        let Left = 0
+        for(const Knife of Knives) {
+            if(Knife.Gone) continue
+            const Thrown = Knife.Thrown
+            -- How far it has faded, from 0
+            let Fade = 0
+            let Place = SpotCFrame(Start, Size, Knife.Spot)
+            if(Thrown) {
+                const Flown = math.max(Now - Thrown.At, 0)
+                Place = Thrown.From * CFrame.new(0, 0, -KNIFE_SPEED * math.min(Flown, KNIFE_LIFE))
+                Fade = (Flown - FADE_AT) / FADE_TIME
+            } else if(Run.CancelledAt ~= nil) {
+                -- One that hadn't come yet never does
+                Fade = Knife.Pieces.length == 0 ? 1 : (Now - Run.CancelledAt) / FADE_TIME
+            }
+            if(Over or Fade >= 1) {
+                Remove(Knife)
+                continue
+            }
+            Left += 1
+            if(Knife.Pieces.length == 0) {
+                if(not Thrown and Now - StartedAt < Knife.Spot.ShownAt) continue
+                Knife.Pieces = MakePieces(Size)
+                for(const Piece of Knife.Pieces) {
+                    Piece.Part.CFrame = Place * Piece.Offset
+                    Piece.Part.Parent = MovesFolder
+                }
+            }
+            for(const Piece of Knife.Pieces) {
+                if(Thrown) {
+                    Parts:push(Piece.Part)
+                    Places:push(Place * Piece.Offset)
+                }
+                -- Quick at first, settling
+                if(Fade > 0) Piece.Part.Transparency = Piece.Transparency + (1 - Piece.Transparency) * (1 - (1 - Fade) ^ 2)
+            }
+        }
+        if(Parts.length > 0) workspace:BulkMoveTo(Parts, Places, Enum.BulkMoveMode.FireCFrameChanged)
+        if(Left > 0) return
+        Connection:Disconnect()
+        ClearCancel(Id)
+        Runs[Id] = nil
+    })
+}
+
+-- The knives at Indices (in KnifeSpots' order) thrown at Aim, at ThrownAt (in GetServerTimeNow),
+-- heard from him
+export function ThrowKnives(Id: number, ThrownAt: number, Indices: number[], Aim: Vector3) {
+    const Run = Runs[Id]
+    if(not Run) return
+    for(const Index of Indices) {
+        const Knife = Run.Knives[Index]
+        if(Knife and not Knife.Gone) Knife.Thrown = { From: ThrownCFrame(Run.Start, Run.Size, Knife.Spot, Aim), At: ThrownAt }
+    }
+    const Sound = FindPath(FindClassFolder("Sounds", "XTFrisk", Run.Phase), "Normal/KnifeRunThrow")
+    if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Run.Root ?? Run.Start.Position)
+}
+
+-- One the dash touched: the original's "DE"
+export function PlayKnifeRunTouch(Victim: Model) {
+    const Root = Victim:FindFirstChild("HumanoidRootPart")
+    if(Root and Root:IsA("BasePart")) Disc(Root.CFrame)
+}

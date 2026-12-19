@@ -1,0 +1,73 @@
+import { AssetModels } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { SpawnBurst } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FistReach } from "./FistPath"
+import type { FistTimes } from "./FistPath"
+import { Afterimage, DrawUp, FallStreaks } from "./FistSlamEffect"
+
+-- GTGaster's Fist as each client sees it (server/Skills/GTGaster/Normal). The server says
+-- where the big hand comes out and when: its model (Assets.Models.GTGaster.Fist, its pivot the
+-- box it hits with) appears there in the original's spawn burst with the Boom, waits, punches
+-- straight ahead (the original's tween, Back Out) and goes in a burst. Its hits are the server's.
+-- FistDown's is drawn up first and leaves afterimages (FistSlamEffect)
+
+const RunService = game:GetService("RunService")
+
+-- The hand is kept this long once it goes, for its burst to be drawn
+const GONE_TIME = 0.25
+-- FistDown's afterimages: one every GHOST_EVERY, until it is all but down (a share of its PunchTime)
+const GHOST_EVERY = 0.025
+const GHOST_UNTIL = 0.4
+
+function GetModel(): Model | nil {
+    const Found = AssetModels:FindFirstChild("GTGaster")?:FindFirstChild("Fist")
+    return Found and Found:IsA("Model") ? Found : nil
+}
+
+-- The Fist Id's: its hand out at From (facing the way it punches) from StartedAt, the server's
+-- time, Scale as big as the caster. Down: FistDown's, with more to see. Called off (SkillCancel) before it punches, it goes there
+export function PlayFist(Id: number, From: CFrame, StartedAt: number, Times: FistTimes, Scale: number, Down: boolean = false) {
+    const Template = GetModel()
+    if(not Template) return
+    const Model = Template:Clone()
+    for(const [_, Child] of ipairs(Model:GetDescendants())) {
+        if(not Child:IsA("BasePart")) continue
+        Child.Anchored = true
+        Child.CanCollide = false
+        Child.CanQuery = false
+        Child.CanTouch = false
+    }
+    if(Scale ~= 1) Model:ScaleTo(Scale)
+    Model:PivotTo(From)
+    Model.Parent = MovesFolder
+    SpawnBurst(Model, 0.5, false, true)
+
+    let Gone = false
+    let Fell = false
+    let NextGhost = Times.Punch
+    const Connection = RunService.RenderStepped:Connect(function() {
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        const Up = Down ? DrawUp(Time / Times.Punch, Scale) : 0
+        Model:PivotTo(From * CFrame.new(0, 0, Up - FistReach(Time, Times)))
+        if(not Down or Time < Times.Punch) return
+        if(not Fell) {
+            Fell = true
+            FallStreaks(From, Times.Distance, Scale)
+        }
+        if(Time >= NextGhost and Time <= Times.Punch + Times.PunchTime * GHOST_UNTIL) {
+            NextGhost = Time + GHOST_EVERY
+            Afterimage(Model)
+        }
+    })
+    const Go = () => {
+        if(Gone) return
+        Gone = true
+        ClearCancel(Id)
+        Connection:Disconnect()
+        SpawnBurst(Model, 0.5, false, false)
+        task.delay(GONE_TIME, () => Model:Destroy())
+    }
+    OnCancel(Id, Go)
+    task.delay(math.max(StartedAt + Times.Gone - workspace:GetServerTimeNow(), 0), Go)
+}

@@ -1,0 +1,12 @@
+import type { SkillContext } from "../Skills"
+import { SetOverwritePage } from "./Overwrite"
+
+-- XTFrisk's Overwrite4, his Ult (a full bar, taken as it starts): his change into phase 2, through
+-- that phase's Cutscene (shared/SkillEffects/XTFrisk/Awakening). The phase fills his Mana,
+-- Stamina and Ult, and lasts until the bar has run out (ClassConfig's Drain)
+
+export function Awakening(Context: SkillContext) {
+    -- His OVERWRITE button and the hand over it put away for the cutscene
+    SetOverwritePage(Context.Character, Context.Phase, false)
+    Context.ChangePhase(2)
+}

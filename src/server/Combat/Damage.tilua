@@ -1,0 +1,183 @@
+import { BaseStats, DamageInfo } from "../../shared/Classes/Stats"
+import { Died, EachEntity, GetEntity, IsDead, MarkChanged } from "../Core/Entity"
+import { HasHealth } from "../../shared/State/Health"
+import { AddTag } from "./PvP"
+import { BlockUnbreakable, CheckGuard } from "./Block"
+import { IsInvulnerable } from "./Invulnerable"
+import { IsUltDraining } from "./UltDrain"
+import { FireAll, FireClient } from "../Core/ClientSend"
+
+-- Everything that takes health goes through here, on the server alone. A client only ever
+-- hears the result, as the entity's Stats
+
+const RunService = game:GetService("RunService")
+const Players = game:GetService("Players")
+
+-- KR drains by KR_DRAIN every KR_DRAIN_INTERVAL seconds; from KR_FAST_AT on, every
+-- KR_FAST_INTERVAL seconds instead
+const KR_DRAIN_INTERVAL = 1
+const KR_FAST_INTERVAL = 0.1
+const KR_FAST_AT = 25
+const KR_DRAIN = 1
+-- KR holds at most this much: what a KR hit would put past it is taken at once instead
+const KR_CAP = 45
+-- Defense divides a hit as Defense / 100, so one under this counts as this
+const MIN_DEFENSE = 1
+-- Ult the attacker gains for each point of damage it deals, a dodged hit's too, and the victim
+-- as much again
+const ULT_PER_DAMAGE = 0.5
+
+-- Attack divides by this, as Defense does: Attack 100 deals the skill's Damage as it is
+const ATTACK_SCALE = 100
+-- What Info deals from Attacker to Victim, before it is taken: the skill's Damage times the
+-- attacker's Attack / 100, over the victim's Defense / 100 unless it is TrueDamage (a KR hit
+-- always is). Both are the real stats, not the shown ones (shared/Classes/ClassConfig). A fire's
+-- hit is its Damage as it is: neither who set it nor who burns changes it
+export function GetDamage(Attacker: BaseStats, Victim: BaseStats, Info: DamageInfo): number {
+    if(Info.Burn) return Info.Damage
+    const Amount = Info.Damage * Attacker.Attack / ATTACK_SCALE
+    if(Info.KR or Info.TrueDamage) return Amount
+    return Amount / (math.max(Victim.Defense, MIN_DEFENSE) / 100)
+}
+
+-- As the original game takes it. With Health left, a hit takes it from Health, down to 0 and no
+-- further, and a KR hit puts all of Amount in KR besides, to drain on its own: so while there is
+-- Health, no single hit kills. KR holds no more than KR_CAP: past it, the hit is plain damage,
+-- already taken from Health. Once Health is gone, a hit takes it from KR instead
+export function TakeHealth(Stats: BaseStats, Amount: number, KR: boolean) {
+    if(not (Amount > 0)) return
+    if(Stats.Health > 0) {
+        Stats.Health = math.max(0, Stats.Health - Amount)
+        if(KR) Stats.KR += math.clamp(KR_CAP - Stats.KR, 0, Amount)
+    } else {
+        Stats.KR = math.max(0, Stats.KR - Amount)
+    }
+}
+
+-- What is asked before a hit takes the last of Victim's health: true when it is kept from dying
+-- (server/Handler: a class going into its next phase instead, GTFrisk's Awakening), and has set
+-- its health itself. One at a time; set by server/Handler
+let LethalGuard: ((Victim: Model, Attacker: Model) => boolean) | nil = nil
+
+export function SetLethalGuard(Guard: (Victim: Model, Attacker: Model) => boolean) {
+    LethalGuard = Guard
+}
+
+-- What a hit came to: what it dealt (0 when it was not taken), and whether it was dodged,
+-- taken from Dodge rather than Health. Blocked, a block took it (server/Combat/Block), whether it held
+-- or broke: it was not taken at all, and the hit's own stun and push are not given either
+export type DamageResult = {
+    Dealt: number,
+    Dodged: boolean,
+    Blocked: boolean,
+}
+
+-- Adds Gain to Model's Ult, up to a full bar
+function GainUlt(Model: Model, Stats: BaseStats, Gain: number) {
+    -- A bar running out is not filled (server/Combat/UltDrain)
+    if(Stats.Ult >= Stats.MaxUlt or IsUltDraining(Model)) return
+    Stats.Ult = math.min(Stats.MaxUlt, Stats.Ult + Gain)
+    MarkChanged(Model)
+}
+
+-- A hit from Attacker on Victim, both entities. A block takes it first (server/Combat/Block). While
+-- the victim has Dodge left, the whole hit comes off that, down to 0 and no further, and none
+-- off Health or KR
+export function Damage(Attacker: Model, Victim: Model, Info: DamageInfo): DamageResult {
+    const From = GetEntity(Attacker)
+    const To = GetEntity(Victim)
+    if(not From or not To or IsDead(Attacker) or IsDead(Victim)) return { Dealt: 0, Dodged: false, Blocked: false }
+    -- Invulnerable: taken as blocked, so the hit's own stun and push are not given either, but
+    -- nothing is shown, no block is touched and no Ult is gained. Unless the hit says otherwise
+    if(IsInvulnerable(Victim) and not Info.IgnoreInvulnerable) return { Dealt: 0, Dodged: false, Blocked: true }
+    -- A fire's hit, or an IgnoreBlock one, goes past a block, which neither takes it nor pays for it.
+    -- But an unbreakable block (Asgore's SpearBlock) takes an IgnoreBlock one too, not a fire's
+    if(Info.IgnoreBlock and not Info.Burn and BlockUnbreakable(Victim)) return { Dealt: 0, Dodged: false, Blocked: true }
+    const Guard = Info.Burn or Info.IgnoreBlock ? "Open" : CheckGuard(Attacker, Victim, Info)
+    if(Guard ~= "Open") {
+        -- A block that held is shown as such, as the original; a broken one, by its effect alone
+        const Number = Guard == "Blocked" ? "Blocked" : Guard == "Perfect" ? "PerfectBlocked" : nil
+        if(Number ~= nil) FireAll("DamageNumber", Victim.Name, 0, Number)
+        return { Dealt: 0, Dodged: false, Blocked: true }
+    }
+    let Amount = GetDamage(From.Stats, To.Stats, Info)
+    -- A NonLethal hit takes no more than leaves 1. Not one Dodge takes: it is no nearer death, and
+    -- one with 1 Health (Sans) would lose nothing off its Dodge
+    if(Info.NonLethal and To.Stats.Dodge <= 0) Amount = math.clamp(To.Stats.Health + To.Stats.KR - 1, 0, Amount)
+    -- A hit that landed, dodged or not, tags the two with what it dealt before Defense
+    -- (server/Combat/PvP)
+    AddTag(Attacker, Victim, Info.Damage * From.Stats.Attack)
+    -- What it deals fills the attacker's Ult, and the victim's by as much, each up to a full
+    -- bar, whether or not it was dodged
+    if(Amount > 0 and not Info.NoUlt) {
+        const Gain = Amount * ULT_PER_DAMAGE
+        GainUlt(Attacker, From.Stats, Gain)
+        GainUlt(Victim, To.Stats, Gain)
+    }
+    -- While Dodge is left, every hit comes off it, none goes past it. A KR hit too, all of it at
+    -- once, as a plain hit: nothing is left to drain. A fire's hits come off it quietly: no miss shown
+    if(To.Stats.Dodge > 0) {
+        To.Stats.Dodge = math.max(0, To.Stats.Dodge - math.max(Amount, 0))
+        MarkChanged(Victim)
+        -- Shown as a miss, as the original: the attacker's total doesn't count it. A fire's is
+        -- shown as what it took off the miss bar, as on health
+        if(Info.Burn) {
+            if(Amount > 0) FireAll("DamageNumber", Victim.Name, Amount, "Burn")
+        } else {
+            FireAll("DamageNumber", Victim.Name, 0, "Miss")
+        }
+        return { Dealt: Amount, Dodged: true, Blocked: false }
+    }
+    -- One that dodges (MaxDodge, the miss bar) takes a KR hit as a plain one, all at once:
+    -- none of it is left in KR to drain
+    TakeHealth(To.Stats, Amount, Info.KR and To.Stats.MaxDodge <= 0)
+    MarkChanged(Victim)
+    -- The last of it: the victim dies (server/Core/Death), unless the guard keeps it. A dead one
+    -- is hit no more (above)
+    if(not HasHealth(To.Stats) and not (LethalGuard ~= nil and LethalGuard(Victim, Attacker))) Died(Victim)
+    -- Shown as numbers, as the original: over the victim for everyone, and the attacker's own
+    -- total on their screen (shared/Effects/DamageNumbers)
+    if(Amount > 0) {
+        -- A fire's, in orange and on its own, as KR draining is (shared/Effects/DamageNumbers)
+        FireAll("DamageNumber", Victim.Name, Amount, Info.Burn ? "Burn" : "Hit")
+        const AttackerPlayer = Players:GetPlayerFromCharacter(Attacker)
+        if(AttackerPlayer) FireClient(AttackerPlayer, "DamageDealt", Amount)
+    }
+    return { Dealt: Amount, Dodged: false, Blocked: false }
+}
+
+-- KR alone never kills: once Health is gone, the last of it comes back as Health instead
+-- of draining away, as in the original game. Returns how much drained away: none when it
+-- came back
+function DrainKR(Stats: BaseStats): number {
+    if(Stats.KR <= 0) return 0
+    if(Stats.Health <= 0 and Stats.KR <= KR_DRAIN) {
+        Stats.Health = Stats.KR
+        Stats.KR = 0
+        return 0
+    }
+    const Drained = math.min(Stats.KR, KR_DRAIN)
+    Stats.KR -= Drained
+    return Drained
+}
+
+-- Ticks every KR_FAST_INTERVAL: KR at KR_FAST_AT or more drains on each, the rest on every
+-- SLOW_EVERY-th
+const SLOW_EVERY = math.round(KR_DRAIN_INTERVAL / KR_FAST_INTERVAL)
+let SinceDrain = 0
+let Tick = 0
+RunService.Heartbeat:Connect(function(Delta: number) {
+    SinceDrain += Delta
+    if(SinceDrain < KR_FAST_INTERVAL) return
+    SinceDrain -= KR_FAST_INTERVAL
+    Tick = Tick % SLOW_EVERY + 1
+    const Slow = Tick == SLOW_EVERY
+    EachEntity((Model, Data) => {
+        if(Data.Stats.KR <= 0) return
+        if(not Slow and Data.Stats.KR < KR_FAST_AT) return
+        const Drained = DrainKR(Data.Stats)
+        MarkChanged(Model)
+        -- What drains is shown as it goes, in purple: a KR hit itself shows red, as any other
+        if(Drained > 0) FireAll("DamageNumber", Model.Name, Drained, "KR")
+    })
+})

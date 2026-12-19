@@ -1,0 +1,143 @@
+import { FindPath, FindClassFolder, AssetModels } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { PlaySound } from "../../Common/Sound"
+import { InRange, Spawn, Tween } from "../../Effects/EffectParts"
+import { ChunkLine, Rubble } from "../../Effects/ImpactEffect"
+import { GroundPart } from "../Asgore/GeyserEffect"
+import { BLAST_AT, LENGTH, LINE_FROM, SLASH_FROM, SLASH_TIME, SLASH_UP } from "./TrescuchillosTimeline"
+
+-- XTFrisk's Trescuchillos as each client sees it (server/Skills/XTFrisk/Trescuchillos): a slash
+-- running off along the ground (Assets.Models.XTFrisk.TrescuchillosSlash, all particles, the
+-- original's SlashFront) with a red line drawn out behind it (TrescuchillosLine, its SlashLine),
+-- which bursts and fades as it ends; then chunks thrown up along the whole of it and two rows of
+-- the ground pushed up beside it (the original's "GP" and "DebrisLine" effects). Its hits are the
+-- server's
+
+const RunService = game:GetService("RunService")
+const Debris = game:GetService("Debris")
+
+-- The line: as thin as this, fading over FADE_TIME once drawn, and kept this long in all for its
+-- particles
+const LINE_WIDTH = 0.5
+const FADE_TIME = 0.25
+const LINE_LIFE = 5
+-- Both sounds start this far into themselves, as the original's
+const SOUND_FROM = 0.4
+
+-- Chunks thrown up: CHUNKS every CHUNK_EVERY along it from CHUNK_FROM, up to CHUNK_SPREAD degrees off
+-- straight up at CHUNK_SPEED studs a frame, CHUNK_SIZES across
+const CHUNKS = 2
+const CHUNK_FROM = 4
+const CHUNK_EVERY = 10
+const CHUNK_SPREAD = 45
+const CHUNK_SPEED = 3
+const CHUNK_SIZES = [0.1, 4]
+-- The rows: this far to each side, each chunk ROW_SIZE to 2 more across and as far apart, for ROW_TIME
+const ROW_SIDE = 5
+const ROW_SIZE = 5.5
+const ROW_TIME = 4
+const ROW_SINK = 0.5
+
+-- Assets.Models.XTFrisk.<Name>, if Studio has it. Without it that part is not drawn
+function GetTemplate(Name: string): BasePart | nil {
+    const Found = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild(Name)
+    return Found and Found:IsA("BasePart") ? Found : nil
+}
+
+-- Name heard from At, Elapsed seconds late
+function Play(Phase: number, Name: string, At: Vector3 | BasePart, Elapsed: number) {
+    const Found = FindPath(FindClassFolder("Sounds", "XTFrisk", Phase), `Normal/${Name}`)
+    if(Found and Found:IsA("Sound")) PlaySound(Found, At, SOUND_FROM + Elapsed)
+}
+
+-- Every emitter in Part lets off its EmitCount, EmitDelay from now, as the original's "Emit"
+function Emit(Part: BasePart) {
+    for(const [_, Child] of ipairs(Part:GetDescendants())) {
+        if(not Child:IsA("ParticleEmitter")) continue
+        const Count = Child:GetAttribute("EmitCount")
+        const Delay = Child:GetAttribute("EmitDelay")
+        task.delay(typeof Delay == "number" ? Delay : 0, () => {
+            if(Child.Parent ~= nil) Child:Emit(typeof Count == "number" ? Count : 5)
+        })
+    }
+}
+
+-- The slash's parts, at Size, moved by the Model's pivot: its middle
+function MakeSlash(Size: number): Model | nil {
+    const Template = GetTemplate("TrescuchillosSlash")
+    if(not Template) return nil
+    const Holder = Instance.new("Model")
+    Holder.Name = Template.Name
+    const Front = Template:Clone()
+    Front.Parent = Holder
+    Holder.PrimaryPart = Front
+    for(const [_, Child] of ipairs(Holder:GetDescendants())) {
+        if(not Child:IsA("BasePart")) continue
+        Child.Anchored = true
+        Child.CanCollide = false
+        Child.CanQuery = false
+        Child.CanTouch = false
+    }
+    if(Size ~= 1) Holder:ScaleTo(Size)
+    return Holder
+}
+
+-- A slash the server sent off at StartedAt (in GetServerTimeNow) from Floor, the ground under him,
+-- the way it faces. A late packet only skips the start
+export function PlayTrescuchillos(Floor: CFrame, StartedAt: number, Size: number, Phase: number) {
+    const Elapsed = () => math.max(workspace:GetServerTimeNow() - StartedAt, 0)
+    if(Elapsed() >= BLAST_AT) return
+
+    const LineTemplate = GetTemplate("TrescuchillosLine")
+    const Line = LineTemplate ? Spawn(LineTemplate, LINE_LIFE) : nil
+    const Slash = MakeSlash(Size)
+    const Place = () => {
+        const Share = math.min(Elapsed() / SLASH_TIME, 1)
+        Slash?:PivotTo(Floor * CFrame.new(0, SLASH_UP * Size, -(SLASH_FROM + LENGTH * Share) * Size))
+        if(Line) {
+            const Width = LINE_WIDTH * Size
+            Line.Size = Vector3.new(Width, Width, math.max(LENGTH * Share * Size, Width))
+            Line.CFrame = Floor * CFrame.new(0, 0, -(LINE_FROM + LENGTH * Share / 2) * Size)
+        }
+        return Share
+    }
+    Place()
+    if(Slash) {
+        Slash.Parent = MovesFolder
+        -- It stays at the end, its particles going on, until the blast
+        Debris:AddItem(Slash, BLAST_AT - Elapsed())
+    }
+    Play(Phase, "Trescuchillos", Slash?.PrimaryPart ?? Floor.Position, Elapsed())
+
+    const Connection = RunService.RenderStepped:Connect(function() {
+        if(Place() < 1) return
+        Connection:Disconnect()
+        Play(Phase, "TrescuchillosBurst", (Floor * CFrame.new(0, 0, -(LINE_FROM + LENGTH / 2) * Size)).Position, 0)
+        if(not Line) return
+        Tween(Line, FADE_TIME, { Transparency: 1 })
+        Emit(Line)
+    })
+}
+
+-- The ground along the line from Floor goes up
+export function PlayTrescuchillosBlast(Floor: CFrame, Size: number) {
+    const Rng = Random.new()
+    const Along = (Ahead: number, Side: number) => (Floor * CFrame.new(Side * Size, 0, -Ahead * Size)).Position
+    for(Ahead = CHUNK_FROM, LENGTH, CHUNK_EVERY) {
+        const At = Along(Ahead, 0)
+        if(not InRange(At)) continue
+        const Ground = GroundPart(At)
+        const Up = CFrame.new(At) * CFrame.Angles(math.pi / 2, 0, 0)
+        for(_ = 1, CHUNKS) {
+            const Tilt = CFrame.Angles(
+                math.rad(Rng:NextNumber(-CHUNK_SPREAD, CHUNK_SPREAD)),
+                math.rad(Rng:NextNumber(-CHUNK_SPREAD, CHUNK_SPREAD)),
+                math.rad(Rng:NextNumber(-CHUNK_SPREAD, CHUNK_SPREAD))
+            )
+            Rubble(At, (Up * Tilt).LookVector * CHUNK_SPEED, Ground, Rng, CHUNK_SIZES)
+        }
+    }
+    for(const Side of [-ROW_SIDE, ROW_SIDE]) {
+        ChunkLine(Along(LINE_FROM, Side), Along(LINE_FROM + LENGTH, Side), ROW_SIZE * Size, ROW_TIME, ROW_SINK)
+    }
+}

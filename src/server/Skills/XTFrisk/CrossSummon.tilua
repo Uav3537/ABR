@@ -1,0 +1,119 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { SPAWN_LEFT, STRIKE_AHEAD, STRIKE_RADIUS, StepFriend, XTFriskCrossSummonTimes as Times } from "../../../shared/SkillEffects/XTFrisk/CrossSummonTimeline"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { BreakThrough, PlayGuardEffect } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { InCutscene } from "../../Core/Cutscene"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GetFriendStandIn } from "../../Core/StandIn"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { XTFriskSound } from "./Animations"
+import { OWN_SCALE } from "./Catch"
+
+-- XTFrisk's CrossSummon (phase 2's Overwrite2), the original's CrossSumon (live ABL, 2026-12-19),
+-- on the server, only on a locked target. He is held still for Cast while his friend (server/Core/
+-- StandIn's friend stand-in) comes in on his left; at Launch it flies at the target, following it
+-- wherever it goes (CrossSummonTimeline's StepFriend, through the map), and at Strike its blade
+-- lands on whoever is in the ball before it: DAMAGE, a block broken and the hit taken all the same
+-- (an unbreakable one takes it), and they are sent off the way it faces. A stun on him before
+-- Launch calls it off, the Mana and the cooldown still taken; after, it goes on without him.
+-- Drawn by every client (shared/SkillEffects/XTFrisk/CrossSummonEffect)
+
+const RunService = game:GetService("RunService")
+
+-- 6.99 seen at Attack 155 against Defense 150, where a swing is 1.6 at Attack 115
+const HIT: DamageInfo = { Damage: 3.25, KR: false, BreakBlock: false, IgnoreBlock: true }
+-- The original's Vel 1.5 studs a frame, "Linear" for 0.23 s, then State 1.03
+const THROW: KnockbackInfo = { Strength: 90, AirTime: 0.23, SlideDivide: 1.03 }
+
+-- Victim struck by the friend, facing Way
+function Strike(Character: Model, Victim: Model, Way: Vector3, Phase: number) {
+    if(IsInvulnerable(Victim) or InCutscene(Victim)) return
+    const Guard = BreakThrough(Victim)
+    const Result = Damage(Character, Victim, HIT)
+    if(Result.Blocked) return
+    -- The original's break effect goes with every one of these hits, a block there or not
+    if(Guard == "Open") PlayGuardEffect(Victim, "Break")
+    if(not Result.Dodged) PlayHurtSound(Victim)
+    FireAll("XTFriskCrossSummonHit", Victim)
+    const Sound = XTFriskSound(Phase, "Overwrite", "LmbHit")
+    const Root = Victim:FindFirstChild("HumanoidRootPart")
+    if(Sound and Root and Root:IsA("BasePart")) PlaySound(Sound, Root)
+    Knockback(Victim, Way.X, Way.Y, Way.Z, THROW)
+}
+
+-- Everyone in the ball before the friend At, once each
+function StrikeBall(Character: Model, At: CFrame, Size: number, Phase: number) {
+    const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner))
+    if(Targets.length == 0) return
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+    const Center = At:PointToWorldSpace(Vector3.new(0, 0, -STRIKE_AHEAD * Size))
+    const Hit: { [Model]: boolean } = {}
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInRadius(Center, STRIKE_RADIUS * Size, Params))) {
+        const Victim = GetEntityOf(Part)
+        if(not Victim or Hit[Victim]) continue
+        Hit[Victim] = true
+        Strike(Character, Victim, At.LookVector, Phase)
+    }
+}
+
+export function CrossSummon(Context: SkillContext) {
+    const Character = Context.Character
+    const Target = Context.Target
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Target or not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Size = Scale / OWN_SCALE
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, Times.Cast, true)
+    const StandIn = GetFriendStandIn(Context.Player, Scale)
+    if(Watch.Interrupted() or Character.Parent == nil or Root.Parent == nil or IsDead(Character)) {
+        Watch.Stop()
+        return
+    }
+
+    const Facing = Root.CFrame.LookVector
+    const Flat = Vector3.new(Facing.X, 0, Facing.Z)
+    const Way = Flat.Magnitude > 1e-3 ? Flat.Unit : Vector3.new(0, 0, -1)
+    const Upright = CFrame.lookAt(Root.Position, Root.Position + Way)
+    let At = Upright + Upright.RightVector * (-SPAWN_LEFT * Size)
+
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("XTFriskCrossSummon", Id, StartedAt, StandIn ? StandIn.Name : "", Scale, Size, At, Target, Context.Phase)
+    Watch.OnInterrupt(() => CancelEffect(Id))
+
+    const Came = WaitUnlessInterrupted(Times.Launch, Watch)
+    const Interrupted = Watch.Interrupted()
+    Watch.Stop()
+    if(not Came or Character.Parent == nil or IsDead(Character)) {
+        -- An interruption has called it off already
+        if(not Interrupted) CancelEffect(Id)
+        return
+    }
+
+    let Stepped: number = Times.Launch
+    let Goal = At.Position + Way
+    while(Stepped < Times.Strike) {
+        RunService.Heartbeat:Wait()
+        if(Character.Parent == nil or IsDead(Character)) {
+            CancelEffect(Id)
+            return
+        }
+        const Until = math.min(workspace:GetServerTimeNow() - StartedAt, Times.Strike)
+        if(Until <= Stepped) continue
+        const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+        if(TargetRoot and TargetRoot:IsA("BasePart")) Goal = TargetRoot.Position
+        At = StepFriend(At, Goal, Until - Stepped, Size)
+        Stepped = Until
+    }
+    StrikeBall(Character, At, Size, Context.Phase)
+}

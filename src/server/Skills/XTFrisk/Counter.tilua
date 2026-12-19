@@ -1,0 +1,207 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { SWINGER_AT, VOID_ACROSS, VOID_RADIUS, VOID_UP, XTFriskCounterTimes as Times } from "../../../shared/SkillEffects/XTFrisk/CounterTimeline"
+import { RealStat } from "../../../shared/Classes/ClassConfig"
+import { XTFriskInfo } from "../../../shared/Classes/Configs/XTFrisk"
+import { FlatUnit } from "../../../shared/Common/Math"
+import { ArmCounter } from "../../Combat/Counter"
+import { HoldInvulnerable } from "../../Combat/Invulnerable"
+import { Damage } from "../../Combat/Damage"
+import { FootDepth, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GroundHeight, HoldBody, HoldScene } from "../../Core/Cutscene"
+import { GetStandInOf, HideCharacter, RootHeight } from "../../Core/StandIn"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { PutButton } from "./Overwrite"
+import { XTFriskAnimation, XTFriskSound } from "./Animations"
+
+-- XTFrisk's counter (Normal's fifth skill, ABR's own), on the server. Used, his OVERWRITE button is
+-- there beside him with his left hand over it (the original's, as on its Overwrite page), armed for
+-- COUNTER_WINDOW: the first swing to hit him then, a plain one or the finisher (server/Combat/
+-- Counter), is caught and does nothing, and ends Reset's (Normal7's) cooldown. Caught nothing, the button goes as the window does, and he
+-- is stuck until his stun is over, as after GTGaster's. Caught something, then, on SkillEffects/
+-- XTFrisk/CounterTimeline's clock, all of it shown by each client (CounterEffect) with R15 stand-ins:
+-- the swinger flies at him from ahead, and just before it touches him he presses the button. The two
+-- alone then see it cut into a black place, back, and into it again, the swinger sitting there with
+-- knives all round it, which all go at it at once; a moment before they reach it they are back where
+-- they were (neither ever left), and it is hit once, past any block, and sent off the way he faces
+
+const RunService = game:GetService("RunService")
+
+-- How long after it is used a swing is caught, and how long he is stunned from then, caught anything
+-- or not: GTGaster's
+const COUNTER_WINDOW = 1
+const CASTER_STUN = 2
+-- His hand going back from the button
+const DOWN_FADE = 0.2
+-- Each is itself again this long before each client takes its stand-in away (each hides it itself
+-- until then), so it is never seen gone
+const SHOW_EARLY = 0.3
+-- What the hit deals, GTGaster's counter's: in the hit itself, over his phase's Attack
+const HIT_DEALS = 6
+-- GTGaster's counter's, in his purple
+const THROW: KnockbackInfo = { Strength: 100, AirTime: 0.5, SlideDivide: 1.03, Color: Color3.fromRGB(183, 0, 255) }
+-- How many spots are tried for the black ball before the last is taken as it is
+const VOID_TRIES = 12
+
+function HitOf(Phase: number): DamageInfo {
+    const Attack = RealStat(XTFriskInfo, Phase).Attack
+    return { Damage: HIT_DEALS * 100 / Attack, KR: false, TrueDamage: true, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true }
+}
+
+-- A spot at random over the map for the black ball, clear of everything in it
+export function PickVoid(From: Vector3): Vector3 {
+    const Rng = Random.new()
+    let Spot = From
+    for(_ = 1, VOID_TRIES) {
+        Spot = From + Vector3.new(Rng:NextNumber(-VOID_ACROSS, VOID_ACROSS), Rng:NextNumber(VOID_UP[1], VOID_UP[2]), Rng:NextNumber(-VOID_ACROSS, VOID_ACROSS))
+        if(workspace:GetPartBoundsInRadius(Spot, VOID_RADIUS).length == 0) break
+    }
+    return Spot
+}
+
+-- Plays it out on Attacker, whose swing Player's Character caught: returns once it is over, or
+-- once either is gone. TakeButton: its button, gone as the stand-ins come
+function PlayScene(Player: Player, Character: Model, Attacker: Model, Phase: number, TakeButton: () => void) {
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    const TargetRoot = Attacker:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart") or not TargetRoot or not TargetRoot:IsA("BasePart")) return
+    if(IsDead(Attacker)) return
+
+    -- Both held, in the cutscene (short, so it can't be skipped), and neither hittable by anyone
+    -- else meanwhile; he, until it is all over
+    const Hold = HoldScene(Character, Attacker, false)
+    const Held = HoldBody(Attacker, TargetRoot)
+    const ReleaseInvulnerable = HoldInvulnerable(Character)
+    let ShowCharacter: (() => void) | nil = nil
+    let ShowAttacker: (() => void) | nil = nil
+    let Id: number | nil = nil
+    let Struck = false
+    let Finished = false
+
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or IsDead(Character) or (not Struck and Hold.Scene.Left())
+    const TargetGone = () => Attacker.Parent == nil or TargetRoot.Parent == nil or IsDead(Attacker)
+    const Result = pcall(() => {
+        -- The swinger is put ahead of him, whichever way it came: he never turns
+        const Forward = FlatUnit(CasterRoot.CFrame.LookVector, Vector3.new(0, 0, -1))
+        const From = CasterRoot.Position
+        const Scale = Character:GetScale()
+        const Floor = GroundHeight(From) ?? From.Y - CasterRoot.Size.Y / 2 - 2 * Scale
+        const Ground = Vector3.new(From.X, Floor, From.Z)
+        const Origin = CFrame.lookAt(Ground, Ground + Forward)
+
+        -- Both stand-ins, a dummy's too
+        const AttackerScale = Attacker:GetScale()
+        const StandIn = GetStandInOf(Character, Scale)
+        const AttackerStandIn = GetStandInOf(Attacker, AttackerScale)
+        if(CasterGone() or TargetGone()) return
+
+        const StartedAt = workspace:GetServerTimeNow()
+        Id = NewEffectId()
+        FireAll("XTFriskCounter", Id, StartedAt, Player.Name, Attacker.Name,
+            StandIn ? StandIn.Name : "", StandIn ? RootHeight(StandIn) : 0, Scale,
+            AttackerStandIn ? AttackerStandIn.Name : "", AttackerStandIn ? RootHeight(AttackerStandIn) : 0, AttackerScale,
+            Origin, PickVoid(Ground), Phase)
+        if(StandIn) {
+            ShowCharacter = HideCharacter(Character)
+            TakeButton()
+        }
+        if(AttackerStandIn) ShowAttacker = HideCharacter(Attacker)
+
+        -- The swinger itself where it is hit from, on the ground, facing him
+        const Spot = Ground + Forward * SWINGER_AT * Scale
+        const SpotFloor = GroundHeight(Spot) ?? Floor
+        const Place = Vector3.new(Spot.X, SpotFloor + FootDepth(Attacker, TargetRoot), Spot.Z)
+        TargetRoot.CFrame = OpenTeleportGoal(Attacker, TargetRoot, CFrame.lookAt(Place, Place - Forward))
+
+        -- Waits until time At: false if either went meanwhile (the swinger only matters until the hit)
+        const WaitFor = (At: number): boolean => {
+            while(workspace:GetServerTimeNow() - StartedAt < At) {
+                if(CasterGone() or (not Struck and TargetGone())) return false
+                RunService.Heartbeat:Wait()
+            }
+            return not CasterGone() and (Struck or not TargetGone())
+        }
+
+        -- Pressed by his own body, unseen under his stand-in, or seen should there be none
+        if(not WaitFor(Times.Press)) return
+        const Press = XTFriskAnimation(Phase, "Normal", "OverwritePress")
+        if(Press) PlayAnimation(Character, Press, Enum.AnimationPriority.Action2, 0, "Fade", "Restart")
+
+        if(not WaitFor(Times.Hit - SHOW_EARLY)) return
+        ShowAttacker?.()
+        ShowAttacker = nil
+
+        -- Back where they were: let go of, hit once and sent off
+        if(not WaitFor(Times.Hit)) return
+        Struck = true
+        const Sound = XTFriskSound(Phase, "Normal", "LmbHit")
+        if(Sound) PlaySound(Sound, TargetRoot)
+        Hold.Release()
+        Held.Release()
+        const Dealt = Damage(Character, Attacker, HitOf(Phase))
+        if(not Dealt.Dodged and not Dealt.Blocked) PlayHurtSound(Attacker)
+        Knockback(Attacker, Forward.X, 0, Forward.Z, THROW)
+
+        -- Himself again
+        if(not WaitFor(Times.End - SHOW_EARLY)) return
+        ShowCharacter?.()
+        ShowCharacter = nil
+        Finished = WaitFor(Times.End)
+    })
+    if(not Result.success) warn("XTFrisk's Counter:", Result.error)
+
+    -- Everything back, however it ended
+    if(not Finished and Id ~= nil) CancelEffect(Id)
+    ShowCharacter?.()
+    ShowAttacker?.()
+    Hold.Release()
+    Held.Release()
+    ReleaseInvulnerable()
+}
+
+-- Armed for COUNTER_WINDOW, held where he stands, his hand over the button: a swing hitting him
+-- then is caught and played out (PlayScene)
+export function Counter(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Anim = XTFriskAnimation(Context.Phase, "Normal", "OverwriteButton")
+    const ReleaseCaster = HoldStun(Character, true)
+    Stun(Character, CASTER_STUN, true)
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    const TakeButton = PutButton(Character, Root)
+    FireAll("XTFriskButton", Character)
+    const Drop = () => {
+        TakeButton()
+        if(Anim) StopAnimations(Character, [Anim], DOWN_FADE)
+    }
+
+    const Watch = WatchInterrupt(Character)
+    const Caught: { By: Model | nil } = { By: nil }
+    const Disarm = ArmCounter(Character, (Attacker) => {
+        Caught.By = Attacker
+    })
+    const StartedAt = os.clock()
+    const Standing = () => not Watch.Interrupted() and Character.Parent ~= nil and not IsDead(Character)
+    while(Caught.By == nil and os.clock() < StartedAt + COUNTER_WINDOW and Standing()) RunService.Heartbeat:Wait()
+    Disarm()
+    const Attacker = Caught.By
+    if(Attacker and Character.Parent ~= nil and not IsDead(Character)) {
+        Watch.Stop()
+        -- Reset (Normal7) is ready again; its saves are left as they are
+        Context.EndCooldown({ Page: "Normal", Index: 7 })
+        PlayScene(Context.Player, Character, Attacker, Context.Phase, TakeButton)
+        Drop()
+    } else {
+        Drop()
+        while(os.clock() < StartedAt + CASTER_STUN and Standing()) RunService.Heartbeat:Wait()
+        Watch.Stop()
+    }
+    ReleaseCaster()
+}

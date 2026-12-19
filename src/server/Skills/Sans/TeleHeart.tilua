@@ -1,0 +1,77 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- Sans's Telekinesis heart, for every skill of the page that catches someone (server/Skills/
+-- Sans/Telekinesis, TeleCounter)
+
+-- Telekinesis: the heart put on the target as it is cast. Its PrimaryPart (Union) is the blue
+-- heart; Heart1 and Heart2, its halves, are see-through
+const TeleHeartTemplate = AssetModels:WaitForChild("Sans"):WaitForChild<Model>("TeleHeart")
+
+-- The heart's colour once the target is caught: the original turns its Union blue then
+const TELE_HEART_COLOR = Color3.fromRGB(0, 0, 255)
+-- From the original's TeleHeart (decompiled/TeleHeart.rbxm): welded 3.5 studs right of the
+-- root and 1.5 up, facing as it does
+export const HEART_OFFSET = CFrame.new(3.5, 1.5, 0)
+-- The blue soul's highlight on one caught. Placeholders: its look wasn't measured
+const OVERLAY_NAME = "TeleOverlay"
+const OVERLAY_COLOR = Color3.fromRGB(0, 60, 255)
+const OVERLAY_FILL = 0.5
+
+-- The blue soul's highlight on Target, until it is destroyed
+export function PutOverlay(Target: Model): Highlight {
+    const Overlay = Instance.new("Highlight")
+    Overlay.Name = OVERLAY_NAME
+    Overlay.FillColor = OVERLAY_COLOR
+    Overlay.OutlineColor = OVERLAY_COLOR
+    Overlay.FillTransparency = OVERLAY_FILL
+    Overlay.DepthMode = Enum.HighlightDepthMode.Occluded
+    Overlay.Parent = Target
+    return Overlay
+}
+
+-- The heart's Union turned blue: caught
+export function ColorCaught(Heart: Model | nil) {
+    const Union = Heart?:FindFirstChild("Union")
+    if(Union and Union:IsA("BasePart")) Union.Color = TELE_HEART_COLOR
+}
+
+-- Target caught at once (Telekinesis2's counter): its heart, already blue, and the blue soul's
+-- highlight, until what it gives back is called (once only)
+export function PutCaughtHeart(Target: Model, Root: BasePart): () => void {
+    const Heart = PutTeleHeart(Root, HEART_OFFSET)
+    ColorCaught(Heart)
+    const Overlay = PutOverlay(Target)
+    let Done = false
+    return () => {
+        if(Done) return
+        Done = true
+        Heart?:Destroy()
+        Overlay:Destroy()
+    }
+}
+
+-- The heart, its PrimaryPart welded to Root at Offset from it, going with the character
+export function PutTeleHeart(Root: BasePart, Offset: CFrame): Model | nil {
+    const Heart = TeleHeartTemplate:Clone()
+    const Base = Heart.PrimaryPart ?? Heart:FindFirstChildWhichIsA("BasePart", true)
+    if(not Base) {
+        Heart:Destroy()
+        return nil
+    }
+    -- Moved as a whole, so its PrimaryPart lands at Offset
+    Heart:PivotTo(Root.CFrame * Offset * Base.CFrame:ToObjectSpace(Heart:GetPivot()))
+    for(const [_, Part] of ipairs(Heart:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = false
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.Massless = true
+    }
+    const Weld = Instance.new("WeldConstraint")
+    Weld.Part0 = Root
+    Weld.Part1 = Base
+    Weld.Parent = Heart
+    Heart.Parent = Root.Parent
+    return Heart
+}

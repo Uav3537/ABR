@@ -1,0 +1,30 @@
+import { bridge } from "bridge"
+import type { ClientHandlerType } from "../../client/Handler"
+
+const Players = game:GetService("Players")
+
+-- Sending to clients from the server, typed by client/Handler's entries and the arguments their
+-- schemas take. The server's own side of shared/Network/ServerSend: every server module sends
+-- through these, not through bridge itself
+
+-- Fires an entry of client/Handler on every client
+export function FireAll<
+    K extends keyof ClientHandlerType
+>(
+    Type: K,
+    ...Args: ClientHandlerType[K]["_args"]
+) {
+    bridge.sendAll(Type, ...Args)
+}
+
+-- Fires an entry of client/Handler on Player's client. A player leaving is sent nothing more
+export function FireClient<
+    K extends keyof ClientHandlerType
+>(
+    Player: Player,
+    Type: K,
+    ...Args: ClientHandlerType[K]["_args"]
+) {
+    if(Player.Parent ~= Players) return
+    bridge.sendTo(Player, Type, ...Args)
+}

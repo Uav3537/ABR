@@ -1,0 +1,74 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { GetEntity, MarkChanged } from "../Core/Entity"
+
+-- Invulnerability, on the server alone. As stuns (server/Combat/Stun), each entity keeps every spell
+-- of it, each running out at its own time, and is invulnerable while any is left: a short one
+-- never cuts a long one short. The result goes out as Stats.Invulnerable.
+-- While it is, every hit is taken as blocked and shows nothing (server/Combat/Damage)
+
+-- When each of an entity's spells runs out, in os.clock. Each goes once its Model is destroyed (InstanceMap)
+const Spells: { [Model]: number[] } = InstanceMap()
+
+-- Drops the spells that have run out, and says whether any is left
+export function IsInvulnerable(Model: Model | nil): boolean {
+    if(not Model) return false
+    const List = Spells[Model]
+    if(not List) return false
+    const Now = os.clock()
+    const Left: number[] = []
+    for(const Until of List) {
+        if(Until > Now) Left:push(Until)
+    }
+    if(Left.length == 0) {
+        Spells[Model] = nil
+        return false
+    }
+    Spells[Model] = Left
+    return true
+}
+
+-- Brings Stats.Invulnerable in line with the spells left, sending it only when it changes
+function Refresh(Model: Model) {
+    const Data = GetEntity(Model)
+    if(not Data) return
+    const Invulnerable = IsInvulnerable(Model)
+    if(Data.Stats.Invulnerable == Invulnerable) return
+    Data.Stats.Invulnerable = Invulnerable
+    MarkChanged(Model)
+}
+
+-- Makes Model invulnerable for Duration seconds from now, on top of whatever it already has
+export function MakeInvulnerable(Model: Model, Duration: number) {
+    if(not (Duration > 0)) return
+    let List = Spells[Model]
+    if(not List) {
+        List = []
+        Spells[Model] = List
+    }
+    List:push(os.clock() + Duration)
+    Refresh(Model)
+    task.delay(Duration, Refresh, Model)
+}
+
+-- Makes Model invulnerable until the function it returns is called, for a spell with no
+-- length known ahead. Other spells run on beside it as ever
+export function HoldInvulnerable(Model: Model): () => void {
+    let List = Spells[Model]
+    if(not List) {
+        List = []
+        Spells[Model] = List
+    }
+    List:push(math.huge)
+    Refresh(Model)
+    let Released = false
+    return () => {
+        if(Released) return
+        Released = true
+        const Now = Spells[Model]
+        if(Now) {
+            const At = Now:indexOf(math.huge)
+            if(At ~= nil) table.remove(Now, At)
+        }
+        Refresh(Model)
+    }
+}

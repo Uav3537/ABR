@@ -1,0 +1,134 @@
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { Blaster4Times as Times, ToReal } from "../../../shared/SkillEffects/Sans/Blaster4Timeline"
+import { Damage } from "../../Combat/Damage"
+import { FootDepth, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { AllowPush, OpenTeleportGoal } from "../../Movement/Movement"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GetStandIn, HideCharacter, RootHeight } from "../../Core/StandIn"
+import { GroundHeight, HoldScene } from "../../Core/Cutscene"
+import { FireAll } from "../../Core/ClientSend"
+
+-- Sans's Ult Blaster cutscene, on the server: holds the caster and the target where they are,
+-- swaps the caster for their R15 stand-in under the black screen, deals the beams' damage as
+-- they fire, and puts everything back. All that shows is each client's (shared/SkillEffects/
+-- Sans/Blaster4Cutscene); both go by shared/SkillEffects/Sans/Blaster4Timeline. The target is held still
+-- all through, so the beams always hit: the damage is dealt, not looked for in a hitbox.
+-- Skipped (server/Core/Cutscene), it jumps to its end: the beams' damage left is all dealt at once,
+-- the knockback after as ever. Either of them leaving the game ends it there and then
+
+-- All of it, in HIT_COUNT hits HIT_INTERVAL apart from when the beams reach the target. The beams are
+-- shown longer than that
+-- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's (50), as every Sans skill
+const TOTAL_DAMAGE = 55
+const HIT_INTERVAL = 1 / 8
+const HIT_COUNT = 2
+-- Through the target's invulnerability: it is made invulnerable so no one else can hit it
+-- meanwhile. The Ult's own damage gives no Ult back
+const DAMAGE: DamageInfo = { Damage: TOTAL_DAMAGE / HIT_COUNT, KR: true, TrueDamage: true, BreakBlock: true, IgnoreInvulnerable: true, NoUlt: true }
+-- Once it is over, the target flies away from the caster, as Blaster3's
+const KNOCKBACK: KnockbackInfo = { Strength: 20, AirTime: 0.5, SlideDivide: 1.03 }
+-- As the cutscene starts, the target is put this far in front of the caster, across the ground,
+-- facing them
+const TARGET_DISTANCE = 50
+-- How far above that spot the ground is looked for from, for ground higher than the caster's
+const GROUND_LIFT = 20
+
+const Players = game:GetService("Players")
+
+-- Plays it out: returns once it is over, or once the caster is gone (or the target, or either
+-- left the game)
+export function PlayBlaster4(Player: Player, Character: Model, Target: Model) {
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart") or not TargetRoot or not TargetRoot:IsA("BasePart")) return
+
+    -- Both held still from now, in the cutscene, and neither can be hit by anyone else
+    -- meanwhile: the target's damage is dealt here, through its invulnerability
+    const Hold = HoldScene(Character, Target)
+    const Cut = Hold.Scene
+    let ShowCharacter: (() => void) | nil = nil
+    let Id: number | nil = nil
+
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or Target.Parent == nil or Cut.Left()
+    const Result = pcall(() => {
+        const Scale = Character:GetScale()
+        const Model = GetStandIn(Player, Scale)
+        if(not Model or CasterGone()) return
+
+        -- The stand-in stands where the caster does, feet on the ground, facing the target
+        const From = CasterRoot.Position
+        let Look = Vector3.new(TargetRoot.Position.X - From.X, 0, TargetRoot.Position.Z - From.Z)
+        if(Look.Magnitude < 1e-3) Look = Vector3.new(CasterRoot.CFrame.LookVector.X, 0, CasterRoot.CFrame.LookVector.Z)
+        if(Look.Magnitude < 1e-3) Look = Vector3.new(0, 0, -1)
+        Look = Look.Unit
+
+        -- The target, TARGET_DISTANCE in front of the caster, standing on the ground there and
+        -- facing them. Through walls as a teleport, but never into one
+        const Spot = From + Look * TARGET_DISTANCE
+        const SpotGround = GroundHeight(Spot, GROUND_LIFT)
+        const Feet = FootDepth(Target, TargetRoot)
+        const Place = Vector3.new(Spot.X, SpotGround ? SpotGround + Feet : From.Y, Spot.Z)
+        const Goal = OpenTeleportGoal(Target, TargetRoot, CFrame.lookAt(Place, Place - Look))
+        const Owner = Players:GetPlayerFromCharacter(Target)
+        -- A player's own client moves them: the movement check is told to allow the jump
+        if(Owner) AllowPush(Owner, (Goal.Position - TargetRoot.Position).Magnitude, 0)
+        TargetRoot.CFrame = Goal
+        TargetRoot.AssemblyLinearVelocity = Vector3.zero
+        const TargetAt = Goal.Position
+        const Height = RootHeight(Model)
+        const Ground = GroundHeight(From) ?? From.Y - CasterRoot.Size.Y / 2 - 2 * Scale
+        const StartAt = Vector3.new(From.X, Ground + Height, From.Z)
+        const Start = CFrame.lookAt(StartAt, StartAt + Look.Unit)
+
+        const StartedAt = workspace:GetServerTimeNow()
+        -- Skipped, it is at its end from then on
+        const Elapsed = () => Cut.Skipped() ? math.huge : workspace:GetServerTimeNow() - StartedAt
+        Id = NewEffectId()
+        FireAll("Blaster4", Id, StartedAt, Player.Name, Target.Name, Model.Name, Start, TargetAt, Height, Scale)
+        -- Under the black screen, the caster goes; every client brings in its own stand-in
+        ShowCharacter = HideCharacter(Character)
+
+        -- Waits until cutscene time Time: false if the caster went meanwhile
+        const WaitFor = (Time: number): boolean => {
+            const Until = ToReal(Time)
+            while(Elapsed() < Until) {
+                if(CasterGone()) return false
+                task.wait()
+            }
+            return not CasterGone()
+        }
+
+        -- From when the beams reach the target
+        if(not WaitFor(Times.Hit)) return
+        for(i = 1, HIT_COUNT) {
+            if(Target.Parent ~= nil) {
+                const Hit = Damage(Character, Target, DAMAGE)
+                -- Skipped, the rest is dealt all at once, unseen and unheard
+                if(Cut.Skipped()) {
+                } else if(Hit.Dodged) {
+                    PlayDodgeAnimation(Target)
+                } else if(not Hit.Blocked) {
+                    PlayHurtAnimation(Target)
+                    PlayHurtSound(Target)
+                }
+            }
+            if(not WaitFor(Times.Hit + i * HIT_INTERVAL)) return
+        }
+        WaitFor(Times.SwapBack)
+    })
+
+    -- Everything back, however it ended. Its clients' cutscene stopped where it is, if it is not
+    -- at its end (skipped, ended early)
+    if((CasterGone() or Cut.Skipped() or not Result.success) and Id ~= nil) CancelEffect(Id)
+    ShowCharacter?.()
+    Hold.Release()
+    if(not Result.success or CasterGone() or Target.Parent == nil) return
+
+    -- Away from the caster, across the ground
+    const Root = Target:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    let Way = Vector3.new(Root.Position.X - CasterRoot.Position.X, 0, Root.Position.Z - CasterRoot.Position.Z)
+    if(Way.Magnitude < 1e-3) Way = Vector3.new(CasterRoot.CFrame.LookVector.X, 0, CasterRoot.CFrame.LookVector.Z)
+    if(Way.Magnitude < 1e-3) return
+    Knockback(Target, Way.X, Way.Y, Way.Z, KNOCKBACK)
+}

@@ -1,0 +1,475 @@
+import type { OnRelease, SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { AsgoreConfig } from "../../../shared/Classes/Configs/Asgore"
+import { GetTargets, PickOne } from "../../../shared/Common/Hitbox"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, IsKnockedBack, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { BlockUnbreakable } from "../../Combat/Block"
+import { Burn } from "../../Combat/Burn"
+import type { BurnSettings } from "../../Combat/Burn"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { HoldByServer, OpenTeleportGoal } from "../../Movement/Movement"
+import { LiveAim } from "../Sans/Aim"
+import { AsgoreAnimation, AsgoreSound } from "./Animations"
+import { CancelFireball, ThrowFireball } from "./Fireball"
+import type { FireballSettings } from "./Fireball"
+import { BurstGeyser, CancelGeyser, GroundUnder, WarnGeyser } from "./Geyser"
+import type { GeyserSettings } from "./Geyser"
+import { CommonFolder } from "../../../shared/Common/AssetFolders"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+
+const Players = game:GetService("Players")
+
+-- Asgore's Fire page, on the server: one handler per skill, in the page's order (Asgore)
+
+-- Fireballs that appear one after another at random points in front of the caster, each
+-- waiting there a moment, then flying toward the aim (the locked target, else the cursor) as it
+-- sets off, through everyone in the way. Pure damage: no stun, no knockback, and no one knocked
+-- down is stood up. Measured on the original (2026-12-05, ABL, a 150 Defense dummy, hit and
+-- missed). Used 3 times before its cooldown (its Config's Uses)
+function FireGroup(Context: SkillContext) {
+    -- The original's FireGroup animation, at 0.8 speed. The first fireball comes at its Summon
+    -- keyframe (0.2033 s in, 0.254 s at that speed), then one every 2 frames, 15 in all
+    const ANIM_SPEED = 0.8
+    const FIRST_AT = 0.254
+    const INTERVAL = 1 / 30
+    const COUNT = 15
+    -- The caster is stunned this long from the press (the original's 0.716 s)
+    const CASTER_STUN = 0.72
+    -- In the caster's root's space (X across, Y up, Z back): where each appears, at random.
+    -- The original's came 9.9 to the left to 9 to the right, 2.9 under to 5.8 over, and 6.2 to
+    -- 14 ahead
+    const SPREAD_X = [-10, 10]
+    const SPREAD_Y = [-3, 6]
+    const SPREAD_Z = [-14, -6]
+    -- As the original's: each waited 0.4 s where it appeared, then flew 419 studs a second
+    -- (418 to 420) for 0.9 s (about 375 studs), gone at once where the map stopped it. Its
+    -- hitbox (the original's susy) is 1.5 x 1.5 x 5.25. 0.2429 a hit against Defense 150
+    -- from Attack 60 (server/Combat/Damage: Damage * 0.6 / 1.5)
+    const FIREBALL: FireballSettings = {
+        HoldTime: 0.4,
+        Speed: 419,
+        Lifetime: 0.9,
+        Spin: 0,
+        SpinUntil: 0,
+        Size: Vector3.new(1.5, 1.5, 5.25),
+        Damage: { Damage: 0.607, KR: false, BreakBlock: false },
+        -- One dodging it is shoved: moves aside and is stunned besides, as Sans's Bones 3
+        ShoveDodger: true,
+        DodgedStun: 0,
+        StopOnHit: false,
+    }
+
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    Stun(Character, CASTER_STUN, true)
+    const Anim = AsgoreAnimation("Fire", "FireGroup")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart", ANIM_SPEED)
+
+    -- Interrupted, it throws no more, and every one it threw still out is gone where it is:
+    -- watched until the last of them would be gone by itself
+    const Watch = WatchInterrupt(Character)
+    const Ids: number[] = []
+    Watch.OnInterrupt(() => {
+        for(const Id of Ids) CancelFireball(Id)
+    })
+
+    const Spread = Random.new()
+    const StartedAt = os.clock()
+    let Thrown = 0
+    while(Thrown < COUNT and not Watch.Interrupted()) {
+        if(Character.Parent == nil or Root.Parent == nil or IsDead(Character)) break
+        -- As many as are due by now, so a long frame doesn't slow the stream
+        const Due = math.min(math.floor((os.clock() - StartedAt - FIRST_AT) / INTERVAL) + 1, COUNT)
+        while(Thrown < Due) {
+            Thrown += 1
+            const Offset = CFrame.new(
+                Spread:NextNumber(SPREAD_X[1], SPREAD_X[2]),
+                Spread:NextNumber(SPREAD_Y[1], SPREAD_Y[2]),
+                Spread:NextNumber(SPREAD_Z[1], SPREAD_Z[2])
+            )
+            Ids:push(ThrowFireball(Character, (Root.CFrame * Offset).Position, () => LiveAim(Context), FIREBALL))
+        }
+        task.wait()
+    }
+    task.delay(FIREBALL.HoldTime + FIREBALL.Lifetime, Watch.Stop)
+}
+
+-- Rings of fireballs round the aim (the locked target, else the cursor), each waiting there a
+-- moment, then setting off along the ring and swirling in, turning toward its middle, passing
+-- by it and flying straight on (none is gone there), through everyone in the way. The
+-- first ring always comes; each of the next two only while the key is still held as it is due,
+-- so let go, it summons no more. To one hit, pure damage, the fireball gone; to one who dodges,
+-- a stun. Measured on the original
+-- (2026-12-05, ABL, a 150 Defense dummy, let go at once and held 2.5 s)
+function FireCircle(Context: SkillContext, OnRelease: OnRelease) {
+    -- The original's FireGroup animation (the same one), at 0.6 speed
+    const ANIM_SPEED = 0.6
+    -- A ring is summoned 0.42 s from the press (just after the Summon keyframe), then one every
+    -- 0.47 s while held, 3 at most
+    const FIRST_AT = 0.42
+    const INTERVAL = 0.47
+    const RINGS = 3
+    -- The caster is stunned from the press until this long after the last ring (the original's
+    -- 0.864 s with one ring, 1.82 s with three), the animation stopped then if still playing
+    const RECOVER = 0.45
+    -- Each ring past the first puts 3 s more on the cooldown (the original's 38 s went to 41 s,
+    -- then 44 s, from the press). The first ring costs only the Config's Mana (15); each after
+    -- it costs MANA_PER_RING more as it comes (the original's 15, then 4.5 and 4.5: 24 for all
+    -- three, observed by the user)
+    const COOLDOWN_PER_RING = 3
+    const BASE_COOLDOWN = AsgoreConfig.Pages[1].Skills[2].Cooldown
+    const MANA_PER_RING = 4.5
+    -- 18 a ring, 25 studs out, the first 22.5 degrees round from world X toward world Z, each
+    -- the next 22.5 degrees on (so the last two sit on the first two), all flat with the aim
+    const PER_RING = 18
+    const RADIUS = 25
+    -- The ring's middle is never further than this from the caster: aimed further (locked or
+    -- not), it is brought in along the line to the aim until it is this far
+    const RANGE = 400
+    const STEP = math.rad(22.5)
+    -- As the original's: each waited 0.5 s where it appeared, then set off along the ring (round
+    -- from world X toward world Z) at 60 studs a second (its vel, a stud a frame), turning right
+    -- 0.25 * (0.57 - t) a frame (its "fire" step, decompiled/ABL_dump/ProjectileModule), which
+    -- brings it 2 studs by the middle at 0.5 s (the dummy there hit 0.51 to 0.57 s on), then
+    -- straight on, for 3 s at most, through walls. The same Fireball as FireGroup's (the
+    -- original's Fireball2, alike in every part): 0.3238 a hit against Defense 150 from Attack 60
+    -- (server/Combat/Damage: Damage * 0.6 / 1.5)
+    const FIREBALL: FireballSettings = {
+        HoldTime: 0.5,
+        Speed: 60,
+        Lifetime: 3,
+        Spin: 15,
+        SpinUntil: 0.57,
+        Size: Vector3.new(1.5, 1.5, 5.25),
+        Damage: { Damage: 0.81, KR: false, BreakBlock: false },
+        -- Each is gone on the first one it hits. One who dodges it isn't shoved, only stunned
+        -- 0.8 s, nothing forcing it up
+        ShoveDodger: false,
+        DodgedStun: 0.8,
+        StopOnHit: true,
+    }
+
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const ReleaseHold = HoldStun(Character, true)
+    const Anim = AsgoreAnimation("Fire", "FireGroup")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart", ANIM_SPEED)
+    const End = () => {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        ReleaseHold()
+    }
+
+    let LetGo = false
+    OnRelease(() => {
+        LetGo = true
+    })
+
+    -- Interrupted, it summons no more, and every one it summoned still out is gone where it is:
+    -- watched until the last of them would be gone by itself
+    const Watch = WatchInterrupt(Character)
+    const Ids: number[] = []
+    Watch.OnInterrupt(() => {
+        for(const Id of Ids) CancelFireball(Id)
+        End()
+    })
+    const Gone = () => Watch.Interrupted() or Character.Parent == nil or IsDead(Character)
+
+    const StartedAt = os.clock()
+    let LastAt = StartedAt
+    for(Ring = 1, RINGS) {
+        const Due = FIRST_AT + (Ring - 1) * INTERVAL
+        if(not WaitUnlessInterrupted(StartedAt + Due - os.clock(), Watch) or Gone()) break
+        if(Ring > 1 and LetGo) break
+        if(Ring > 1 and not Context.SpendMana(MANA_PER_RING)) break
+        if(Ring > 1) Context.SetCooldown(BASE_COOLDOWN + COOLDOWN_PER_RING * (Ring - 1) - (os.clock() - StartedAt))
+        LastAt = os.clock()
+
+        const Aim = LiveAim(Context)
+        const Way = Aim - Root.Position
+        const Center = Way.Magnitude > RANGE ? Root.Position + Way.Unit * RANGE : Aim
+        for(i = 1, PER_RING) {
+            const Angle = STEP * i
+            const From = Center + Vector3.new(math.cos(Angle), 0, math.sin(Angle)) * RADIUS
+            -- Along the ring, as the original's vel: the way round it goes
+            const Along = Vector3.new(-math.sin(Angle), 0, math.cos(Angle))
+            Ids:push(ThrowFireball(Character, From, () => From + Along, FIREBALL))
+        }
+    }
+
+    if(not Gone()) WaitUnlessInterrupted(LastAt + RECOVER - os.clock(), Watch)
+    if(not Watch.Interrupted()) End()
+    task.delay(math.max(LastAt + FIREBALL.HoldTime + FIREBALL.Lifetime - os.clock(), 0), Watch.Stop)
+}
+
+-- Named Counter after the original's, but an attack: a grab close in front of the caster. The
+-- one caught is put in front of it and held (the animations), struck down into the ground, then
+-- struck again, thrown off the way the caster faces and set on fire. Both blows go past a block
+-- (IgnoreBlock), but not past Dodge: one with Dodge left takes them as misses, off its Dodge, and
+-- is caught and thrown all the same. Catching no one, the caster is let go after a moment. Measured on
+-- the original (2026-12-05, ABL, a 150 Defense dummy, caught); times are from the server's start
+-- of it, 0.065 s after the press
+function Counter(Context: SkillContext) {
+    -- The grab, CATCH_AT in: a ball of radius RADIUS, REACH studs in front (the original's 6 stud
+    -- HitboxVisual). REACH is a placeholder: the log has where the ball was, not the caster
+    const CATCH_AT = 0.234
+    const REACH = 3
+    const RADIUS = 3
+    -- Missed: stunned this long after the grab
+    const MISS_RECOVER = 1
+    -- Caught: put this far in front of the caster, facing it, and held there (a placeholder,
+    -- as SpearCharge's), until the last blow
+    const HOLD_DISTANCE = 3
+    -- The blows, from the start. The caster is held where it stood until the last; its own
+    -- stun lasts CASTER_STUN from the start (the original's 3.398 s)
+    const FIRST_AT = 1.267
+    const LAST_AT = 2.085
+    const CASTER_STUN = 3.398
+    -- The caster's swings between them (the original's WindTwirl, twice)
+    const WHOOSH_AT = [1.437, 1.611]
+    -- 1.457 and 3.157 against Defense 150 from Attack 60 (server/Combat/Damage: Damage * 0.6 / 1.5)
+    const FIRST: DamageInfo = { Damage: 3.64, KR: false, BreakBlock: false, IgnoreBlock: true }
+    const LAST: DamageInfo = { Damage: 7.89, KR: false, BreakBlock: false, IgnoreBlock: true }
+    -- Thrown off the way the caster faces and a little up: the original's Vel (-1.75, 0.5, 0.97),
+    -- 2 studs a frame across and 0.5 up, flying straight 0.234 s (its "Linear" until "Fall")
+    const THROW_ACROSS = 2
+    const THROW_UP = 0.5
+    const THROW: KnockbackInfo = { Strength: math.sqrt(THROW_ACROSS ^ 2 + THROW_UP ^ 2) * 60, AirTime: 0.234, SlideDivide: 1.03 }
+    -- Its fire: as the lit spear's (FireCharge's SPEAR_FIRE), 0.1 a hit every 0.316 s for 10 s,
+    -- but the first at once, with the blow
+    const FIRE: BurnSettings = {
+        Duration: 10,
+        FirstDelay: 0,
+        Interval: 19 / 60,
+        Damage: { Damage: 0.1, KR: false, TrueDamage: true, BreakBlock: false, IgnoreInvulnerable: true, NoUlt: true, Burn: true },
+    }
+
+    const Player = Context.Player
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+
+    const Anim = AsgoreAnimation("Fire", "Counter")
+    const HeldAnim = AsgoreAnimation("Fire", "CounterHit")
+    const Sounds = CommonFolder("Sounds")
+    const Sound = (Name: string): Sound | nil => {
+        const Found = Sounds:FindFirstChild(Name)
+        return Found and Found:IsA("Sound") ? Found : nil
+    }
+    const FIRST_SOUNDS = [Sound("GroundHit2"), Sound("Earthcrumble")]
+    const LAST_SOUNDS = [Sound("Earthcrumble"), AsgoreSound("Fire", "GroundHitHard"), AsgoreSound("Fire", "FireExplosion")]
+    const Whoosh = AsgoreSound("Fire", "WindTwirl")
+
+    const StartedAt = os.clock()
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    -- The caster back to its own client, should the server have held it
+    let ReleaseCaster: (() => void) | nil = nil
+    const LetGo = () => {
+        ReleaseCaster?.()
+        ReleaseCaster = nil
+    }
+    -- Its own stun runs to CASTER_STUN from the start, the hold going then
+    const Finish = (Recover: number) => {
+        LetGo()
+        if(Recover > 0) Stun(Character, Recover, true)
+        ReleaseHold()
+        Watch.Stop()
+    }
+    const Stop = () => {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        Finish(0)
+    }
+
+    if(not WaitUnlessInterrupted(CATCH_AT, Watch) or Gone()) {
+        Stop()
+        return
+    }
+
+    -- One in the ball that can be caught: the caster's lock if it is in it, else the one
+    -- nearest its middle (Hitbox's PickOne)
+    const Look = Root.CFrame.LookVector
+    let Forward = Vector3.new(Look.X, 0, Look.Z)
+    Forward = Forward.Magnitude > 1e-3 ? Forward.Unit : Vector3.new(0, 0, -1)
+    const Center = Root.Position + Forward * REACH
+    const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner) and not IsInvulnerable(Owner))
+    let Caught: Model | nil = nil
+    if(Targets.length > 0) {
+        const Params = OverlapParams.new()
+        Params.FilterType = Enum.RaycastFilterType.Include
+        Params.FilterDescendantsInstances = Targets
+        Caught = PickOne(workspace:GetPartBoundsInRadius(Center, RADIUS, Params), Center, Context.Target)?.Victim
+    }
+    -- An unbreakable block (SpearBlock) takes the grab: a miss
+    if(Caught and BlockUnbreakable(Caught)) Caught = nil
+    const Target = Caught
+    if(not Target) {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        Finish(MISS_RECOVER)
+        return
+    }
+
+    -- Caught: the caster is held by the server where it stands
+    FireClient(Player, "PushStop")
+    ReleaseCaster = HoldByServer(Character, true)
+    Root.AssemblyLinearVelocity = Vector3.zero
+
+    -- The one caught, out of any knockback it was in, put in front of the caster facing it and
+    -- held there by the server
+    if(IsKnockedBack(Target)) CancelKnockback(Target)
+    const ReleaseTarget = HoldStun(Target)
+    const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+    let ReleaseTargetBody: (() => void) | nil = nil
+    const LetTargetGo = () => {
+        ReleaseTarget()
+        if(HeldAnim) StopAnimations(Target, [HeldAnim], 0.1)
+        ReleaseTargetBody?.()
+        ReleaseTargetBody = nil
+    }
+    if(TargetRoot and TargetRoot:IsA("BasePart")) {
+        ReleaseTargetBody = HoldByServer(Target, true)
+        const Place = Root.Position + Forward * HOLD_DISTANCE
+        TargetRoot.CFrame = OpenTeleportGoal(Target, TargetRoot, CFrame.lookAt(Place, Place - Forward))
+        TargetRoot.AssemblyLinearVelocity = Vector3.zero
+    }
+    if(HeldAnim) PlayAnimation(Target, HeldAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    Watch.OnInterrupt(LetTargetGo)
+    const TargetGone = () => Target.Parent == nil or IsDead(Target) or not TargetRoot or TargetRoot.Parent == nil
+
+    -- A blow: the ground under the one caught struck for everyone, its sounds, and the hit
+    const Strike = (Stage: number, Info: DamageInfo, Heard: (Sound | nil)[]) => {
+        if(not TargetRoot or not TargetRoot:IsA("BasePart")) return
+        FireAll("Counter", GroundUnder(TargetRoot.Position), Stage)
+        for(const Each of Heard) {
+            if(Each) PlaySound(Each, TargetRoot)
+        }
+        -- Dodged, shown a miss and not heard as a hurt; it is held and thrown all the same
+        if(not Damage(Character, Target, Info).Dodged) PlayHurtSound(Target)
+    }
+    const Until = (At: number): boolean => WaitUnlessInterrupted(math.max(StartedAt + At - os.clock(), 0), Watch) and not Gone() and not TargetGone()
+
+    if(not Until(FIRST_AT)) {
+        LetTargetGo()
+        Stop()
+        return
+    }
+    Strike(1, FIRST, FIRST_SOUNDS)
+    for(const At of WHOOSH_AT) {
+        if(not Until(At)) {
+            LetTargetGo()
+            Stop()
+            return
+        }
+        if(Whoosh) PlaySound(Whoosh, Root)
+    }
+    if(not Until(LAST_AT)) {
+        LetTargetGo()
+        Stop()
+        return
+    }
+    Strike(2, LAST, LAST_SOUNDS)
+    LetTargetGo()
+    if(not IsDead(Target)) {
+        Knockback(Target, Forward.X * THROW_ACROSS, THROW_UP, Forward.Z * THROW_ACROSS, THROW)
+        Burn(Character, Target, FIRE)
+    }
+    -- Its animation plays out by itself; the caster is let go of now and freed at CASTER_STUN
+    Finish(StartedAt + CASTER_STUN - os.clock())
+}
+
+-- Fire geysers in a line straight ahead of the caster (the way it faces at the press, not the
+-- aim), each warned of on the ground first, then bursting one after another, nearest first:
+-- whoever one bursts under is hit and thrown straight up, a miss character too (shown a miss, but
+-- thrown all the same), each once. Measured on the original (2026-12-05, ABL, a 150 Defense dummy
+-- 12.9 studs ahead)
+function Geyser(Context: SkillContext) {
+    -- The original's 5, 9 studs ahead of the caster's root, then every 15 studs (to 69), on the
+    -- ground under each
+    const COUNT = 5
+    const FIRST_AHEAD = 9
+    const SPACING = 15
+    -- The first bursts 1.54 s from the press, then one every 0.118 s
+    const FIRST_AT = 1.54
+    const INTERVAL = 0.118
+    -- Each one's warning (the original's Warn, an exclamation mark on the ground) shows this long
+    -- before it bursts, so they too come one by one, from 0.77 s
+    const WARN_LEAD = 0.77
+    -- The caster can't move from the press for this long (the original's 1.751 s)
+    const CASTER_STUN = 1.75
+    -- As the caster is let go, its GroundHitHard is heard from it (the original's, 1.80 s in)
+    const SLAM_SOUND_AT = 1.8
+    const GEYSER: GeyserSettings = {
+        -- The original's hitbox (FireGeyser.Part): a cylinder 15 across and 20 high, standing on
+        -- the ground, taken here as the box round it
+        Size: Vector3.new(15, 20, 15),
+        -- 5.829 against Defense 150 from Attack 60 (server/Combat/Damage: Damage * 0.6 / 1.5)
+        Damage: { Damage: 14.57, KR: false, BreakBlock: false },
+        -- Straight up at 12 studs a second (the original's Vel 0.2) for 0.77 s, then falling.
+        -- SlideDivide is a placeholder: it comes down where it went up
+        Knockback: { Strength: 12, AirTime: 0.77, SlideDivide: 1.03 },
+    }
+
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    Stun(Character, CASTER_STUN, true)
+    const Anim = AsgoreAnimation("Fire", "Geyser")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+
+    -- The line runs the way the caster faces now, laid out in one straight line from where the
+    -- caster stands as the first warning shows
+    const Facing = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    const Way = Facing.Magnitude > 1e-3 ? Facing.Unit : Vector3.new(0, 0, -1)
+    const Floors: Vector3[] = []
+
+    -- Interrupted, every warning not yet burst is gone, and no more burst
+    const Watch = WatchInterrupt(Character)
+    const StartedAt = os.clock()
+    const Gone = () => Character.Parent == nil or IsDead(Character)
+    const Ids: number[] = []
+    for(i = 1, COUNT) {
+        const BurstAt = FIRST_AT + INTERVAL * (i - 1)
+        if(not WaitUnlessInterrupted(StartedAt + BurstAt - WARN_LEAD - os.clock(), Watch) or Gone() or Root.Parent == nil) {
+            for(const Id of Ids) CancelGeyser(Id)
+            Watch.Stop()
+            return
+        }
+        if(i == 1) {
+            const Start = Root.Position
+            for(j = 1, COUNT) Floors:push(GroundUnder(Start + Way * (FIRST_AHEAD + SPACING * (j - 1))))
+        }
+        Ids:push(WarnGeyser(Floors[i], Way, StartedAt + BurstAt - os.clock()))
+    }
+
+    const SlamSound = AsgoreSound("Fire", "GroundHitHard")
+    if(SlamSound) {
+        task.delay(math.max(StartedAt + SLAM_SOUND_AT - os.clock(), 0), () => {
+            if(not Watch.Interrupted() and not Gone() and Root.Parent ~= nil) PlaySound(SlamSound, Root)
+        })
+    }
+
+    const Hit: { [Model]: boolean } = {}
+    for(i = 1, COUNT) {
+        if(not WaitUnlessInterrupted(StartedAt + FIRST_AT + INTERVAL * (i - 1) - os.clock(), Watch) or Gone()) {
+            for(j = i, COUNT) CancelGeyser(Ids[j])
+            break
+        }
+        BurstGeyser(Character, Floors[i], GEYSER, Hit)
+    }
+    Watch.Stop()
+}
+
+export const Fire = [
+    FireGroup,
+    FireCircle,
+    Counter,
+    Geyser,
+] as const

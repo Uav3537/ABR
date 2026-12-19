@@ -1,0 +1,37 @@
+-- A shield's parts that grow as it comes up and shrink as it goes (GTGaster's orb, as the
+-- original tweens it): each with a GrowTime grows from nothing to its size over it, with a
+-- ShrinkTime back to nothing over that, fading as it goes. Client only: each client draws its own
+
+const TweenService = game:GetService("TweenService")
+
+-- As small as a part can be shown
+const NOTHING = Vector3.one * 0.05
+
+-- Shield's growing parts put at nothing, and what grows each back to its size (Quad out, as the
+-- original's). Taken before its burst, which would otherwise copy them at their full size
+export function GrowParts(Shield: Model): (() => void)[] {
+    const Grows: (() => void)[] = []
+    for(const [_, Part] of ipairs(Shield:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        const Time = Part:GetAttribute("GrowTime")
+        if(typeof Time ~= "number") continue
+        const Size = Part.Size
+        const Transparency = Part.Transparency
+        Part.Size = NOTHING
+        Part.Transparency = 1
+        Grows:push(() => {
+            TweenService:Create(Part, TweenInfo.new(Time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size: Size, Transparency: Transparency }):Play()
+        })
+    }
+    return Grows
+}
+
+-- Shield's shrinking parts taken to nothing
+export function ShrinkParts(Shield: Model) {
+    for(const [_, Part] of ipairs(Shield:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        const Time = Part:GetAttribute("ShrinkTime")
+        if(typeof Time ~= "number") continue
+        TweenService:Create(Part, TweenInfo.new(Time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size: NOTHING, Transparency: 1 }):Play()
+    }
+}

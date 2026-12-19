@@ -1,0 +1,129 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { Damage } from "../../Combat/Damage"
+import { BreakThrough } from "../../Combat/Block"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { SendSlash } from "./FlyingSlash"
+import type { FlyingSlashSettings } from "./FlyingSlash"
+import { GTFriskAnimation, GTFriskSound } from "./Animations"
+import { AllowPush } from "../../Movement/Movement"
+import { Knockback as Push } from "../../../shared/Knockback/Knockback"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+
+-- GTFrisk's SlashBig (Determination, the first skill of both phases): the caster steps far back
+-- and is held there as it swings, and a big slash of fire (Assets.Models.GTFrisk.SlashBig) flies
+-- off straight across the ground the way the caster faces as it leaves (its client turns it
+-- meanwhile: toward a locked target, or as it was left), whatever it aims at,
+-- through everyone in its way and through the map, until its Lifetime is up. Each one it passes
+-- through is hit twice and thrown along the way it flies, dodged or not; a block is broken, with
+-- no hit, and they are thrown all the same (server/Skills/GTFrisk/FlyingSlash).
+-- Measured on the original (2026-12-07, ABL: a 150 Defense dummy about 63 studs ahead, and
+-- 2026-12-08, observed/GTFrisk/SlashBig, standing still)
+
+const Players = game:GetService("Players")
+
+-- The slash leaves this long after the press (the swing at speed 1.1), and the caster is let go
+-- this long after the press: the original's two were 0.536 and 0.512, and 1.048 and 1.016
+const LAUNCH_AT = 0.52
+const CAST_TIME = 1.03
+-- The swing's animation and its sound, both at speed 1.1 (the sound's is its template's)
+const SWING_SPEED = 1.1
+-- The original's vel, 2 studs a frame at 60 a second, and its timeout. Its hitbox, the model's Base
+const SLASH: FlyingSlashSettings = { Speed: 120, Lifetime: 3, Size: Vector3.new(3.84, 22.04, 19.05) }
+-- As it is pressed, the caster steps back this far, straight behind it (stopping at a wall),
+-- fast at first and slowing to a stop over BACKSTEP_TIME: the original's went 50 studs, half of
+-- it in 0.08 s, 45 in 0.18 s, all of it by about 0.45 s
+const BACKSTEP = 50
+const BACKSTEP_TIME = 0.28
+-- Each one it hits takes two hits at once, 3.5 apiece against Defense 150: from an Attack of 150
+-- (phase 1's) that is Damage 3.5 (server/Combat/Damage: Damage * 1.5 / 1.5)
+const HITS = 2
+const HIT: DamageInfo = { Damage: 3.5, KR: false, BreakBlock: false }
+-- Thrown the way it flies: the original's Vel (0.15, 0, 0.3) a frame, "Linear" for 0.25 s, then
+-- State 1.03 sliding, its burst red
+const THROW: KnockbackInfo = { Strength: 20, AirTime: 0.25, SlideDivide: 1.03, Color: Color3.fromRGB(255, 0, 0) }
+
+-- What the slash does to Victim: two hits, then thrown the way it flies, dodged or not (a dodge
+-- still shows a miss and comes off their Dodge). A block is broken, with its sound, and they are
+-- thrown all the same, but neither hit lands. A skill's unbreakable block takes it as any hit,
+-- and throws no one. It flies on through either way
+function Strike(Attacker: Model, Victim: Model, Way: Vector3) {
+    if(BreakThrough(Victim) == "Broken") {
+        Knockback(Victim, Way.X, 0, Way.Z, THROW)
+        return
+    }
+    let Landed = false
+    for(_ = 1, HITS) {
+        const Result = Damage(Attacker, Victim, HIT)
+        if(Result.Blocked) return
+        if(Result.Dodged) continue
+        Landed = true
+        PlayHurtSound(Victim)
+    }
+    if(Landed) FireAll("SlashBigHit", Victim)
+    Knockback(Victim, Way.X, 0, Way.Z, THROW)
+}
+
+-- The caster stepped back BACKSTEP studs from Way, still facing along it: a player's own client
+-- moves it (the movement check told of the push), the server a dummy
+function Backstep(Character: Model, Root: BasePart, Way: Vector3) {
+    const Offset = -Way * BACKSTEP
+    const Ahead = Root.Position + Way * 1000
+    const Player = Players:GetPlayerFromCharacter(Character)
+    if(Player) {
+        AllowPush(Player, BACKSTEP, BACKSTEP_TIME)
+        FireClient(Player, "Knockback", Ahead, Offset, BACKSTEP_TIME, false)
+    } else {
+        Push(Character, Offset, BACKSTEP_TIME, false)
+    }
+}
+
+export function SlashBig(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+
+    -- The way it faces, across the ground. The aim plays no part (its Config's NoAim)
+    const FacingWay = () => {
+        const Facing = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+        return Facing.Magnitude > 1e-3 ? Facing.Unit : Vector3.new(0, 0, -1)
+    }
+    -- The step back goes straight behind where it faces at the press
+    const BackWay = FacingWay()
+
+    const ReleaseHold = HoldStun(Character, true)
+    Backstep(Character, Root, BackWay)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while it swings, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseHold)
+    const Finish = () => {
+        ReleaseHold()
+        Watch.Stop()
+    }
+
+    const Anim = GTFriskAnimation(Context.Phase, "Determination", "SlashBig")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", SWING_SPEED)
+    const SwingSound = GTFriskSound(Context.Phase, "Determination", "SlashBig")
+    if(SwingSound) PlaySound(SwingSound, Root)
+
+    if(not WaitUnlessInterrupted(LAUNCH_AT, Watch) or Character.Parent == nil or IsDead(Character)) {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        Finish()
+        return
+    }
+
+    -- The way the slash goes is only settled now, as it leaves: the way the caster faces then, as
+    -- its client has turned it since the press (a player's root is the client's)
+    const Way = FacingWay()
+    const SlashSound = GTFriskSound(Context.Phase, "Determination", "Slash")
+    if(SlashSound) PlaySound(SlashSound, Root)
+    const From = Root.Position
+    SendSlash(Character, "SlashBig", CFrame.lookAt(From, From + Way), SLASH, (Victim, Flying) => Strike(Character, Victim, Flying))
+
+    WaitUnlessInterrupted(CAST_TIME - LAUNCH_AT, Watch)
+    Finish()
+}

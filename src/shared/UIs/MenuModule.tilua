@@ -1,0 +1,710 @@
+-- Follows the original game's menu (decompiled/Main.luau), the parts this game has:
+-- the title (transitiontodefault / transitiontopage), the music's beat, the rising
+-- particles, Play, and the character selection (getcards, createcardsforcate,
+-- displaycharacter, removecards, pickcharacter). R falling onto the title is this game's own
+import type { ServerSend } from "../Network/ServerSend"
+import { ClassInfos, ClassesSchema } from "../Classes/ClassConfig"
+import type { ClassInfo } from "../Classes/ClassConfig"
+import { AssetUIs } from "../Common/AssetFolders"
+
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+const Debris = game:GetService("Debris")
+
+if(RunService:IsServer()) throw "This Module Is For Client"
+
+-- The templates the original keeps in its Main script
+const Parts = AssetUIs:WaitForChild("MenuParts") as typeof ReplicatedStorage.Assets.UIs.MenuParts
+
+type MenuGui = typeof ReplicatedStorage.Assets.UIs.Menu
+type MenuBG = typeof ReplicatedStorage.Assets.UIs.Menu.BG
+
+const LETTER_GAP = 0.05
+-- Battlegrounds starts this long after Alternate, while Alternate is still coming in
+const LINE_DELAY = 0.5
+const BOB_HEIGHT = 0.01
+-- How far ahead of Battlegrounds each line's bob runs, reached over the first moments
+const ALTERNATE_PHASE = 0.5
+const R_PHASE = -0.5
+
+-- R's fall: how much bigger and how tilted it starts, as if held up to the camera
+const R_FALL_SCALE = 8
+const R_FALL_ROTATION = -20
+const R_SQUASH = 0.9
+const R_SHOCKWAVE_SCALE = 1.8
+const SHAKE_TIME = 0.35
+const SHAKE_STRENGTH = 0.012
+
+-- The music is 121 bpm; the original starts it 5 seconds in, 33 beats along
+const BEAT = 60 / 121
+const MUSIC_START = 5
+const FIRST_BEAT = 33
+-- The title's size, and how much it swells on every fourth beat
+const ALTERNATE_SIZE = UDim2.fromScale(0.466, 0.078)
+const BATTLEGROUNDS_SIZE = UDim2.fromScale(0.472, 0.066)
+const TITLE_PULSE = 1.1
+const GRADIENT_SHOWN = 0.5
+const GRADIENT_BEAT = 0.42
+
+-- Between pieces leaving together, as the original staggers them
+const PAGE_GAP = 0.1
+-- Between cards (or decks) setting off one after another
+const CARD_GAP = 0.05
+-- How far up and left each card of a deck sits from the one in front of it
+const DECK_STEP = 0.025
+
+const LetterTween = TweenInfo.new(0.5, Enum.EasingStyle.Back)
+-- Eased in, so it speeds up as it falls and hits at full speed
+const FallTween = TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+const FallFadeTween = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+const SettleTween = TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+const ShockwaveTween = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+const ArriveTween = TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+const LeaveTween = TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+const BackLeaveTween = TweenInfo.new(1, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+const CardTween = TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
+const CardOutTween = TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+const FadeTween = TweenInfo.new(0.5)
+const HoverTween = TweenInfo.new(0.25)
+const HOVER_COLOR = Color3.fromRGB(255, 213, 0)
+const WHITE = Color3.fromRGB(255, 255, 255)
+
+const UP = UDim2.fromScale(0, -1)
+
+function Scaled(Size: UDim2, By: number): UDim2 {
+    return UDim2.new(Size.X.Scale * By, Size.X.Offset * By, Size.Y.Scale * By, Size.Y.Offset * By)
+}
+
+-- A copy of Source flies over everything from where From is to where To is, as the
+-- original's fakeframetrans (Source is From) and fakeframetransnoclone (Source is To).
+-- From hides at once, To shows once the copy lands
+function Move(BG: MenuBG, From: GuiObject, To: GuiObject, Info: TweenInfo = ArriveTween, Source?: GuiObject) {
+    const Origin = BG.AbsolutePosition
+    const Ghost = (Source or From):Clone()
+    Ghost.AnchorPoint = Vector2.zero
+    Ghost.Size = UDim2.fromOffset(From.AbsoluteSize.X, From.AbsoluteSize.Y)
+    Ghost.Position = UDim2.fromOffset(From.AbsolutePosition.X - Origin.X, From.AbsolutePosition.Y - Origin.Y)
+    Ghost.Visible = true
+    Ghost.Parent = BG.Temp
+    From.Visible = false
+    const Tween = TweenService:Create(Ghost, Info, {
+        Position: UDim2.fromOffset(To.AbsolutePosition.X - Origin.X, To.AbsolutePosition.Y - Origin.Y),
+        Size: UDim2.fromOffset(To.AbsoluteSize.X, To.AbsoluteSize.Y),
+        Rotation: To.Rotation,
+    })
+    Tween:Play()
+    task.delay(Info.Time + 1 / 60, function() {
+        Ghost:Destroy()
+        if (Tween.PlaybackState ~= Enum.PlaybackState.Cancelled) To.Visible = true
+    })
+}
+
+-- A line's letters in the order its UIListLayout shows them: each slot holds its
+-- Letter, which is what moves (the layout owns the slot's Position)
+function LettersOf(Line: Frame): ImageLabel[] {
+    const Slots: ImageLabel[] = []
+    for (const Child of Line:GetChildren()) {
+        if (Child:IsA("ImageLabel")) Slots:push(Child)
+    }
+    table.sort(Slots, (A, B) => A.LayoutOrder < B.LayoutOrder)
+    const List: ImageLabel[] = []
+    for (const Slot of Slots) {
+        const Letter = Slot:FindFirstChildOfClass("ImageLabel")
+        if (Letter) List:push(Letter)
+    }
+    return List
+}
+
+-- Rises into place from below-left of its slot (lettterappear in the original)
+function Appear(Letter: ImageLabel) {
+    Letter.Position = UDim2.fromScale(0.1, 1.1)
+    TweenService:Create(Letter, LetterTween, {
+        ImageTransparency: 0,
+        Position: UDim2.fromScale(0.5, 0.5),
+    }):Play()
+}
+
+function Unfold(List: ImageLabel[]) {
+    for (const Letter of List) {
+        Appear(Letter)
+        task.wait(LETTER_GAP)
+    }
+}
+
+-- The title floats up and down, each line a little out of step, until stopped.
+-- Answers the function that stops it and puts the lines back where they were
+function Bob(Menu: MenuGui, Lines: [GuiObject, number][]): () => void {
+    const Bases = Lines:map(([Line]) => Line.Position)
+    const Start = tick()
+    let Ramp = 0
+    let Connection: RBXScriptConnection | nil = nil
+    const Stop = () => {
+        Connection?:Disconnect()
+        Connection = nil
+        for (const [i, [Line]] of Lines:entries()) Line.Position = Bases[i]
+    }
+    Connection = RunService.RenderStepped:Connect(function(DeltaTime) {
+        if (Menu.Parent == nil) {
+            Connection?:Disconnect()
+            return
+        }
+        for (const [i, [Line, Phase]] of Lines:entries()) {
+            Line.Position = Bases[i] + UDim2.fromScale(0, math.sin(Start - tick() + Phase * Ramp) * BOB_HEIGHT)
+        }
+        Ramp = math.min(Ramp + DeltaTime / 0.5, 1)
+    })
+    return Stop
+}
+
+-- Yellow text on hover; a quick press-in on click (textbuttonhighlight in the original)
+function Highlight(Holder: GuiObject, Button: TextButton) {
+    Button.TextColor3 = WHITE
+    Holder.Size = UDim2.fromScale(1, 1)
+    Button.MouseEnter:Connect(function() {
+        TweenService:Create(Button, HoverTween, { TextColor3: HOVER_COLOR }):Play()
+    })
+    Button.MouseLeave:Connect(function() {
+        TweenService:Create(Button, HoverTween, { TextColor3: WHITE }):Play()
+    })
+    Button.MouseButton1Click:Connect(function() {
+        TweenService:Create(Button, TweenInfo.new(0.15), { TextColor3: WHITE }):Play()
+        TweenService:Create(Holder, TweenInfo.new(0.05), { Size: UDim2.fromScale(0.8, 0.8) }):Play()
+        task.wait(0.05)
+        TweenService:Create(Holder, TweenInfo.new(0.15), { Size: UDim2.fromScale(1, 1) }):Play()
+    })
+}
+
+-- R drops from right in front of the camera onto the screen: huge and tilted at
+-- first, shrinking faster and faster as it falls away, then lands with a hit
+function Slam(BG: MenuBG, R: typeof BG.R, Scale: number, Rotation: number, Transparency: number) {
+    R.UIScale.Scale = Scale * R_FALL_SCALE
+    R.Rotation = Rotation + R_FALL_ROTATION
+    TweenService:Create(R.UIScale, FallTween, { Scale: Scale }):Play()
+    TweenService:Create(R, FallTween, { Rotation: Rotation }):Play()
+    TweenService:Create(R, FallFadeTween, { ImageTransparency: Transparency }):Play()
+    task.wait(FallTween.Time)
+
+    -- The landing: R gives a little, and a ring of it goes out behind
+    R.UIScale.Scale = Scale * R_SQUASH
+    TweenService:Create(R.UIScale, SettleTween, { Scale: Scale }):Play()
+
+    const Shockwave = R:Clone()
+    Shockwave.Name = "Shockwave"
+    Shockwave.ZIndex = R.ZIndex - 1
+    Shockwave.ImageTransparency = 0.3
+    Shockwave.Parent = BG
+    TweenService:Create(Shockwave.UIScale, ShockwaveTween, { Scale: Scale * R_SHOCKWAVE_SCALE }):Play()
+    TweenService:Create(Shockwave, ShockwaveTween, { ImageTransparency: 1 }):Play()
+    task.delay(ShockwaveTween.Time, function() {
+        Shockwave:Destroy()
+    })
+
+    -- The screen shakes, less each frame
+    const Base = BG.Position
+    const Shake = Random.new()
+    const Start = tick()
+    while (tick() - Start < SHAKE_TIME) {
+        const Strength = SHAKE_STRENGTH * (1 - (tick() - Start) / SHAKE_TIME)
+        BG.Position = Base + UDim2.fromScale(Shake:NextNumber(-1, 1) * Strength, Shake:NextNumber(-1, 1) * Strength)
+        RunService.RenderStepped:Wait()
+    }
+    BG.Position = Base
+}
+
+-- On the music's beat the background brightens, and every fourth the title swells
+function Beat(Menu: MenuGui) {
+    const BG = Menu.BG
+    const Music = Menu.Sound
+    let Count: number = FIRST_BEAT
+    Music.DidLoop:Connect(function() {
+        Count = 1
+    })
+    task.spawn(function() {
+        while (Menu.Parent and Music.TimePosition < MUSIC_START) task.wait()
+        while (Menu.Parent and Music.IsPlaying) {
+            if (Music.TimePosition >= Count * BEAT) {
+                Count = Count + 1
+                if (Count % 4 == 0) {
+                    BG.Alternate.Size = Scaled(ALTERNATE_SIZE, TITLE_PULSE)
+                    TweenService:Create(BG.Alternate, TweenInfo.new(BEAT), { Size: ALTERNATE_SIZE }):Play()
+                    BG.Battlegrounds.Size = Scaled(BATTLEGROUNDS_SIZE, TITLE_PULSE)
+                    TweenService:Create(BG.Battlegrounds, TweenInfo.new(BEAT), { Size: BATTLEGROUNDS_SIZE }):Play()
+                }
+                BG.Gradient.BackgroundTransparency = GRADIENT_BEAT
+                TweenService:Create(BG.Gradient, TweenInfo.new(BEAT), { BackgroundTransparency: GRADIENT_SHOWN }):Play()
+            }
+            task.wait()
+        }
+    })
+}
+
+-- Sparks rise from the bottom of the screen, fading and shrinking as they go
+function Sparks(Menu: MenuGui) {
+    const Seed = Random.new(69420)
+    while (Menu.Parent) {
+        let Count = Seed:NextInteger(1, 4)
+        while (Count > 0) {
+            Count = Count - 1
+            const Particle = Parts.Particle:Clone()
+            const Size = Seed:NextNumber(0.02, 0.04)
+            Particle.Size = UDim2.fromScale(Size, Size)
+            Particle.Position = UDim2.fromScale(Seed:NextNumber(0, 1), 1.1)
+            Particle.Parent = Menu.BG.Temp
+            const Life = Seed:NextNumber(1, 3)
+            Debris:AddItem(Particle, Life)
+            TweenService:Create(Particle, TweenInfo.new(Life, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), {
+                ImageTransparency: 1,
+                Size: UDim2.fromScale(Size / 2, Size / 2),
+                Position: UDim2.fromScale(Particle.Position.X.Scale + Seed:NextNumber(-0.1, 0.1), Seed:NextNumber(0.3, 0.6)),
+            }):Play()
+        }
+        task.wait(Seed:NextNumber(0.01, 0.15))
+    }
+}
+
+-- Character selection, in the original's steps: 0 the decks (CateTable, a deck per
+-- category, its cards stacked), 1 one deck laid out as a bar of cards (CharTable),
+-- 2 one card picked, shown in ChrTemplate with Select
+type Card = { Button: ImageButton, Class: MenuClassType, Slot: ImageButton | nil, Bar: ImageButton | nil }
+type Deck = { Frame: typeof Parts.Deck, Cards: Card[] }
+
+-- The menu's decks, in order, and each one's cards in order
+const Categories = [
+    { Name: "Undertale", Classes: ["Sans", "Asgore"] },
+    { Name: "Glitchtale", Classes: ["GTFrisk", "GTGaster"] },
+    { Name: "XTale", Classes: ["XTFrisk", "XTCross"] },
+    { Name: "Storyshift", Classes: ["SSChara"] },
+    { Name: "Deltarune", Classes: ["FunGang"] },
+] as const
+
+-- Every class the menu shows a card for (each has its Info in shared/Classes/Configs); only
+-- those in shared/Classes/ClassConfig's Classes can be spawned
+type MenuClassType = typeof Categories[number]["Classes"][number]
+
+-- One number per page joined by "/", or just the one when every page has the same
+function JoinStat(Values: (number | string)[]): string {
+    const First = Values[1]
+    if(Values:every((Value) => Value == First)) return tostring(First)
+    return Values:join("/")
+}
+
+-- Shows the old menu's portraits (ClassInfo's OldImage) where a class has one
+export const OldMenu = false
+
+-- The portrait the menu shows for a class
+function ImageOf(Class: MenuClassType) {
+    const Info: ClassInfo = ClassInfos[Class]
+    return OldMenu and Info.OldImage ~= nil ? Info.OldImage : Info.Image
+}
+
+-- Fills the InfoCard for a class, as the original's displaycharacter words it
+function FillInfo(InfoCard: typeof ReplicatedStorage.Assets.UIs.Menu.BG.CharSelection.ChrTemplate.InfoCard, Class: MenuClassType) {
+    const Info = ClassInfos[Class]
+    const Stats = Info.Shown
+    InfoCard.ATK.Text = `Attack: ${JoinStat(Stats:map((Stat) => Stat.Attack))}`
+    InfoCard.DEF.Text = `Defense: ${JoinStat(Stats:map((Stat) => Stat.Defense))}`
+    InfoCard.HP.Text = `Health: ${JoinStat(Stats:map((Stat) => Stat.Health))}`
+    InfoCard.Dodges.Text = `Dodges: ${JoinStat(Stats:map((Stat) => Stat.Dodge == 0 ? "No" : "Yes"))}`
+    InfoCard.Description.Text = Info.Desc
+}
+
+-- Plays the menu in the Menu's BG: the title comes in, and Play leads to the selection
+export function Open(Menu: MenuGui, Send: ServerSend) {
+    Menu:WaitForChild("BG")
+    Menu:WaitForChild("Sound")
+    const BG = Menu.BG
+    const Music = Menu.Sound
+    const Temp = BG.Temp
+    const Alternate = BG.Alternate
+    const Battlegrounds = BG.Battlegrounds
+    const R = BG.R
+    const Play = BG.MenuItems.Play.Play
+    const CharSelection = BG.CharSelection
+    const Back = CharSelection.Back
+    const CateTable = CharSelection.CateTable
+    const CharTable = CharSelection.CharTable
+    const ChrTemplate = CharSelection.ChrTemplate
+    const InfoCard = ChrTemplate.InfoCard
+    const PortraitImage = ChrTemplate.Portrait.ImageLabel
+    const Select = ChrTemplate.Portrait.SelectButton
+    const White = BG.White
+
+    -- The original was saved from a running game, so everything is put where it starts
+    BG.BackgroundTransparency = 1
+    BG.Gradient.BackgroundTransparency = 1
+    BG.Gradient2.BackgroundTransparency = 1
+    White.Visible = false
+    for (const Child of Temp:GetChildren()) {
+        if (Child:IsA("GuiObject")) Child.Visible = false
+    }
+    Alternate.Size = ALTERNATE_SIZE
+    Battlegrounds.Size = BATTLEGROUNDS_SIZE
+    const AlternateLetters = LettersOf(Alternate)
+    const BattlegroundsLetters = LettersOf(Battlegrounds)
+    Play.Visible = false
+    Back.Visible = false
+    CateTable.Visible = false
+    CharTable.Visible = false
+    PortraitImage.Visible = false
+    Select.Visible = false
+
+    const RHome = R.Position
+    const RScale = R.UIScale.Scale
+    const RRotation = R.Rotation
+    const RTransparency = R.ImageTransparency
+    R.ImageTransparency = 1
+
+    const Title: [GuiObject, number][] = [
+        [Alternate, ALTERNATE_PHASE],
+        [Battlegrounds, 0],
+        [R, R_PHASE],
+    ]
+
+    -- "Menu" or "Selection"; one change at a time, a click during one does nothing
+    let Page = "Menu"
+    let Busy = true
+    let StopBob = () => {}
+    let Step = 0
+    -- The deck laid out in the bar, and the card picked
+    let BarDeck: Deck | nil = nil
+    let PickedDeck: Deck | nil = nil
+    let Picked: Card | nil = nil
+
+    const AllDecks: Deck[] = []
+
+    -- ChrTemplate's frames and text fade in and out together; with no tween, at once
+    function ShowTemplate(Shown: boolean, Info?: TweenInfo) {
+        const Value = Shown ? 0 : 1
+        for (const Parent of [ChrTemplate, InfoCard]) {
+            for (const Child of Parent:GetChildren()) {
+                if (Child:IsA("Frame")) {
+                    if (Info) TweenService:Create(Child, Info, { BackgroundTransparency: Value }):Play()
+                    else Child.BackgroundTransparency = Value
+                } else if (Child:IsA("TextLabel")) {
+                    if (Info) TweenService:Create(Child, Info, { TextTransparency: Value }):Play()
+                    else Child.TextTransparency = Value
+                }
+            }
+        }
+    }
+    ShowTemplate(false)
+
+    function FadeTitles(Shown: boolean) {
+        const Value = Shown ? 0 : 1
+        for (const Deck of AllDecks) {
+            TweenService:Create(Deck.Frame.TextLabel, FadeTween, { TextTransparency: Value, TextStrokeTransparency: Value }):Play()
+        }
+    }
+
+    -- The decks (createcards in the original): a Deck per category with its Cards
+    -- stacked in it, each further up, left and back; they show as getcards drops them in
+    for (const [i, Category] of Categories:entries()) {
+        const Frame = Parts.Deck:Clone()
+        Frame.Name = Category.Name
+        Frame.LayoutOrder = i
+        Frame.TextLabel.Text = Category.Name
+        Frame.TextLabel.TextTransparency = 1
+        Frame.TextLabel.TextStrokeTransparency = 1
+        const Deck: Deck = { Frame: Frame, Cards: [] }
+        const Count = Category.Classes.length
+        for (const [j, Class] of Category.Classes:entries()) {
+            const Button = Parts.Card:Clone()
+            const Offset = -(j - 1) * DECK_STEP
+            Button.Name = Class
+            Button.Visible = false
+            Button.Image = `rbxassetid://${ImageOf(Class)}`
+            Button.ZIndex = Count - j + 5
+            Button.Position = UDim2.fromScale(0.5 + Offset, 0.5 + Offset)
+            Button.Parent = Frame
+            Deck.Cards:push({ Button: Button, Class: Class, Slot: nil, Bar: nil })
+        }
+        Frame.Parent = CateTable
+        AllDecks:push(Deck)
+    }
+
+    -- The title as it comes in (transitiontodefault): the letters rise in one by
+    -- one, R falls onto the screen, then Play comes up
+    function ToDefault() {
+        TweenService:Create(BG.Gradient, TweenInfo.new(2), { BackgroundTransparency: GRADIENT_SHOWN }):Play()
+        TweenService:Create(BG.Gradient2, TweenInfo.new(2), { BackgroundTransparency: GRADIENT_SHOWN }):Play()
+        for (const Letter of [...AlternateLetters, ...BattlegroundsLetters]) Letter.ImageTransparency = 1
+        Alternate.Visible = true
+        Battlegrounds.Visible = true
+        R.Position = RHome
+        R.ImageTransparency = 1
+        R.Visible = true
+
+        task.spawn(Unfold, AlternateLetters)
+        task.wait(LINE_DELAY)
+        Unfold(BattlegroundsLetters)
+
+        Slam(BG, R, RScale, RRotation, RTransparency)
+
+        StopBob = Bob(Menu, Title)
+        Move(BG, Temp.Play, Play)
+        task.wait(ArriveTween.Time)
+    }
+
+    -- The title leaves for a page (transitiontopage)
+    function ToPage() {
+        StopBob()
+        Move(BG, Alternate, Temp.Alternate, LeaveTween)
+        const RLeave = TweenService:Create(R, LeaveTween, { Position: RHome + UP })
+        RLeave.Completed:Once(function(State) {
+            if (State == Enum.PlaybackState.Completed) R.Visible = false
+        })
+        RLeave:Play()
+        task.wait(PAGE_GAP)
+        Move(BG, Battlegrounds, Temp.Battlegrounds, LeaveTween)
+        Move(BG, Play, Temp.Play, LeaveTween)
+    }
+
+    -- Empties the bar back to its layout
+    function ClearBar() {
+        for (const Child of CharTable:GetChildren()) {
+            if (not Child:IsA("UIListLayout")) Child:Destroy()
+        }
+        for (const Deck of AllDecks) {
+            for (const Card of Deck.Cards) {
+                Card.Slot = nil
+                Card.Bar = nil
+            }
+        }
+    }
+
+    -- Step 0: the decks show, and their cards drop in from the top. With the bar
+    -- up, its cards go back into their deck instead; Keep stays where it is (getcards)
+    function GetCards(Keep?: Card) {
+        CateTable.Visible = true
+        const Open = BarDeck
+        Busy = true
+        FadeTitles(true)
+        task.spawn(function() {
+            if (Open) {
+                for (const Card of Open.Cards) {
+                    const Bar = Card.Bar
+                    const Slot = Card.Slot
+                    if (Card == Keep or not Bar or not Slot or not Bar.Visible) continue
+                    task.spawn(function() {
+                        Move(BG, Bar, Card.Button, CardTween)
+                        task.wait(CARD_GAP)
+                        Slot:Destroy()
+                    })
+                }
+            }
+            for (const Deck of AllDecks) {
+                if (Deck ~= Open) {
+                    for (const Card of Deck.Cards) {
+                        if (Card ~= Keep) Move(BG, Temp.CardTop, Card.Button, CardOutTween, Card.Button)
+                    }
+                }
+                task.wait(CARD_GAP)
+            }
+            task.wait(CardOutTween.Time)
+            Busy = false
+        })
+        BarDeck = nil
+        CharTable.Visible = false
+    }
+
+    -- Leaving the selection: every card flies off the top (removecards)
+    function RemoveCards() {
+        ClearBar()
+        FadeTitles(false)
+        task.spawn(function() {
+            for (const Deck of AllDecks) {
+                for (const Card of Deck.Cards) Move(BG, Card.Button, Temp.CardTop, CardOutTween)
+                task.wait(CARD_GAP)
+            }
+        })
+    }
+
+    -- The other decks' cards fly off the top
+    function ClearOthers(Deck: Deck) {
+        FadeTitles(false)
+        for (const Other of AllDecks) {
+            if (Other == Deck) continue
+            for (const Card of Other.Cards) Move(BG, Card.Button, Temp.CardTop, CardTween)
+        }
+    }
+
+    -- Step 2: the card flies into the portrait, and its info fades in beside it
+    -- (displaycharacter); from a deck when the deck has only it, else from the bar
+    function Display(Deck: Deck, Card: Card, FromDeck: boolean) {
+        Busy = true
+        PickedDeck = Deck
+        Picked = Card
+        if (FromDeck) ClearOthers(Deck)
+        else {
+            for (const Other of Deck.Cards) {
+                if (Other ~= Card and Other.Bar) Move(BG, Other.Bar, Temp.CardTop, CardTween)
+            }
+        }
+        ShowTemplate(true, FadeTween)
+        PortraitImage.Image = `rbxassetid://${ImageOf(Card.Class)}`
+        FillInfo(InfoCard, Card.Class)
+        Select.Visible = true
+        const From = FromDeck ? Card.Button : Card.Bar
+        if (From) Move(BG, From, PortraitImage, CardTween)
+        task.wait(CardTween.Time)
+        Busy = false
+    }
+
+    -- Step 1: the deck's cards fly into the bar, one after another; back from step 2,
+    -- Back from the portrait and the rest from the top (createcardsforcate)
+    function OpenDeck(Deck: Deck, Back?: Card) {
+        if (Deck.Cards.length == 1) {
+            const Only = Deck.Cards[1]
+            if (not Back) {
+                Step = 2
+                Display(Deck, Only, true)
+                return
+            }
+            Step = 0
+            Move(BG, PortraitImage, Only.Button, CardTween, Only.Button)
+            GetCards(Only)
+            return
+        }
+
+        if (Deck.Cards.length >= 6) CharTable.UIListLayout.HorizontalFlex = Enum.UIFlexAlignment.Fill
+        Busy = true
+        ClearBar()
+        -- Back from step 2 the other decks' cards already left with step 1; flying them
+        -- off again would flash them back in where their decks were
+        if (not Back) ClearOthers(Deck)
+        BarDeck = Deck
+
+        for (const [i, Card] of Deck.Cards:entries()) {
+            const Slot = Parts.Deck:Clone()
+            Slot.Name = Card.Class
+            Slot.LayoutOrder = i
+            const Bar = Parts.Card:Clone()
+            Bar.Visible = false
+            Bar.Position = UDim2.fromScale(0.5, 0.5)
+            Bar.Image = Card.Button.Image
+            Bar.ZIndex = Card.Button.ZIndex
+            Bar.MouseButton1Click:Connect(function() {
+                if (Page == "Selection" and Step == 1 and not Busy) {
+                    Step = 2
+                    Display(Deck, Card, false)
+                }
+            })
+            Bar.Parent = Slot
+            Slot.Parent = CharTable
+            Card.Slot = Slot
+            Card.Bar = Bar
+        }
+        -- Let the layout place the slots before anything flies to them
+        RunService.RenderStepped:Wait()
+
+        for (const Card of Deck.Cards) {
+            const Bar = Card.Bar
+            if (not Bar) continue
+            if (Card == Back) Move(BG, PortraitImage, Bar, CardOutTween, Bar)
+            else if (Back) Move(BG, Temp.CardTop, Bar, CardOutTween, Bar)
+            else Move(BG, Card.Button, Bar, CardOutTween, Bar)
+            task.wait(CARD_GAP)
+        }
+        CharTable.Visible = true
+        CateTable.Visible = false
+        task.wait(CardOutTween.Time)
+        Busy = false
+    }
+
+    for (const Deck of AllDecks) {
+        for (const Button of [Deck.Frame as GuiButton, ...Deck.Cards:map((Card) => Card.Button as GuiButton)]) {
+            Button.MouseButton1Click:Connect(function() {
+                if (Page == "Selection" and Step == 0 and not Busy) {
+                    Step = 1
+                    OpenDeck(Deck)
+                }
+            })
+        }
+    }
+
+    Highlight(Play, Play.Button)
+    Play.Button.MouseButton1Click:Connect(function() {
+        if (Page == "Selection" or Busy) return
+        Page = "Selection"
+        Step = 0
+        Busy = true
+        ToPage()
+        task.wait(0.5)
+        GetCards()
+        task.wait(0.5)
+        Move(BG, Temp.Back, Back)
+    })
+
+    -- A step back each press: 2 -> 1 -> 0 -> the menu, each the way it came
+    Highlight(Back.Back, Back.Back.Button)
+    Back.Back.Button.MouseButton1Click:Connect(function() {
+        if (Busy) return
+        if (Step == 0) {
+            Page = "Menu"
+            Busy = true
+            Move(BG, Back, Temp.Back, BackLeaveTween)
+            RemoveCards()
+            task.wait(0.5)
+            ToDefault()
+            Busy = false
+        } else if (Step == 1) {
+            GetCards()
+            CharTable.UIListLayout.HorizontalFlex = Enum.UIFlexAlignment.None
+            Step = 0
+        } else if (Step == 2) {
+            Busy = true
+            Step = 1
+            ShowTemplate(false, FadeTween)
+            Select.Visible = false
+            const Deck = PickedDeck
+            const Card = Picked
+            Picked = nil
+            if (Deck and Card) OpenDeck(Deck, Card)
+            task.wait(0.5)
+            Busy = false
+        }
+    })
+
+    -- The screen goes white and the music out as the character is picked, then the
+    -- white fades off the new character with nothing else left (pickcharacter). The
+    -- server leaves the Menu up as long (server/UIs/Menu CloseMenuAfter)
+    Select.MouseButton1Click:Connect(function() {
+        const Card = Picked
+        if (Busy or Step ~= 2 or not Card) return
+        -- A card whose class is not implemented yet: the server would reject the Spawn
+        if (not ClassesSchema:is(Card.Class)) return
+        Busy = true
+        TweenService:Create(Music, TweenInfo.new(1), { Volume: 0 }):Play()
+        White.BackgroundTransparency = 1
+        White.Visible = true
+        TweenService:Create(White, TweenInfo.new(2), { BackgroundTransparency: 0 }):Play()
+        task.wait(0.5)
+        Send("Spawn", Card.Class)
+        task.wait(1.5)
+        TweenService:Create(White, TweenInfo.new(0.5), { BackgroundTransparency: 1 }):Play()
+        BG.BackgroundTransparency = 1
+        -- Faded out by now. Stopped before what Beat pulses (Gradient, the title) goes, as
+        -- its loop runs for as long as the music plays
+        Music:Stop()
+        for (const Descendant of BG:GetDescendants()) {
+            if (Descendant:IsA("GuiObject") and Descendant ~= White) Descendant:Destroy()
+        }
+        task.wait(0.5)
+        Menu:Destroy()
+    })
+
+    -- The background fades in and the music starts; it stops with the Menu when the
+    -- server takes that away (server/UIs/Menu CloseMenu), and a new Menu starts it again
+    TweenService:Create(BG, TweenInfo.new(0.5), { BackgroundTransparency: 0 }):Play()
+    const Volume = Music.Volume
+    Music.Volume = 0
+    Music.TimePosition = MUSIC_START
+    Music:Play()
+    TweenService:Create(Music, TweenInfo.new(1), { Volume: Volume }):Play()
+    Beat(Menu)
+    task.delay(1, Sparks, Menu)
+
+    ToDefault()
+    Busy = false
+}

@@ -1,0 +1,115 @@
+import { AssetModels } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { InRange, Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FindSpots } from "./BigBlastEffect"
+import { PoseHand, UnposeHand } from "./Hands"
+import { SawAt } from "./SawPath"
+
+-- GTGaster's Integrity (his Integrity page's Saw and Saws, the original's Integrity page) as each
+-- client sees it (server/Skills/GTGaster/Souls). Saw: Hand4 lights blue and comes out in front
+-- of him (by his own client, whose physics the hands are), and one blue saw flies straight out
+-- the way he faces. Saws: Hand1 and Hand7 light blue, and four saws fly out along the world's
+-- axes, each curving round in a circle. The saws (Assets.Models.GTGaster.Saw) spin flat as they
+-- fly; their hits are the server's
+
+const RunService = game:GetService("RunService")
+const Players = game:GetService("Players")
+
+const BLUE = Color3.new(0, 0, 1)
+-- Saw: Hand4's ChargeSpot lit over SAW_LIGHT_TIME, the hand out in front over SAW_POSE_TIME
+-- (Quint Out, as the original's tween) and kept there SAW_POSE_HOLD (seen live,
+-- 2026-12-16)
+const SAW_HAND = 4
+const SAW_LIGHT_TIME = 0.1
+const SAW_POSE_TIME = 0.3
+const SAW_POSE_HOLD = 0.35
+-- Where the hand goes, from the root: 4 studs in front, at its height (seen live)
+const SAW_POSE_AT = Vector3.new(0, 0, -4)
+-- Saws: Hand1's and Hand7's lit over SAWS_LIGHT_TIME, the hands left where they rest
+const SAWS_HANDS = [1, 7]
+const SAWS_LIGHT_TIME = 0.2
+-- Lit ChargeSpots are put out over DARK_TIME as he is let go
+const DARK_TIME = 0.5
+
+-- Each saw spins flat SPIN radians a second (clockwise seen from above), against the way it
+-- flies, and fades out over FADE_TIME from FADE_BEFORE before its end (seen live: 2110 degrees
+-- a second; fading 1.67 s into a 2 s saw, 0.67 s into a 1 s one)
+const SPIN = math.rad(2110)
+const FADE_BEFORE = 0.33
+const FADE_TIME = 0.25
+-- The model's thin side is its X: turned a quarter about its Z, it lies flat
+const LIE_FLAT = CFrame.Angles(0, 0, math.pi / 2)
+
+-- Character's Integrity cast, Id's: started at StartedAt (the server's time), him let go at
+-- Hold from then. Single: Saw's (Hand4 out in front); else Saws' (Hand1 and Hand7 lit). Called
+-- off (SkillCancel) before the saws are out, the hand goes back and the lights go out
+export function PlayIntegrity(Id: number, Character: Model, StartedAt: number, Single: boolean, Hold: number) {
+    const Own = Character == Players.LocalPlayer.Character
+    const Hands = Single ? [SAW_HAND] : SAWS_HANDS
+    const Lit: BasePart[] = []
+    for(const Spot of FindSpots(Character)) {
+        if(not Hands:includes(Spot.Index)) continue
+        Spot.Part.Color = BLUE
+        Tween(Spot.Part, Single ? SAW_LIGHT_TIME : SAWS_LIGHT_TIME, { Transparency: 0 }, Enum.EasingStyle.Quad)
+        Lit:push(Spot.Part)
+    }
+    if(Own and Single) PoseHand(SAW_HAND, StartedAt, SAW_POSE_HOLD, SAW_POSE_AT, SAW_POSE_TIME)
+    let Done = false
+    const Out = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        for(const Part of Lit) {
+            if(Part.Parent ~= nil) Tween(Part, DARK_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
+        }
+    }
+    OnCancel(Id, () => {
+        if(Own and Single) UnposeHand(SAW_HAND)
+        Out()
+    })
+    task.delay(math.max(StartedAt + Hold - workspace:GetServerTimeNow(), 0), Out)
+}
+
+function GetSaw(): BasePart | nil {
+    const Found = AssetModels:FindFirstChild("GTGaster")?:FindFirstChild("Saw")
+    return Found and Found:IsA("BasePart") ? Found : nil
+}
+
+-- One saw, let go at StartedAt (the server's time) from Start the way Heading goes, flying as
+-- SawAt says (Speed, Turn) and gone Life in, Scale as big as the caster
+export function PlayIntegritySaw(Start: Vector3, Heading: Vector3, StartedAt: number, Speed: number, Turn: number, Life: number, Scale: number) {
+    if(not InRange(Start)) return
+    if(workspace:GetServerTimeNow() - StartedAt >= Life) return
+    const Template = GetSaw()
+    if(not Template) return
+    const Saw = Template:Clone()
+    Saw.Anchored = true
+    Saw.CanCollide = false
+    Saw.CanQuery = false
+    Saw.CanTouch = false
+    Saw.Transparency = 0
+    if(Scale ~= 1) Saw.Size = Saw.Size * Scale
+    const Place = (Time: number) => {
+        const [Position, Way] = SawAt(Start, Heading, Speed, Turn, Time)
+        Saw.CFrame = CFrame.lookAt(Position, Position + Way) * CFrame.Angles(0, -SPIN * Time, 0) * LIE_FLAT
+    }
+    Place(math.max(workspace:GetServerTimeNow() - StartedAt, 0))
+    Saw.Parent = MovesFolder
+
+    let Fading = false
+    let Connection: RBXScriptConnection | nil = nil
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        if(Time >= Life) {
+            Connection?:Disconnect()
+            Saw:Destroy()
+            return
+        }
+        Place(Time)
+        if(not Fading and Time >= Life - FADE_BEFORE) {
+            Fading = true
+            Tween(Saw, FADE_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
+        }
+    })
+}

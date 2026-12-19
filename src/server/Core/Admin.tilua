@@ -1,0 +1,547 @@
+import { COMMANDS, FindCommand, STATS, Words } from "../../shared/Admin/Commands"
+import type { CommandSpec } from "../../shared/Admin/Commands"
+import { ClassInfos, Configs, GetPhases, StatScaleOf } from "../../shared/Classes/ClassConfig"
+import type { ConfiguredClass } from "../../shared/Classes/Stats"
+import { ChangePhase, ClearCooldowns, PlayerState, ReturnToMenu, SetPhaseNow, SpawnCharacter } from "./Ingame"
+import type { IngameState } from "./Ingame"
+import { CloseMenuAfter } from "../UIs/Menu"
+import { Kill } from "./Death"
+import { IsDead } from "./Entity"
+import { MoveByServer } from "../Movement/Movement"
+import { FireClient } from "./ClientSend"
+import { IsCreator, IsCreatorUserId, IsPrivateOwner, IsPrivateServer } from "./Creator"
+import { BanFromServer, UnbanFromServer } from "./ServerBans"
+
+-- The command bar on the server (shared/Admin/Commands, client/CommandBar): who may use it, and
+-- what each command does. Every command is checked here, whoever sent it: one who may not use
+-- it is answered nothing at all. Two may: the creator, everywhere, and a private server's
+-- owner, in that server. The creator is the higher of the two, in a private server too: their
+-- bans are the whole game's, and its owner can't kick or ban them
+
+const Players = game:GetService("Players")
+
+-- How far from the one they are put by, tp and bring
+const PUT_DISTANCE = 5
+
+type Output = string[]
+
+-- What the caller may use the command bar as
+type Access = "creator" | "owner"
+
+-- Asked as the creator first, so one who is both is the creator
+function AccessOf(Player: Player): Access | nil {
+    if(IsCreator(Player)) return "creator"
+    if(IsPrivateOwner(Player)) return "owner"
+    return nil
+}
+
+function Fail(Out: Output, Text: string) {
+    Out:push(`! ${Text}`)
+}
+
+-- Who Word names, as Caller says it: me, all, others, or names joined by commas, each a Name or
+-- DisplayName, or the start of one (case ignored). A name matching more than one, or none, is
+-- reported and Out gets why
+function FindPlayers(Caller: Player, Word: string, Out: Output): Player[] | nil {
+    const Lower = Word:lower()
+    const Everyone = Players:GetPlayers()
+    if(Lower == "me") return [Caller]
+    if(Lower == "all") return Everyone
+    if(Lower == "others") return Everyone:filter((Each) => Each ~= Caller)
+    const Found: Player[] = []
+    -- split, not gmatch: tilua compiles this file's gmatch to the raw Luau call, whose items are
+    -- strings, so destructuring them gave nil
+    for(const Part of Lower:split(",")) {
+        if(Part == "") continue
+        if(Part == "me") {
+            if(not Found:includes(Caller)) Found:push(Caller)
+            continue
+        }
+        -- A whole name wins over the start of another
+        let Matches = Everyone:filter((Each) => Each.Name:lower() == Part or Each.DisplayName:lower() == Part)
+        if(Matches.length == 0) {
+            Matches = Everyone:filter((Each) => Each.Name:lower():sub(1, Part.length) == Part or Each.DisplayName:lower():sub(1, Part.length) == Part)
+        }
+        if(Matches.length == 0) {
+            Fail(Out, `No player is called ${Part}`)
+            return nil
+        }
+        if(Matches.length > 1) {
+            Fail(Out, `${Part} could be ${Matches:map((Each) => Each.Name):join(", ")}`)
+            return nil
+        }
+        if(not Found:includes(Matches[1])) Found:push(Matches[1])
+    }
+    return Found
+}
+
+-- The one player Word names
+function FindPlayer(Caller: Player, Word: string, Out: Output): Player | nil {
+    const Found = FindPlayers(Caller, Word, Out)
+    if(not Found) return nil
+    if(Found.length ~= 1) {
+        Fail(Out, `${Word} must be one player`)
+        return nil
+    }
+    return Found[1]
+}
+
+-- The class Word names, case ignored: only one with a Config
+function FindClass(Word: string): ConfiguredClass | nil {
+    const Lower = Word:lower()
+    for(const [Class] of pairs(Configs)) {
+        if((Class as string):lower() == Lower) return Class as ConfiguredClass
+    }
+    return nil
+}
+
+-- A finite number, or nil
+function ReadNumber(Word: string): number | nil {
+    const Value = tonumber(Word)
+    if(Value == nil or Value ~= Value or math.abs(Value) == math.huge) return nil
+    return Value
+}
+
+-- Player's state, playing a live character, else nil and Out says so
+function Ingame(Player: Player, Out: Output): IngameState | nil {
+    const State = PlayerState[Player]
+    const Character = Player.Character
+    if(not State or State.Type ~= "ingame" or not Character or IsDead(Character)) {
+        Fail(Out, `${Player.Name} isn't playing a character`)
+        return nil
+    }
+    return State
+}
+
+function RootOf(Player: Player): BasePart | nil {
+    const Root = Player.Character?:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}
+
+-- Puts Player PUT_DISTANCE in front of Root, facing it, as the server puts a character itself
+function PutBy(Player: Player, State: IngameState, Root: BasePart) {
+    const Own = RootOf(Player)
+    if(not Own) return
+    const Place = (Root.CFrame * CFrame.new(0, 0, -PUT_DISTANCE)).Position
+    const Goal = CFrame.lookAt(Place, Vector3.new(Root.Position.X, Place.Y, Root.Position.Z))
+    MoveByServer(Player, State.Movement, Own, Goal)
+    FireClient(Player, "MovedTo", Goal)
+}
+
+function Help(Word: string | nil, Out: Output) {
+    if(Word ~= nil) {
+        const Spec = FindCommand(Word)
+        if(not Spec) return Fail(Out, `No command is called ${Word}`)
+        Out:push(Spec.Usage)
+        Out:push(`  ${Spec.Description}`)
+        if(Spec.Aliases.length > 0) Out:push(`  Also: ${Spec.Aliases:join(", ")}`)
+        if(Spec.Args:includes("stat")) Out:push(`  Stats: ${table.concat(StatNames(), ", ")}`)
+        return
+    }
+    for(const Spec of COMMANDS) Out:push(`${Spec.Usage}  -  ${Spec.Description}`)
+    Out:push("players: me, all, others, or names (or their start), joined by commas")
+}
+
+function StatNames(): string[] {
+    const Names: string[] = []
+    for(const [Name] of pairs(STATS)) Names:push(Name)
+    Names:sort()
+    return Names
+}
+
+function List(Out: Output) {
+    for(const [_, Each] of ipairs(Players:GetPlayers())) {
+        const State = PlayerState[Each]
+        if(not State or State.Type ~= "ingame") {
+            Out:push(`${Each.Name} (${Each.DisplayName}): menu`)
+            continue
+        }
+        const Stats = State.Stats
+        Out:push(`${Each.Name} (${Each.DisplayName}): ${State.Class} phase ${State.Data.Phase}, HP ${string.format("%.1f", Stats.Health)}/${Stats.MaxHealth}, Mana ${string.format("%.1f", Stats.Mana)}, Ult ${string.format("%.0f", Stats.Ult)}`)
+    }
+}
+
+function Spawn(Targets: Player[], Class: ConfiguredClass, Phase: number, Out: Output) {
+    for(const Target of Targets) {
+        Out:push(`Spawning ${Target.Name} as ${Class} phase ${Phase}`)
+        task.spawn(() => {
+            const State = PlayerState[Target]
+            -- From the menu, the menu goes as the character comes
+            if(State?.Type == "menu") CloseMenuAfter(Target, 0)
+            const Character = SpawnCharacter(Target, Class)
+            if(Character and Phase > 1) SetPhaseNow(Target, Phase)
+        })
+    }
+}
+
+function SetPhase(Targets: Player[], Phase: number, Cutscene: boolean, Out: Output) {
+    for(const Target of Targets) {
+        const State = Ingame(Target, Out)
+        if(not State) continue
+        if(not GetPhases(State.Class)[Phase]) {
+            Fail(Out, `${State.Class} has no phase ${Phase}`)
+            continue
+        }
+        if(State.Data.Phase == Phase) {
+            Fail(Out, `${Target.Name} is in phase ${Phase} already`)
+            continue
+        }
+        if(Cutscene) {
+            task.spawn(() => ChangePhase(Target, Phase))
+            Out:push(`${Target.Name}: phase ${Phase}, with its cutscene`)
+        } else if(SetPhaseNow(Target, Phase)) {
+            Out:push(`${Target.Name}: phase ${Phase}`)
+        } else {
+            Fail(Out, `${Target.Name} is changing phase already`)
+        }
+    }
+}
+
+function SetStat(Targets: Player[], Name: string, Word: string, Out: Output) {
+    const Spec = STATS[Name:lower()]
+    if(not Spec) return Fail(Out, `No stat is called ${Name} (${table.concat(StatNames(), ", ")})`)
+    const IsMax = Word:lower() == "max"
+    const Given = IsMax ? nil : ReadNumber(Word)
+    if(not IsMax and Given == nil) return Fail(Out, `${Word} isn't a number`)
+    if(IsMax and not Spec.Max) return Fail(Out, `${Name} has no max`)
+    if(Given ~= nil and Given < 0) return Fail(Out, "A stat can't go under 0")
+    if(Given ~= nil and Spec.Field == "Health" and Given <= 0) return Fail(Out, "Health 0 is a death: use kill")
+    if(Given ~= nil and Spec.Field == "MaxHealth" and Given <= 0) return Fail(Out, "MaxHealth must be over 0")
+    for(const Target of Targets) {
+        const State = Ingame(Target, Out)
+        if(not State) continue
+        const Stats = State.Stats as any
+        const Value: number = Given ?? Stats[Spec.Max as string]
+        -- Past its max, the max goes up with it
+        if(Spec.Max and Value > Stats[Spec.Max]) Stats[Spec.Max] = Value
+        Stats[Spec.Field] = Value
+        -- A max brought under what it holds brings that down too
+        for(const [_, Other] of pairs(STATS)) {
+            if(Other.Max == Spec.Field and Stats[Other.Field] > Value) Stats[Other.Field] = Value
+        }
+        -- A shown Attack or Defense: the real one is its class's multiple of it
+        if(Spec.Scaled) {
+            const Real = Value * StatScaleOf(ClassInfos[State.Class], State.Data.Phase)[Spec.Scaled]
+            Stats[Spec.Scaled] = Real
+            Out:push(`${Target.Name}: ${Spec.Scaled} ${Value} (real ${Real})`)
+            continue
+        }
+        Out:push(`${Target.Name}: ${Spec.Field} ${Value}`)
+    }
+}
+
+function Refill(Targets: Player[], Out: Output) {
+    for(const Target of Targets) {
+        const State = Ingame(Target, Out)
+        const Character = Target.Character
+        if(not State or not Character) continue
+        const Stats = State.Stats
+        Stats.Health = Stats.MaxHealth
+        Stats.KR = 0
+        Stats.Mana = Stats.MaxMana
+        Stats.Stamina = Stats.MaxStamina
+        Stats.Ult = Stats.MaxUlt
+        Stats.Dodge = Stats.MaxDodge
+        ClearCooldowns(State, Character)
+        Out:push(`${Target.Name}: refilled`)
+    }
+}
+
+function Cooldowns(Targets: Player[], Out: Output) {
+    for(const Target of Targets) {
+        const State = Ingame(Target, Out)
+        const Character = Target.Character
+        if(not State or not Character) continue
+        ClearCooldowns(State, Character)
+        Out:push(`${Target.Name}: cooldowns over`)
+    }
+}
+
+function KillPlayers(Targets: Player[], Out: Output) {
+    for(const Target of Targets) {
+        if(not Ingame(Target, Out)) continue
+        if(Kill(Target.Character)) Out:push(`${Target.Name}: killed`)
+        else Fail(Out, `${Target.Name} can't die now`)
+    }
+}
+
+function ToMenu(Targets: Player[], Out: Output) {
+    for(const Target of Targets) {
+        if(PlayerState[Target]?.Type ~= "ingame") {
+            Fail(Out, `${Target.Name} is in the menu already`)
+            continue
+        }
+        ReturnToMenu(Target)
+        Out:push(`${Target.Name}: menu`)
+    }
+}
+
+-- Each of Targets put by To
+function Teleport(Targets: Player[], To: Player, Out: Output) {
+    const Root = RootOf(To)
+    if(not Ingame(To, Out) or not Root) return
+    let Moved = false
+    for(const Target of Targets) {
+        if(Target == To) continue
+        const State = Ingame(Target, Out)
+        if(not State) continue
+        PutBy(Target, State, Root)
+        Moved = true
+        Out:push(`${Target.Name}: put by ${To.Name}`)
+    }
+    if(not Moved and Out.length == 0) Fail(Out, `No one but ${To.Name} to move`)
+}
+
+-- Someone kick or ban is for: a player here, or for ban a user who need not be
+type Removal = { UserId: number, Name: string, Player?: Player }
+
+function RemovalOf(Player: Player): Removal {
+    return { UserId: Player.UserId, Name: Player.Name, Player: Player }
+}
+
+-- The user Word names, who need not be here: a UserId, or a Name (case ignored), asked of Roblox
+function FindUser(Word: string): Removal | nil {
+    let UserId = ReadNumber(Word)
+    if(UserId == nil) {
+        const Found = pcall(() => Players:GetUserIdFromNameAsync(Word))
+        if(not Found.success) return nil
+        UserId = Found.data
+    }
+    if(UserId ~= math.floor(UserId) or UserId <= 0) return nil
+    const Named = pcall(() => Players:GetNameFromUserIdAsync(UserId))
+    if(not Named.success) return nil
+    return { UserId: UserId, Name: Named.data }
+}
+
+-- Who Word names for ban: as FindPlayers does, but a name no one here has is a user, here or
+-- not (a UserId or a Name). A whole name here wins; the start of one here and a user both
+-- called by it is reported, never guessed, and Out gets why
+function FindRemovals(Caller: Player, Word: string, Out: Output): Removal[] | nil {
+    const Lower = Word:lower()
+    if(Lower == "me" or Lower == "all" or Lower == "others") return FindPlayers(Caller, Word, Out)?:map(RemovalOf)
+    const Everyone = Players:GetPlayers()
+    const Found: Removal[] = []
+    const Add = (Each: Removal) => {
+        if(not Found:some((Other) => Other.UserId == Each.UserId)) Found:push(Each)
+    }
+    for(const Part of Lower:split(",")) {
+        if(Part == "") continue
+        if(Part == "me") {
+            Add(RemovalOf(Caller))
+            continue
+        }
+        const Whole = Everyone:filter((Each) => Each.Name:lower() == Part or Each.DisplayName:lower() == Part or `${Each.UserId}` == Part)
+        if(Whole.length > 1) {
+            Fail(Out, `${Part} could be ${Whole:map((Each) => Each.Name):join(", ")}`)
+            return nil
+        }
+        if(Whole.length == 1) {
+            Add(RemovalOf(Whole[1]))
+            continue
+        }
+        const Starts = ReadNumber(Part) ~= nil ? [] : Everyone:filter((Each) => Each.Name:lower():sub(1, Part.length) == Part or Each.DisplayName:lower():sub(1, Part.length) == Part)
+        if(Starts.length > 1) {
+            Fail(Out, `${Part} could be ${Starts:map((Each) => Each.Name):join(", ")}`)
+            return nil
+        }
+        const User = FindUser(Part)
+        if(Starts.length == 1 and User and User.UserId ~= Starts[1].UserId) {
+            Fail(Out, `${Part} could be ${Starts[1].Name} (here) or ${User.Name} (not here): give the whole name`)
+            return nil
+        }
+        if(Starts.length == 1) Add(RemovalOf(Starts[1]))
+        else if(User) {
+            -- Here after all (a Name since changed): kicked as well
+            const Here = Players:GetPlayerByUserId(User.UserId)
+            Add(Here ? RemovalOf(Here) : User)
+        }
+        else {
+            Fail(Out, `No player or user is called ${Part}`)
+            return nil
+        }
+    }
+    return Found
+}
+
+-- Those of Targets Caller may kick or ban: never themself, and the creator only by a creator.
+-- Out says who is left out
+function Removable(Caller: Player, CallerAccess: Access, Targets: Removal[], Out: Output): Removal[] {
+    const Kept: Removal[] = []
+    for(const Target of Targets) {
+        const Creator = CallerAccess ~= "creator" and (Target.Player ? IsCreator(Target.Player) : IsCreatorUserId(Target.UserId))
+        if(Target.UserId == Caller.UserId) Fail(Out, "You can't kick or ban yourself")
+        else if(Creator) Fail(Out, `${Target.Name} is the game's creator`)
+        else Kept:push(Target)
+    }
+    return Kept
+}
+
+function KickPlayers(Targets: Removal[], Reason: string, Out: Output) {
+    for(const Target of Targets) {
+        if(not Target.Player) continue
+        Out:push(`${Target.Name}: kicked`)
+        Target.Player:Kick(Reason == "" ? "You were kicked" : `You were kicked: ${Reason}`)
+    }
+}
+
+-- The creator's ban is the whole game's, for good, alt accounts too; an owner's is this private
+-- server's alone (server/Core/ServerBans). Those here are kicked; those not are kept out
+function BanPlayers(Caller: Player, CallerAccess: Access, Targets: Removal[], Reason: string, Out: Output) {
+    const Shown = Reason == "" ? "You are banned" : `You are banned: ${Reason}`
+    if(CallerAccess == "creator") {
+        const Names = Targets:map((Each) => Each.Name):join(", ")
+        const Result = pcall(() => Players:BanAsync({
+            UserIds: Targets:map((Each) => Each.UserId),
+            Duration: -1,
+            DisplayReason: string.sub(Shown, 1, 400),
+            PrivateReason: string.sub(`Banned by ${Caller.Name}: ${Reason}`, 1, 1000),
+            ExcludeAltAccounts: false,
+            ApplyToUniverse: true,
+        }))
+        if(Result.success) Out:push(`${Names}: banned from the game`)
+        else Fail(Out, `The ban wasn't taken: ${tostring(Result.data)}`)
+        return
+    }
+    for(const Target of Targets) {
+        const Name = Target.Name
+        if(BanFromServer(Target.UserId)) Out:push(`${Name}: banned from this server`)
+        else Fail(Out, `${Name}: banned until this server closes, but it couldn't be saved`)
+        if(Target.Player?.Parent) Target.Player:Kick(Shown)
+    }
+}
+
+-- Word is a UserId, or the Name of a player who need not be here
+function Unban(CallerAccess: Access, Word: string, Out: Output) {
+    let UserId = ReadNumber(Word)
+    if(UserId == nil) {
+        const Found = pcall(() => Players:GetUserIdFromNameAsync(Word))
+        if(not Found.success) return Fail(Out, `No user is called ${Word}`)
+        UserId = Found.data
+    }
+    if(UserId ~= math.floor(UserId) or UserId <= 0) return Fail(Out, `${Word} isn't a UserId`)
+    if(CallerAccess == "creator") {
+        const Result = pcall(() => Players:UnbanAsync({ UserIds: [UserId], ApplyToUniverse: true }))
+        if(Result.success) Out:push(`${Word}: unbanned from the game`)
+        else Fail(Out, `The unban wasn't taken: ${tostring(Result.data)}`)
+    }
+    if(not IsPrivateServer()) return
+    const Lifted = UnbanFromServer(UserId)
+    if(Lifted == "lifted") Out:push(`${Word}: unbanned from this server`)
+    else if(Lifted == "failed") Fail(Out, `${Word}: this server's ban couldn't be lifted, try again`)
+    else if(CallerAccess == "owner") Fail(Out, `${Word} isn't banned from this server`)
+}
+
+-- Runs Text, a command line, for Caller, and gives back what it says: one line each
+function Run(Caller: Player, CallerAccess: Access, Text: string): Output {
+    const Out: Output = []
+    const List_ = Words(Text)
+    if(List_.length == 0) return Out
+    const Spec: CommandSpec | nil = FindCommand(List_[1])
+    if(not Spec) {
+        Fail(Out, `No command is called ${List_[1]} (help lists them)`)
+        return Out
+    }
+    const Args = List_:slice(2)
+    -- A reason takes every word left
+    const Open = Spec.Args:includes("reason")
+    if(Args.length < Spec.Required or (not Open and Args.length > Spec.Args.length)) {
+        Fail(Out, `Usage: ${Spec.Usage}`)
+        return Out
+    }
+    const Name = Spec.Name
+    if(Name == "help") {
+        Help(Args[1], Out)
+        return Out
+    }
+    if(Name == "list") {
+        List(Out)
+        return Out
+    }
+    -- Its user need not be here
+    if(Name == "unban") {
+        Unban(CallerAccess, Args[1], Out)
+        return Out
+    }
+    -- Its targets need not be here
+    if(Name == "ban") {
+        const Found = FindRemovals(Caller, Args[1], Out)
+        if(not Found) return Out
+        if(Found.length == 0) {
+            Fail(Out, "No one to do it to")
+            return Out
+        }
+        const Kept = Removable(Caller, CallerAccess, Found, Out)
+        if(Kept.length > 0) BanPlayers(Caller, CallerAccess, Kept, Args:slice(2):join(" "), Out)
+        return Out
+    }
+    -- Every other command's first argument is who it is for, here
+    const Targets = FindPlayers(Caller, Args[1], Out)
+    if(not Targets) return Out
+    if(Targets.length == 0) {
+        Fail(Out, "No one to do it to")
+        return Out
+    }
+    if(Name == "spawn") {
+        const Class = FindClass(Args[2])
+        if(not Class) {
+            Fail(Out, `No playable class is called ${Args[2]}`)
+            return Out
+        }
+        const Phase = Args[3] ~= nil ? ReadNumber(Args[3]) : 1
+        if(Phase == nil or Phase ~= math.floor(Phase) or not GetPhases(Class)[Phase]) {
+            Fail(Out, `${Class} has phases 1 to ${GetPhases(Class).length}`)
+            return Out
+        }
+        Spawn(Targets, Class, Phase, Out)
+    } else if(Name == "phase") {
+        const Phase = ReadNumber(Args[2])
+        if(Phase == nil or Phase ~= math.floor(Phase) or Phase < 1) {
+            Fail(Out, `${Args[2]} isn't a phase`)
+            return Out
+        }
+        const Cut = Args[3]?:lower()
+        if(Cut ~= nil and Cut ~= "cut") {
+            Fail(Out, `Usage: ${Spec.Usage}`)
+            return Out
+        }
+        SetPhase(Targets, Phase, Cut == "cut", Out)
+    } else if(Name == "stat") {
+        SetStat(Targets, Args[2], Args[3], Out)
+    } else if(Name == "refill") {
+        Refill(Targets, Out)
+    } else if(Name == "cd") {
+        Cooldowns(Targets, Out)
+    } else if(Name == "kill") {
+        KillPlayers(Targets, Out)
+    } else if(Name == "menu") {
+        ToMenu(Targets, Out)
+    } else if(Name == "tp") {
+        const To = FindPlayer(Caller, Args[2], Out)
+        if(To) Teleport(Targets, To, Out)
+    } else if(Name == "bring") {
+        Teleport(Targets, Caller, Out)
+    } else if(Name == "kick") {
+        const Kept = Removable(Caller, CallerAccess, Targets:map(RemovalOf), Out)
+        if(Kept.length > 0) KickPlayers(Kept, Args:slice(2):join(" "), Out)
+    }
+    return Out
+}
+
+-- A command line from Caller's command bar: run, and its output sent back, only for one who
+-- may use it
+export function RunCommand(Caller: Player, Text: string) {
+    const CallerAccess = AccessOf(Caller)
+    if(not CallerAccess) return
+    let Out: Output
+    try {
+        Out = Run(Caller, CallerAccess, Text)
+    } catch (e) {
+        Out = [`! Failed: ${tostring(e)}`]
+    }
+    if(Out.length > 0) FireClient(Caller, "AdminOutput", Out)
+}
+
+-- Caller's client asking whether to show the command bar: told so only if it may
+export function CheckAccess(Caller: Player) {
+    if(AccessOf(Caller)) FireClient(Caller, "AdminAllowed")
+}

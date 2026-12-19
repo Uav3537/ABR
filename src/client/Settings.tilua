@@ -1,0 +1,347 @@
+import { bridge } from "bridge"
+import { FindPart, FindTemplate, GetHud, HasParts } from "./Hud"
+import { CopySettings, DefaultSettings, MAX_FRIEND_ID, SameSettings, SetMobileSettings } from "../shared/State/SettingsState"
+import type { PlayerSettings } from "../shared/State/SettingsState"
+import { OpenMobileLayoutEditor } from "./MobileLayoutEditor"
+import type { ServerSend } from "../shared/Network/ServerSend"
+import { SetFovEnabled } from "../shared/Camera/Fov"
+import { SetShakeEnabled } from "../shared/Camera/CameraShaker"
+
+-- The settings: the Bar's Settings button (client/Hud) opens a see-through panel in the middle
+-- of the screen, with a slider for each of SLIDERS, from 0 to 1, shown as 0 to 100, then a
+-- checkbox for each of CHECKS. The sliders set the volume of SoundService's SoundGroups (made by
+-- animations/HudSetup, which puts every Sound in one), Theme's and Effects'; the checkboxes turn
+-- the field of view's moving with speed (shared/Camera/Fov) and the camera's shaking
+-- (shared/Camera/CameraShaker) on and off, and on a touch screen, the original's mobile settings
+-- for the touch buttons (shared/Classes/MobileControls): the LMB button in place of a tap in the
+-- world for melee, a swipe in place of the Dash button, a Run button and a Jump button. Under them,
+-- on a touch screen, a row that closes the panel and opens the layout editor (client/
+-- MobileLayoutEditor), whose layout is kept with the rest. Last, a row with a box to type the
+-- original's "Preferred Friend ID" in (FriendId: whose avatar the friend stand-in wears, server/
+-- Core/StandIn; 0 or empty for a friend at random). They start at the defaults (shared/State/SettingsState) and become
+-- what the server has saved as soon as it sends them (ApplySavedSettings). Closing the panel (its
+-- X, or the Settings button again) sends them to the server to keep (server/Core/Settings), if
+-- they changed since they were last sent or loaded.
+--
+-- Built as this module is first required (client/Main imports it for that), in the background
+
+const SoundService = game:GetService("SoundService")
+const UserInputService = game:GetService("UserInputService")
+
+-- How long to wait for the SoundGroups before going without them
+const GROUP_WAIT = 10
+
+type SliderKey = "Theme" | "Effects"
+type CheckKey = "Fov" | "Shake" | "MobileLmb" | "MobileSwipeDash" | "MobileRun" | "MobileJump"
+
+-- In order, top to bottom: what each is, and the name it shows
+const SLIDERS: { Key: SliderKey, Label: string }[] = [
+    { Key: "Effects", Label: "Effects" },
+    { Key: "Theme", Label: "Theme" },
+]
+-- Under the sliders, in order
+-- TouchOnly: shown only on a touch screen, as it does nothing elsewhere
+const CHECKS: { Key: CheckKey, Label: string, TouchOnly?: boolean }[] = [
+    { Key: "Fov", Label: "FOV Effects" },
+    { Key: "Shake", Label: "Camera Shake" },
+    { Key: "MobileLmb", Label: "Mobile LMB Button", TouchOnly: true },
+    { Key: "MobileSwipeDash", Label: "Mobile Swipe Dash", TouchOnly: true },
+    { Key: "MobileRun", Label: "Mobile Run Button", TouchOnly: true },
+    { Key: "MobileJump", Label: "Mobile Jump Button", TouchOnly: true },
+]
+
+const Values: PlayerSettings = DefaultSettings()
+-- What the server has as far as this client knows: the last sent, or what it loaded
+let Kept: PlayerSettings = DefaultSettings()
+-- Each slider's redraw, for when the values change under it
+const Redraws: (() => void)[] = []
+
+-- A fixed send of this module's own (client/Main's rule: never exported)
+const Send: ServerSend = (Type, ...Args) => {
+    bridge.send(Type, ...Args)
+}
+
+let ThemeGroup: SoundGroup | nil = nil
+let EffectsGroup: SoundGroup | nil = nil
+
+-- The SoundGroups' volumes, from Values
+function ApplyVolume() {
+    if(ThemeGroup) ThemeGroup.Volume = Values.Theme
+    if(EffectsGroup) EffectsGroup.Volume = Values.Effects
+}
+
+-- The camera's field of view and shake, and the mobile settings, from Values
+function ApplyToggles() {
+    SetFovEnabled(Values.Fov)
+    SetShakeEnabled(Values.Shake)
+    SetMobileSettings(Values)
+}
+
+-- The settings the server kept for this player (client/Handler, as they join)
+export function ApplySavedSettings(Saved: PlayerSettings) {
+    const From = CopySettings(Saved)
+    Values.Theme = From.Theme
+    Values.Effects = From.Effects
+    Values.Fov = From.Fov
+    Values.Shake = From.Shake
+    Values.MobileLmb = From.MobileLmb
+    Values.MobileSwipeDash = From.MobileSwipeDash
+    Values.MobileRun = From.MobileRun
+    Values.MobileJump = From.MobileJump
+    Values.MobileLayout = From.MobileLayout
+    Values.FriendId = From.FriendId
+    Kept = CopySettings(Saved)
+    ApplyVolume()
+    ApplyToggles()
+    for(const Redraw of Redraws) Redraw()
+}
+
+-- Sends the values to the server to keep, if they changed since it last had them
+function SaveIfChanged() {
+    if(SameSettings(Values, Kept)) return
+    Kept = CopySettings(Values)
+    Send("SaveSettings", Kept)
+}
+
+function FindGroup(Name: string): SoundGroup | nil {
+    const Found = SoundService:WaitForChild(Name, GROUP_WAIT)
+    if(Found and Found:IsA("SoundGroup")) return Found
+    return nil
+}
+
+-- The parts used, found once
+type SettingsParts = {
+    Toggle: GuiButton,
+    Panel: GuiObject,
+    Close: GuiButton,
+    List: GuiObject,
+    Slider: Frame,
+    Check: GuiButton,
+}
+
+const PART_NAMES = ["Toggle", "Panel", "Close", "List", "Slider", "Check"]
+
+function LoadSettings(): SettingsParts | nil {
+    const Gui = GetHud()
+    if(not Gui) return nil
+    const Parts = {
+        Toggle: FindPart<GuiButton>(Gui, ["Bar", "Settings"], "GuiButton"),
+        Panel: FindPart<GuiObject>(Gui, ["Settings"], "GuiObject"),
+        Close: FindPart<GuiButton>(Gui, ["Settings", "Top", "Close"], "GuiButton"),
+        List: FindPart<GuiObject>(Gui, ["Settings", "List"], "GuiObject"),
+        Slider: FindTemplate<Frame>(["Slider"], "Frame"),
+        Check: FindTemplate<GuiButton>(["Check"], "GuiButton"),
+    }
+    return HasParts("Settings", Parts, PART_NAMES) ? Parts as SettingsParts : nil
+}
+
+-- One slider in List for Key: dragged or clicked along its Track, it sets Values[Key]
+function MakeSlider(Parts: SettingsParts, Key: SliderKey, Label: string, Order: number) {
+    const Slider = Parts.Slider:Clone()
+    Slider.Name = Key
+    Slider.LayoutOrder = Order
+    const Name = Slider:FindFirstChild("Label") as TextLabel | nil
+    const Value = Slider:FindFirstChild("Value") as TextLabel | nil
+    const Track = Slider:FindFirstChild("Track") as GuiObject | nil
+    const Fill = Track?:FindFirstChild("Fill") as GuiObject | nil
+    const Knob = Track?:FindFirstChild("Knob") as GuiObject | nil
+    if(not Track) {
+        Slider:Destroy()
+        return
+    }
+    if(Name) Name.Text = Label
+
+    const Draw = () => {
+        const Now = Values[Key]
+        if(Value) Value.Text = tostring(math.round(Now * 100))
+        if(Fill) Fill.Size = UDim2.fromScale(Now, 1)
+        if(Knob) Knob.Position = UDim2.fromScale(Now, 0.5)
+    }
+    -- From where along the Track X (on the screen) is
+    const SetFrom = (X: number) => {
+        const Width = Track.AbsoluteSize.X
+        if(Width <= 0) return
+        Values[Key] = math.clamp((X - Track.AbsolutePosition.X) / Width, 0, 1)
+        ApplyVolume()
+        Draw()
+    }
+
+    -- Held from a press on the Track until it is let go, wherever it goes meanwhile
+    let Held: InputObject | nil = nil
+    const IsPress = (Input: InputObject) => Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch
+    Track.InputBegan:Connect((Input: InputObject) => {
+        if(not IsPress(Input)) return
+        Held = Input
+        SetFrom(Input.Position.X)
+    })
+    UserInputService.InputChanged:Connect((Input: InputObject) => {
+        if(not Held) return
+        const Moved = Input.UserInputType == Enum.UserInputType.MouseMovement
+            ? Held.UserInputType == Enum.UserInputType.MouseButton1
+            : Input == Held
+        if(Moved) SetFrom(Input.Position.X)
+    })
+    UserInputService.InputEnded:Connect((Input: InputObject) => {
+        if(Held and (Input == Held or (IsPress(Input) and Input.UserInputType == Held.UserInputType))) Held = nil
+    })
+
+    Draw()
+    Redraws:push(Draw)
+    Slider.Parent = Parts.List
+}
+
+-- One checkbox in List for Key: clicked anywhere on its row, it turns Values[Key] over. Its
+-- Box's Mark shows while it is on
+function MakeCheck(Parts: SettingsParts, Key: CheckKey, Label: string, Order: number) {
+    const Check = Parts.Check:Clone()
+    Check.Name = Key
+    Check.LayoutOrder = Order
+    const Name = Check:FindFirstChild("Label") as TextLabel | nil
+    const Mark = Check:FindFirstChild("Box")?:FindFirstChild("Mark") as GuiObject | nil
+    if(Name) Name.Text = Label
+
+    const Draw = () => {
+        if(Mark) Mark.Visible = Values[Key]
+    }
+    Check.Activated:Connect(() => {
+        Values[Key] = not Values[Key]
+        ApplyToggles()
+        Draw()
+    })
+
+    Draw()
+    Redraws:push(Draw)
+    Check.Parent = Parts.List
+}
+
+-- A row like a checkbox's, without its box, that closes the panel (Close) and opens the mobile
+-- layout editor. The layout it gives back is kept as the panel's values are
+function MakeLayoutRow(Parts: SettingsParts, Order: number, Close: () => void) {
+    const Row = Parts.Check:Clone()
+    Row.Name = "MobileLayout"
+    Row.LayoutOrder = Order
+    const Name = Row:FindFirstChild("Label") as TextLabel | nil
+    const Box = Row:FindFirstChild("Box") as GuiObject | nil
+    if(Name) Name.Text = "Edit Mobile Controls"
+    if(Box) Box.Visible = false
+    Row.Activated:Connect(() => {
+        Close()
+        OpenMobileLayoutEditor(Values, (Layout) => {
+            Values.MobileLayout = Layout
+            ApplyToggles()
+            SaveIfChanged()
+        })
+    })
+    Row.Parent = Parts.List
+}
+
+-- What was typed as a friend's UserId: a whole number from 0 up, anything else 0
+function ParseFriendId(Text: string): number {
+    const Digits = Text:gsub("%s", "")
+    if(Digits == "" or not Digits:match("^%d+$")) return 0
+    const Id = tonumber(Digits)
+    if(Id == nil or Id > MAX_FRIEND_ID) return 0
+    return Id
+}
+
+-- A row like a checkbox's with a box to type FriendId in, in place of its Box (and as it looks).
+-- What is typed counts as the box loses focus; the panel's closing sends it with the rest
+function MakeFriendRow(Parts: SettingsParts, Order: number) {
+    const Row = Parts.Check:Clone()
+    Row.Name = "FriendId"
+    Row.LayoutOrder = Order
+    Row.AutoButtonColor = false
+    const Name = Row:FindFirstChild("Label") as TextLabel | nil
+    const Box = Row:FindFirstChild("Box") as GuiObject | nil
+    if(Name) Name.Text = "Preferred Friend ID"
+
+    const Input = Instance.new("TextBox")
+    Input.Name = "Input"
+    Input.ClearTextOnFocus = false
+    Input.PlaceholderText = "Random"
+    Input.Text = ""
+    Input.TextXAlignment = Enum.TextXAlignment.Center
+    Input.AnchorPoint = Vector2.new(1, 0.5)
+    Input.Position = UDim2.fromScale(1, 0.5)
+    Input.Size = UDim2.new(0.45, 0, 0, 24)
+    if(Box) {
+        Input.Size = UDim2.new(0.45, 0, Box.Size.Y.Scale, Box.Size.Y.Offset + 4)
+        Input.BackgroundColor3 = Box.BackgroundColor3
+        Input.BackgroundTransparency = Box.BackgroundTransparency
+        Input.BorderSizePixel = 0
+        for(const Child of Box:GetChildren()) {
+            if(Child:IsA("UICorner") or Child:IsA("UIStroke")) Child:Clone().Parent = Input
+        }
+        Box:Destroy()
+    }
+    if(Name) {
+        Input.FontFace = Name.FontFace
+        Input.TextColor3 = Name.TextColor3
+        Input.TextSize = Name.TextSize
+        Name.Size = UDim2.new(0.55, -8, Name.Size.Y.Scale, Name.Size.Y.Offset)
+    }
+    Input.Parent = Row
+
+    const Draw = () => {
+        Input.Text = Values.FriendId > 0 ? string.format("%d", Values.FriendId) : ""
+    }
+    Input:GetPropertyChangedSignal("Text"):Connect(() => {
+        const Digits = Input.Text:gsub("%D", "")
+        if(Digits ~= Input.Text) Input.Text = Digits
+    })
+    Input.FocusLost:Connect(() => {
+        Values.FriendId = ParseFriendId(Input.Text)
+        Draw()
+    })
+    -- Clicking the row anywhere is typing in its box
+    Row.Activated:Connect(() => Input:CaptureFocus())
+
+    Draw()
+    Redraws:push(Draw)
+    Row.Parent = Parts.List
+}
+
+-- Fills in the HUD's settings, for as long as the client runs
+function Start() {
+    -- The volumes, as soon as the groups are there, without waiting for the panel
+    task.spawn(() => {
+        ThemeGroup = FindGroup("Theme")
+        EffectsGroup = FindGroup("Effects")
+        ApplyVolume()
+    })
+
+    const Parts = LoadSettings()
+    if(not Parts) return
+    for(const Child of Parts.List:GetChildren()) {
+        if(Child:IsA("GuiObject")) Child:Destroy()
+    }
+    for(const [i, Entry] of SLIDERS:entries()) MakeSlider(Parts, Entry.Key, Entry.Label, i)
+    for(const [i, Entry] of CHECKS:entries()) {
+        if(Entry.TouchOnly and not UserInputService.TouchEnabled) continue
+        MakeCheck(Parts, Entry.Key, Entry.Label, SLIDERS.length + i)
+    }
+
+    let Open = false
+    let FriendInput: TextBox | nil = nil
+    const SetOpen = (Wanted: boolean) => {
+        if(Open and not Wanted) {
+            -- Closed while it is still being typed: what is typed counts
+            if(FriendInput and FriendInput:IsFocused()) {
+                Values.FriendId = ParseFriendId(FriendInput.Text)
+                FriendInput:ReleaseFocus()
+            }
+            SaveIfChanged()
+        }
+        Open = Wanted
+        Parts.Panel.Visible = Open
+    }
+    if(UserInputService.TouchEnabled) MakeLayoutRow(Parts, SLIDERS.length + CHECKS.length + 1, () => SetOpen(false))
+    MakeFriendRow(Parts, SLIDERS.length + CHECKS.length + 2)
+    FriendInput = Parts.List:FindFirstChild("FriendId")?:FindFirstChild("Input") as TextBox | nil
+    SetOpen(false)
+    Parts.Toggle.Activated:Connect(() => SetOpen(not Open))
+    Parts.Close.Activated:Connect(() => SetOpen(false))
+}
+
+-- In the background: it waits for its assets, and requiring this module must not
+task.spawn(Start)

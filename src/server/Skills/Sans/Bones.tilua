@@ -1,0 +1,267 @@
+import type { OnRelease, SkillContext } from "../Skills"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { PlaySkillAnimation } from "../../Core/Animation"
+import { SansBoneAnimations } from "./Animations"
+import { BoneSettings, FadeBone, FireBone } from "./Bone"
+import { RaiseStaticBones, StaticBoneSettings } from "./StaticBone"
+import { BoneWallSettings, RaiseBoneWall } from "./BoneWall"
+import { BoneBoxSettings, RaiseBoneBox } from "./BoneBox"
+import { BoneStomp, BoneStompSettings } from "./BoneStomp"
+import { IsDead } from "../../Core/Entity"
+import { LiveAim } from "./Aim"
+import { PlaySound } from "../../Core/Sound"
+import { ClassFolder } from "../../../shared/Common/AssetFolders"
+
+-- Sans's Bones page, on the server: one handler per skill, in the page's order (Sans)
+
+
+-- ReplicatedStorage.Assets.Sounds.Classes.Sans.Default.Bones' Name, looked up as it is played
+function BoneSound(Name: string): Sound | nil {
+    const Found = ClassFolder("Sounds", "Sans"):WaitForChild("Bones"):WaitForChild(Name)
+    if(Found and Found:IsA("Sound")) return Found
+    return nil
+}
+
+-- Bones fired one after another for as long as the key is held, until it is let go or
+-- BONE_COUNT are out. Each appears at APPEAR from the caster's root, grows on its way to a
+-- random point above and around it, and flies from there toward the aim
+function Bones1(Context: SkillContext, OnRelease: OnRelease) {
+    -- One every 1/30 s (the original's came 0.033 s apart, the first 0.09 s after the press)
+    const BONE_INTERVAL = 1 / 30
+    const BONE_COUNT = 33
+    -- The caster is stunned this long with each Bone, so it stays stunned while it fires and
+    -- is let go this long after the last
+    const BONE_CASTER_STUN = 0.1
+    -- Its cooldown, set once it stops firing: this much for each Bone it fired
+    const COOLDOWN_PER_BONE = 0.8
+    -- Taken as each Bone is fired, so it is seen going down as it fires. Out of it, it stops
+    const MANA_PER_BONE = 0.3
+    -- In the caster's root's space (X across, Y up, Z back): where each appears, and where
+    -- it fires from. As the original's (tools/MeasureProjectile, 2026-12-05): each appeared 2.5
+    -- studs ahead at the root's height, and rose to 5 to 10 up, 10 to either side, and 2 to 5
+    -- ahead
+    const APPEAR = CFrame.new(0, 0, -2.5)
+    const SPREAD_X = [-10, 10]
+    const SPREAD_Y = [5, 10]
+    const SPREAD_Z = [-5, -2]
+    -- As the original's (tools/MeasureProjectile, 2026-12-05): it rose over 0.25 s (Back,
+    -- Out), waited there until 0.417 s from appearing, and flew 300 studs a second (299.3 to
+    -- 299.8 over its last half) for 1 s, 300 studs from where it rose to, then was gone.
+    -- FadeTime is a placeholder. Damage as the original's bone (decompiled Projectile)
+    const BONE: BoneSettings = {
+        GrowTime: 0.25,
+        HoldTime: 0.167,
+        Speed: 300,
+        Lifetime: 1,
+        FadeTime: 0.2,
+        -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's, as every Sans skill
+        Damage: { Damage: 0.22, KR: true, TrueDamage: true, BreakBlock: false },
+        Stun: 0,
+        -- One dodging it is shoved: moves aside and is stunned besides
+        ShoveDodger: true,
+        -- Each heard where it stops against the map
+        HitSound: BoneSound("BoneHit"),
+    }
+
+    const Character = Context.Character
+    const Own = Character:FindFirstChild("HumanoidRootPart")
+    if(not Own or not Own:IsA("BasePart")) return
+    -- Heard once, from the caster, as it starts
+    const SpawnSound = BoneSound("BoneSpawn")
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    if(SpawnSound and CasterRoot and CasterRoot:IsA("BasePart")) PlaySound(SpawnSound, CasterRoot)
+    let Released = false
+    OnRelease(() => {
+        Released = true
+    })
+
+    -- Interrupted, it stops firing, and every Bone it fired still out fades where it is: watched
+    -- until the last of them would be gone by itself
+    const Watch = WatchInterrupt(Character)
+    const Ids: number[] = []
+    Watch.OnInterrupt(() => {
+        for(const Id of Ids) FadeBone(Id)
+    })
+
+    const Spread = Random.new()
+    const StartedAt = os.clock()
+    let Fired = 0
+    let OutOfMana = false
+    while(not Released and not OutOfMana and Fired < BONE_COUNT and not Watch.Interrupted()) {
+        if(Character.Parent == nil or Own.Parent == nil or IsDead(Character)) return
+        -- As many as are due by now, so a long frame doesn't slow the stream
+        const Due = math.min(math.floor((os.clock() - StartedAt) / BONE_INTERVAL) + 1, BONE_COUNT)
+        while(Fired < Due) {
+            if(not Context.SpendMana(MANA_PER_BONE)) {
+                OutOfMana = true
+                break
+            }
+            Fired += 1
+            const Offset = CFrame.new(
+                Spread:NextNumber(SPREAD_X[1], SPREAD_X[2]),
+                Spread:NextNumber(SPREAD_Y[1], SPREAD_Y[2]),
+                Spread:NextNumber(SPREAD_Z[1], SPREAD_Z[2])
+            )
+            Stun(Character, BONE_CASTER_STUN, true)
+            Ids:push(FireBone(Character, (Own.CFrame * APPEAR).Position, (Own.CFrame * Offset).Position, () => LiveAim(Context), BONE))
+        }
+        task.wait()
+    }
+    task.delay(BONE.GrowTime + BONE.HoldTime + BONE.Lifetime, Watch.Stop)
+    -- Cooldown by how many it fired (until let go or out of bones)
+    Context.SetCooldown(Fired * COOLDOWN_PER_BONE)
+}
+
+-- Static Bones shot up out of the ground in a trail that sets off the way the caster faces
+-- and turns toward the aim as it goes, at most MaxTurn a bone (server/Skills/Sans/StaticBone): aimed ahead
+-- it runs straight, aimed behind it bends round in a U. Measured on the original
+-- (decompiled/SansBo2)
+function Bones2(Context: SkillContext) {
+    const STATIC_BONE: StaticBoneSettings = {
+        -- 26 bones, one a frame at 60 FPS, 2.5 studs apart
+        Count: 26,
+        Interval: 1 / 60,
+        Step: 2.5,
+        -- The turn the path makes once the aim is far to one side: about 10 degrees a bone
+        MaxTurn: 10,
+        -- Up to 4.5 studs either side of the path, 0.3 along it and 0.1 up
+        Spread: 4.5,
+        Jitter: 0.3,
+        Lift: 0.1,
+        Depth: 12,
+        RiseTime: [0.31, 0.39],
+        -- One KR hit a trail, with no stun: the original's dummy took 1 and stayed unstunned
+        -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's, as every Sans skill
+        Damage: { Damage: 1.1, KR: true, TrueDamage: true, BreakBlock: false },
+        Stun: 0,
+        ShoveDodger: false,
+    }
+
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    -- Interrupted, the trail stops where it has got to
+    const Watch = WatchInterrupt(Character)
+    RaiseStaticBones(Character, Root.CFrame, () => LiveAim(Context), STATIC_BONE, Watch)
+    Watch.Stop()
+}
+
+-- A wall of bones that rises in front of the caster and slides off the way it faces (not
+-- toward the mouse), through
+-- everything, hitting each one it passes once (server/Skills/Sans/BoneWall). Used 4 times before its
+-- cooldown (its Config's Uses). Measured on the original (decompiled/SansBo3)
+function Bones3(Context: SkillContext) {
+    const BONE_WALL: BoneWallSettings = {
+        -- Measured on the original (tools/MeasureProjectile, 2026-12-05): its root 9 studs ahead
+        Ahead: 9,
+        -- Its root 4 studs over the ground, risen 11.49 studs over 0.2 s (Quad, Out), setting off
+        -- 0.263 s in (measured again: 0.295 s after it appeared, on the client)
+        Height: 4,
+        Depth: 11.49,
+        RiseTime: 0.2,
+        MoveDelay: 0.263,
+        -- 1.75 studs a frame for 2 s, sinking over 0.2 s (measured again: 105.29 studs a second
+        -- for 1.995 s, 214 studs)
+        Speed: 105,
+        MoveTime: 2,
+        SinkTime: 0.2,
+        -- Placeholders: no hit was measured
+        -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's, as every Sans skill
+        Damage: { Damage: 2.2, KR: true, TrueDamage: true, BreakBlock: false },
+        -- No stun for one hit: only one dodging it is held, by the shove
+        Stun: 0,
+        -- One dodging it is shoved: moves aside and is stunned besides
+        ShoveDodger: true,
+    }
+
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    -- The way the caster faces, as the original: the aim plays no part
+    -- Interrupted, the wall sinks where it is
+    const Watch = WatchInterrupt(Character)
+    RaiseBoneWall(Character, Root.CFrame, Root.Position + Root.CFrame.LookVector, BONE_WALL, Watch)
+    Watch.Stop()
+}
+
+-- Bones shooting up, standing, inside a box on the ground where the caster aims, held
+-- there a while, after a warning: whoever is in it is hit every Interval (server/Skills/Sans/BoneBox). Measured on the original
+-- (decompiled/SansBo4)
+function Bones4(Context: SkillContext) {
+    -- The aim is brought in to this far from the caster along the line to it, as Blaster3's
+    const BONE_BOX_RANGE = 100
+    -- The caster is stunned this long from the moment it is used, before the bones come
+    const BONE_BOX_CASTER_STUN = 0.35
+    const BONE_BOX: BoneBoxSettings = {
+        -- Placeholder: how long the warning shows wasn't measured
+        WarnTime: 0.3,
+        -- The bones sink 0.93 s after they shoot up
+        HoldTime: 1,
+        -- Placeholders: no hit was measured. Whoever stays in it is hit every Interval
+        Interval: 1 / 8,
+        -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's, as every Sans skill
+        Damage: { Damage: 1.1, KR: true, TrueDamage: true, BreakBlock: false },
+        -- Damage alone for one taking it to Health; one dodging it (a miss) is stunned as well.
+        -- Placeholder: longer than Interval, so a dodger is held until the bones sink
+        Stun: 0,
+        ShoveDodger: false,
+        DodgedStun: 0.3,
+    }
+
+    const Character = Context.Character
+    Stun(Character, BONE_BOX_CASTER_STUN, true)
+    -- Interrupted, the bones sink and fade there and then (or, still warning, none come)
+    const Watch = WatchInterrupt(Character)
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const From = Root.Position
+    const ToAim = Context.Aim - From
+    const Aim = ToAim.Magnitude > BONE_BOX_RANGE ? From + ToAim.Unit * BONE_BOX_RANGE : Context.Aim
+    RaiseBoneBox(Character, Aim, Aim - From, BONE_BOX, Watch)
+    Watch.Stop()
+}
+
+-- A bone thrusting up in front of the caster, its model's Hitbox catching at most one. Caught,
+-- they are thrown up, and a Funny Bone thrusts at them once they are up, throwing them on
+-- (server/Skills/Sans/BoneStomp). Caught no one, only the bone comes. Measured on the original
+-- (decompiled/SansBo5)
+function Bones5(Context: SkillContext) {
+    const BONE_STOMP: BoneStompSettings = {
+        Delay: 0.6,
+        -- Laid out by its model (slanted 20 degrees forward, 6 studs ahead), out 9 studs over
+        -- 0.3 s, back 0.366 s in over 0.33 s
+        Thrust: 9,
+        RiseTime: 0.3,
+        SinkAt: 0.366,
+        SinkTime: 0.33,
+        -- 1 KR, breaking a block; one dodging it is shown a miss but thrown all the same (BoneStomp
+        -- Strike). Thrown 60 studs a second along the bone, flying 0.556 s
+        -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's, as every Sans skill
+        Damage: { Damage: 1.1, KR: true, TrueDamage: true, BreakBlock: true },
+        Knockback: { Strength: 60, AirTime: 0.556, SlideDivide: 1.03 },
+        -- 0.551 s in, 31.5 degrees up from the ground ahead, thrust over 0.25 s, faded over 1 s.
+        -- How far it thrusts wasn't measured: a placeholder
+        FunnyAt: 0.551,
+        FunnyAngle: 31.5,
+        FunnyThrust: 15,
+        FunnyTime: 0.25,
+        FunnyFadeTime: 1,
+        -- 1 KR, as the stomp's; thrown 60 studs a second along it, flying 0.38 s, then the fall
+        -- and the slide
+        FunnyDamage: { Damage: 1.1, KR: true, TrueDamage: true, BreakBlock: true },
+        FunnyKnockback: { Strength: 60, AirTime: 0.38, SlideDivide: 1.03 },
+    }
+
+    const Character = Context.Character
+    -- The caster is held from the moment it is used, before the bone comes, until the stomp
+    -- is all over (caught no one, or the Funny Bone's hit), however it ends
+    const ReleaseHold = HoldStun(Character, true)
+    -- Interrupted, the bone goes back in there and then (or, before it comes, none does)
+    const Watch = WatchInterrupt(Character)
+    PlaySkillAnimation(Character, SansBoneAnimations.Stomp)
+    pcall(() => BoneStomp(Character, BONE_STOMP, Watch, Context.Target))
+    ReleaseHold()
+    Watch.Stop()
+}
+
+export const Bones = [Bones1, Bones2, Bones3, Bones4, Bones5] as const

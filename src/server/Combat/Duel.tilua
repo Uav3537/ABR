@@ -1,0 +1,441 @@
+import type { DuelResult } from "../../shared/State/DuelState"
+import type { ConfiguredClass } from "../../shared/Classes/Stats"
+import { DUEL_ID_ATTRIBUTE, DUEL_PLAYERS_ATTRIBUTE, DUEL_TAG, INVITE_TIME, SPECTATING_ATTRIBUTE } from "../../shared/State/DuelState"
+import { GetEntity, IsDead, MarkChanged, OnDied } from "../Core/Entity"
+import { InCutscene } from "../Core/Cutscene"
+import { Judge } from "./PvP"
+import { DropCharacter, IsIngame, PlayerState, ReturnToMenu, SpawnCharacter } from "../Core/Ingame"
+import { MoveByServer } from "../Movement/Movement"
+import { FireClient } from "../Core/ClientSend"
+import { AssetModels } from "../../shared/Common/AssetFolders"
+import { CloseMenu, StartMenu } from "../UIs/Menu"
+
+-- 1v1 challenges between players. A challenges B from the leaderboard (DuelRequest), B is shown
+-- it in their Pro (shared/UIs/Duel) and answers (DuelAnswer), and an accepted one starts the
+-- 1v1 (StartDuel). Nothing the clients send is taken on trust: a challenge is only made, and
+-- only answered, as Invites has it.
+--
+-- A challenge stands for INVITE_TIME, or until it is answered, or either player leaves, goes
+-- back to the menu (EndInvites) or starts a 1v1. Each player has at most MAX_SENT out at once,
+-- and one to each player. Ready, from server/Handler, says whether a player can 1v1 at all
+-- (playing a character). Who is in a 1v1 is their character's Stats.DuelWith.
+--
+-- A player can watch a 1v1 (Spectate, from the leaderboard's Spectate on one of its two): with no
+-- character, a camera only (client/Spectate), kept inside its arena. One playing a character
+-- leaves it as a 1v1 starting does: judged as a death without one (PvP's Judge). Meanwhile they
+-- can't 1v1 or be challenged, and they go back to the menu as it ends or as they leave it
+
+const Workspace = game:GetService("Workspace")
+const Players = game:GetService("Players")
+const CollectionService = game:GetService("CollectionService")
+
+-- Challenges one player may have out at once
+const MAX_SENT = 3
+
+type Invite = {
+    -- The server's time (GetServerTimeNow) it lapses
+    Until: number,
+    -- What lapses it, cancelled if it ends sooner
+    Expire: thread | nil,
+}
+
+-- By whom it was made to, then by whom it was made
+const Invites: { [Player]: { [Player]: Invite } } = {}
+
+-- In a 1v1: their character's Stats say who with (shared/Classes/Stats' DuelWith)
+export function IsDueling(Player: Player): boolean {
+    return GetEntity(Player.Character)?.Stats.DuelWith ~= nil
+}
+
+-- Can 1v1 now: Ready says they can play one, and they're in none
+function Free(Player: Player, Ready: (Player: Player) => boolean): boolean {
+    return Player.Parent == Players and Ready(Player) and not IsDueling(Player) and not IsSpectating(Player)
+}
+
+-- A 1v1 going on, by its number (DUEL_ID_ATTRIBUTE)
+type DuelData = {
+    Id: number,
+    Duelists: Player[],
+    Box: Model,
+    -- What only its two and its spectators keep (shared/Effects/DuelHide): the box, the characters
+    Shown: Instance[],
+    Spectators: Player[],
+    -- The arena's inside, where a spectator's camera is kept: its centre and size
+    Area: CFrame,
+    AreaSize: Vector3,
+    -- In the middle of the arena: the spectators' streaming focus (they have no character)
+    Focus: BasePart,
+    Over: boolean,
+}
+const Duels: { [number]: DuelData } = {}
+
+-- Everything of Duel is kept by its two and its spectators alone, every other client takes it out
+-- of its world (client side: shared/Effects/DuelHide), one who joins later or streams it in again
+-- too. Set again whenever its spectators change
+function ShowTo(Duel: DuelData) {
+    const Viewers = [...Duel.Duelists, ...Duel.Spectators]
+    const Ids = Viewers:map((Player) => tostring(Player.UserId)):join(",")
+    for(const Root of Duel.Shown) {
+        if(Root.Parent == nil) continue
+        Root:SetAttribute(DUEL_PLAYERS_ATTRIBUTE, `,${Ids},`)
+        CollectionService:AddTag(Root, DUEL_TAG)
+    }
+}
+
+-- The arena's walls and ceiling are this thick: the camera stays inside them
+const AREA_WALL_INSET = 22
+-- From the floor's underside to over its top, and down from the ceiling's top
+const AREA_FLOOR_INSET = 9
+const AREA_CEILING_INSET = 32
+-- Parts of the box that are not the arena's floor, walls or ceiling
+const NOT_ARENA: { [string]: boolean } = { Catch: true, P1: true, P2: true }
+
+-- The inside of Box's arena: its floor, walls and ceiling (not the sky around it, nor what
+-- catches a fall far under it), less their thickness. The box is never turned
+function ArenaOf(Box: Model): [CFrame, Vector3] {
+    let Min = Vector3.one * math.huge
+    let Max = -Vector3.one * math.huge
+    for(const [_, Part] of ipairs(Box:GetChildren())) {
+        if(not Part:IsA("BasePart") or NOT_ARENA[Part.Name]) continue
+        const Half = Part.Size / 2
+        Min = Min:Min(Part.Position - Half)
+        Max = Max:Max(Part.Position + Half)
+    }
+    if(Min.X > Max.X) {
+        const [Centre, Size] = Box:GetBoundingBox()
+        return [Centre, Size]
+    }
+    Min = Min + Vector3.new(AREA_WALL_INSET, AREA_FLOOR_INSET, AREA_WALL_INSET)
+    Max = Max - Vector3.new(AREA_WALL_INSET, AREA_CEILING_INSET, AREA_WALL_INSET)
+    return [CFrame.new((Min + Max) / 2), (Max - Min):Max(Vector3.zero)]
+}
+
+-- Player's 1v1 as a spectator (their state's), if any
+function SpectatedBy(Player: Player): DuelData | nil {
+    const State = PlayerState[Player]
+    if(not State or State.Type ~= "spectate") return nil
+    return Duels[State.DuelId]
+}
+
+export function IsSpectating(Player: Player): boolean {
+    return PlayerState[Player]?.Type == "spectate"
+}
+
+-- Player stops being one of Duel's spectators: its things are hidden from them again
+function Detach(Player: Player, Duel: DuelData | nil) {
+    if(Player.Parent ~= nil) {
+        Player.ReplicationFocus = nil
+        Player:SetAttribute(SPECTATING_ATTRIBUTE, nil)
+    }
+    if(not Duel) return
+    const At = Duel.Spectators:indexOf(Player)
+    if(At == nil) return
+    table.remove(Duel.Spectators, At)
+    if(not Duel.Over) ShowTo(Duel)
+}
+
+-- Player watches the 1v1 Target is fighting in, from the menu, from another 1v1 they watch, or
+-- playing a character: that character goes, judged as a death without one, as a 1v1 starting
+-- does (the record goes by its class, so before it goes). Nothing if Target is in none, or Player
+-- is in one, or their character is dying or in a cutscene
+export function Spectate(Player: Player, Target: Player) {
+    if(Player == Target) return
+    const Id = Target:GetAttribute(DUEL_ID_ATTRIBUTE)
+    const Duel = typeof Id == "number" ? Duels[Id as number] : nil
+    if(not Duel or Duel.Over or Duel.Duelists:includes(Player) or IsDueling(Player)) return
+    const State = PlayerState[Player]
+    if(not State) return
+    let ReturnedAt: number | nil = nil
+    if(State.Type == "ingame") {
+        if(not IsIngame(Player) or InCutscene(Player.Character)) return
+        Judge(Player)
+        DropCharacter(Player)
+        -- As back from a character: the menu's checks after go from now
+        ReturnedAt = tick()
+    } else if(State.Type == "spectate") {
+        if(State.DuelId == Duel.Id) return
+        Detach(Player, Duels[State.DuelId])
+        ReturnedAt = State.ReturnedAt
+    } else {
+        ReturnedAt = State.ReturnedAt
+    }
+    PlayerState[Player] = { Type: "spectate", DuelId: Duel.Id, ReturnedAt: ReturnedAt }
+    Duel.Spectators:push(Player)
+    ShowTo(Duel)
+    Player:SetAttribute(SPECTATING_ATTRIBUTE, Duel.Id)
+    Player.ReplicationFocus = Duel.Focus
+    CloseMenu(Player)
+    FireClient(Player, "SpectateStart", Duel.Area, Duel.AreaSize, Duel.Duelists[1], Duel.Duelists[2])
+}
+
+-- Player stops watching (SpectateLeave, or the 1v1 is over): back to the menu
+export function StopSpectate(Player: Player) {
+    const State = PlayerState[Player]
+    if(not State or State.Type ~= "spectate") return
+    Detach(Player, Duels[State.DuelId])
+    PlayerState[Player] = { Type: "menu", ReturnedAt: State.ReturnedAt }
+    FireClient(Player, "SpectateEnd")
+    StartMenu(Player)
+}
+
+-- Duel is over and gone: its box, its spectators sent back to the menu, its number off its two
+function CloseDuel(Duel: DuelData) {
+    if(Duel.Over) return
+    Duel.Over = true
+    Duels[Duel.Id] = nil
+    for(const Player of Duel.Duelists) {
+        if(Player:GetAttribute(DUEL_ID_ATTRIBUTE) == Duel.Id) Player:SetAttribute(DUEL_ID_ATTRIBUTE, nil)
+    }
+    for(const Player of table.clone(Duel.Spectators)) StopSpectate(Player)
+    if(Duel.Box.Parent ~= nil) Duel.Box:Destroy()
+}
+
+Players.PlayerRemoving:Connect((Player) => {
+    for(const [_, Duel] of pairs(Duels)) Detach(Player, Duel)
+})
+
+function SentBy(From: Player): number {
+    let Count = 0
+    for(const [_, Own] of pairs(Invites)) {
+        if(Own[From]) Count++
+    }
+    return Count
+}
+
+-- From's challenge to To ends: To's Pro lets go of it, and From is told Result, if any
+function Drop(To: Player, From: Player, Result?: DuelResult) {
+    const Own = Invites[To]
+    const Invite = Own?.[From]
+    if(not Own or not Invite) return
+    Own[From] = nil
+    if(next(Own) == nil) Invites[To] = nil
+    if(Invite.Expire) task.cancel(Invite.Expire)
+    FireClient(To, "DuelInviteEnded", From)
+    if(Result) FireClient(From, "DuelResult", To, Result)
+}
+
+-- Every challenge Player made or was made: ones to them tell their maker Unavailable
+export function EndInvites(Player: Player) {
+    const From: Player[] = []
+    for(const [Maker] of pairs(Invites[Player] ?? {})) From:push(Maker)
+    for(const Maker of From) Drop(Player, Maker, "Unavailable")
+    const To: Player[] = []
+    for(const [Target, Own] of pairs(Invites)) {
+        if(Own[Player]) To:push(Target)
+    }
+    for(const Target of To) Drop(Target, Player)
+}
+
+-- Starting a 1v1 counts as a death and a new spawn for both, with no death shown: the PvP a
+-- player was in comes to what a death in it would (server/Combat/PvP's Judge: kills, deaths),
+-- then each gets a new character of the class they play, with new stats. Judged first, while
+-- the old characters are still theirs: the record goes by their class. Gives back the two new
+-- characters, already set in DuelWith to each other, or nil if either didn't come (left, or
+-- went elsewhere meanwhile): then neither is in a 1v1
+function Respawn(Challenger: Player, Opponent: Player): [Model, Model] | nil {
+    const Pair = [Challenger, Opponent]
+    const Classes: ConfiguredClass[] = []
+    for(const Player of Pair) {
+        const State = PlayerState[Player]
+        if(not State or State.Type ~= "ingame") return nil
+        Classes:push(State.Class)
+    }
+    for(const Player of Pair) Judge(Player)
+
+    -- Both at once: each waits for its character's appearance
+    const Characters: { [number]: Model | nil } = {}
+    let Waiting = Pair.length
+    for(const [i, Player] of Pair:entries()) {
+        task.spawn(function() {
+            Characters[i] = SpawnCharacter(Player, Classes[i])
+            Waiting--
+        })
+    }
+    while(Waiting > 0) task.wait()
+
+    const A = Characters[1]
+    const B = Characters[2]
+    if(not A or not B) return nil
+    const AData = GetEntity(A)
+    const BData = GetEntity(B)
+    if(not AData or not BData) return nil
+    AData.Stats.DuelWith = Opponent
+    BData.Stats.DuelWith = Challenger
+    MarkChanged(A)
+    MarkChanged(B)
+    return [A, B]
+}
+
+function PlaceCharacter(Player: Player, Character: Model, Goal: CFrame) {
+    const State = PlayerState[Player]
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not State or State.Type ~= "ingame" or not Root or not Root:IsA("BasePart")) return
+    MoveByServer(Player, State.Movement, Root, Goal)
+}
+
+-- The 1v1 itself. Challenger challenged Opponent, who accepted; both are here, playing, and in
+-- no other 1v1, and neither has a challenge left. Respawn gives each a new character, set in
+-- DuelWith to the other: while set, the two hit only each other (CanHit). Whatever ends the 1v1
+-- clears both (and MarkChanged); a death clears it anyway, its stats going with it
+let DuelCount = 1
+function StartDuel(Challenger: Player, Opponent: Player) {
+    const Characters = Respawn(Challenger, Opponent)
+    if(not Characters) return
+    const [ChallengerCharacter, OpponentCharacter] = Characters
+    const DuelBox = AssetModels:WaitForChild("DuelBox"):Clone()
+    DuelBox.Parent = Workspace:WaitForChild("Map"):WaitForChild("DuelBoxes")
+    const Id = DuelCount
+    DuelBox:PivotTo(CFrame.new(10000, 0, 10000 * Id))
+    DuelCount++
+    PlaceCharacter(Challenger, ChallengerCharacter, DuelBox.P1.CFrame * CFrame.new(0, 5, 0))
+    PlaceCharacter(Opponent, OpponentCharacter, DuelBox.P2.CFrame * CFrame.new(0, 5, 0))
+
+    const [Area, AreaSize] = ArenaOf(DuelBox)
+    const Focus = Instance.new("Part")
+    Focus.Name = "SpectateFocus"
+    Focus.Anchored = true
+    Focus.CanCollide = false
+    Focus.CanQuery = false
+    Focus.CanTouch = false
+    Focus.Transparency = 1
+    Focus.Size = Vector3.one
+    Focus.CFrame = Area
+    Focus.Parent = DuelBox
+    const Duel: DuelData = {
+        Id: Id,
+        Duelists: [Challenger, Opponent],
+        Box: DuelBox,
+        Shown: [DuelBox, ChallengerCharacter, OpponentCharacter],
+        Spectators: [],
+        Area: Area,
+        AreaSize: AreaSize,
+        Focus: Focus,
+        Over: false,
+    }
+    Duels[Id] = Duel
+    -- Seen by no one outside it
+    ShowTo(Duel)
+    -- The leaderboard shows Spectate on them
+    Challenger:SetAttribute(DUEL_ID_ATTRIBUTE, Id)
+    Opponent:SetAttribute(DUEL_ID_ATTRIBUTE, Id)
+    -- Over once either character is gone (died and played out, left, back to the menu, or
+    -- respawned): the box goes with it, and its spectators go back to the menu
+    for(const Character of [ChallengerCharacter, OpponentCharacter]) {
+        -- Taken out of the game, destroyed or not (a player leaving may only be parented away)
+        const Watch = Character.AncestryChanged:Connect(() => {
+            if(Character:IsDescendantOf(game)) return
+            Watch:Disconnect()
+            CloseDuel(Duel)
+        })
+    }
+    -- Each locked onto the other from the start (client/Handler waits for the other to stream in)
+    FireClient(Challenger, "ForceLock", Opponent, true)
+    FireClient(Opponent, "ForceLock", Challenger, true)
+}
+
+-- Waited for at most, for a dead Loser's character to go, before the winner goes anyway
+const LOSER_GONE_WAIT = 30
+
+-- Loser died or left: the 1v1 they were in ends at once, and the winner goes back to the menu
+-- (a Loser who died goes by their own death, which ends in the menu). Died, the winner goes
+-- only once Loser's character has gone (its death played out), so both leave together; left,
+-- at once. Kills, deaths and heals are PvP's, as anywhere else (its hits tag as any). Nothing if
+-- Loser was in none
+function EndDuel(Loser: Player, Died: boolean = false) {
+    let Winner: Player | nil = nil
+    for(const Other of Players:GetPlayers()) {
+        if(GetEntity(Other.Character)?.Stats.DuelWith == Loser) {
+            Winner = Other
+            break
+        }
+    }
+    if(not Winner) return
+    -- No longer fighting: the leaderboard shows 1v1 on them again. Its spectators stay until its
+    -- box goes (CloseDuel), the death played out
+    for(const Player of [Loser, Winner]) Player:SetAttribute(DUEL_ID_ATTRIBUTE, nil)
+    const LoserData = GetEntity(Loser.Character)
+    if(LoserData) {
+        LoserData.Stats.DuelWith = nil
+        MarkChanged(Loser.Character)
+    }
+    const Data = GetEntity(Winner.Character)
+    if(Data) {
+        Data.Stats.DuelWith = nil
+        MarkChanged(Winner.Character)
+    }
+    const WinnerCharacter = Winner.Character
+    const LoserCharacter = Loser.Character
+    const Back = () => {
+        -- Still playing the character it won with: not one gone to the menu or respawned meanwhile
+        if(Winner.Parent ~= Players or Winner.Character ~= WinnerCharacter) return
+        -- Dying too (reset after the loser): its own death takes it to the menu. Taken there now,
+        -- its character would go mid-death, still in its cutscene, and its client would keep
+        -- every gui hidden, the menu included (shared/UIs/CutsceneUI)
+        if(IsDead(WinnerCharacter)) return
+        if(PlayerState[Winner]?.Type == "ingame") ReturnToMenu(Winner)
+    }
+    if(not Died or not LoserCharacter) {
+        Back()
+        return
+    }
+    task.spawn(function() {
+        const From = os.clock()
+        while(Loser.Parent == Players and Loser.Character == LoserCharacter and LoserCharacter.Parent ~= nil
+            and os.clock() - From < LOSER_GONE_WAIT) task.wait()
+        Back()
+    })
+}
+
+OnDied((Model) => {
+    const Player = Players:GetPlayerFromCharacter(Model)
+    if(Player) EndDuel(Player, true)
+})
+
+-- From challenges To (DuelRequest)
+export function RequestDuel(From: Player, To: Player, Ready: (Player: Player) => boolean) {
+    if(From == To) return
+    if(not Free(From, Ready) or not Free(To, Ready)) {
+        FireClient(From, "DuelResult", To, "Unavailable")
+        return
+    }
+    -- One to each player: a second one while the first stands changes nothing
+    if(Invites[To]?.[From]) return
+    if(SentBy(From) >= MAX_SENT) {
+        FireClient(From, "DuelResult", To, "TooMany")
+        return
+    }
+    const Invite: Invite = { Until: workspace:GetServerTimeNow() + INVITE_TIME, Expire: nil }
+    Invite.Expire = task.delay(INVITE_TIME, function() {
+        -- Running now: nothing to cancel
+        Invite.Expire = nil
+        Drop(To, From, "Expired")
+    })
+    const Own = Invites[To] ?? {}
+    Invites[To] = Own
+    Own[From] = Invite
+    FireClient(To, "DuelInvite", From, Invite.Until)
+    FireClient(From, "DuelResult", To, "Sent")
+}
+
+-- To answers From's challenge (DuelAnswer). With none standing (lapsed, or never made) nothing
+-- happens
+export function AnswerDuel(To: Player, From: Player, Accepted: boolean, Ready: (Player: Player) => boolean) {
+    if(not Invites[To]?.[From]) return
+    if(not Accepted) {
+        Drop(To, From, "Declined")
+        return
+    }
+    if(not Free(From, Ready) or not Free(To, Ready)) {
+        Drop(To, From, "Unavailable")
+        FireClient(To, "DuelResult", From, "Unavailable")
+        return
+    }
+    Drop(To, From, "Accepted")
+    -- Both are about to be in a 1v1: no other challenge of theirs stands
+    EndInvites(From)
+    EndInvites(To)
+    StartDuel(From, To)
+}
+
+Players.PlayerRemoving:Connect(EndInvites)
+Players.PlayerRemoving:Connect((Player) => EndDuel(Player))

@@ -1,0 +1,57 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import type { AnimationMode, AnimationStart } from "../../shared/Effects/Animations"
+import { FireAll } from "./ClientSend"
+
+-- Animations the server decides, on players' characters and dummies alike. The server plays
+-- none of them: every client is told, with the server's time it started, and plays its own
+-- (shared/Effects/Animations), so each has it in step with what goes with it however late the
+-- packet came. A track the server plays itself would reach each client a ping late, its
+-- changes (a pose held, the next one) each with the ping of that moment
+
+export function PlayAnimation(Character: Model, Anim: Animation, Priority: Enum.AnimationPriority, Fade: number, Mode: AnimationMode, Start: AnimationStart, Speed: number = 1) {
+    FireAll("AnimationPlay", Character, Anim, Priority.Name as AnimationPriorityName, Fade, Mode, Start, workspace:GetServerTimeNow(), Speed)
+}
+
+-- Each of Anims on Character stopped over Fade
+export function StopAnimations(Character: Model, Anims: Animation[], Fade: number) {
+    FireAll("AnimationStop", Character, Anims, Fade)
+}
+
+-- Anim on Character, playing on every client, set going at Speed from TimePosition (seconds into
+-- it) as of now
+export function SetAnimationSpeed(Character: Model, Anim: Animation, Speed: number, TimePosition: number) {
+    FireAll("AnimationSpeed", Character, Anim, Speed, TimePosition, workspace:GetServerTimeNow())
+}
+
+export type AnimationPriorityName = "Idle" | "Movement" | "Action" | "Action2" | "Action3" | "Action4" | "Core"
+
+-- How long a skill's animation takes to come in
+const SKILL_FADE_TIME = 0.1
+
+-- Plays a skill's animation on Character from the start, over whatever it was doing
+export function PlaySkillAnimation(Character: Model, Anim: Animation) {
+    PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, SKILL_FADE_TIME, "None", "Restart")
+}
+
+-- Each Animator's tracks, loaded here only to say how long each is: never played, so nothing
+-- of them replicates. An Animator's entry goes as it is destroyed (InstanceMap)
+const Loaded: { [Animator]: { [Animation]: AnimationTrack } } = InstanceMap()
+
+-- How long Anim is, loaded on Character's Animator the first time. 0 until it has loaded, or
+-- with no Animator. Called early, it is ready by the time it is needed
+export function AnimationLength(Character: Model, Anim: Animation): number {
+    const Humanoid = Character:FindFirstChildOfClass("Humanoid")
+    const Animator = Humanoid?:FindFirstChildOfClass("Animator")
+    if(not Animator) return 0
+    let Tracks = Loaded[Animator]
+    if(not Tracks) {
+        Tracks = {}
+        Loaded[Animator] = Tracks
+    }
+    let Track = Tracks[Anim]
+    if(not Track) {
+        Track = Animator:LoadAnimation(Anim)
+        Tracks[Anim] = Track
+    }
+    return Track.Length
+}

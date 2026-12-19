@@ -1,0 +1,166 @@
+import { YawOf } from "../Common/Math"
+
+const RunService = game:GetService("RunService")
+const UserInputService = game:GetService("UserInputService")
+
+-- Bumped per character, so a new knockback takes over from one still going
+const Ids: { [Model]: number } = {}
+
+-- How far along the push is at U of its time (0 to 1): speed falls in a line to 0
+function Travelled(U: number): number {
+    return 2 * U - U * U
+}
+
+function Begin(Character: Model): number {
+    const Id = (Ids[Character] ?? 0) + 1
+    Ids[Character] = Id
+    return Id
+}
+
+function Valid(Offset: Vector3): boolean {
+    return Offset.X == Offset.X and Offset.Y == Offset.Y and Offset.Z == Offset.Z and Offset.Magnitude > 1e-3
+}
+
+-- How long a turn to face the swinger takes
+const FACE_TIME = 0.05
+-- Like Ids, for the turn: a new one takes over from one still going
+const FaceIds: { [Model]: number } = {}
+
+-- Under a stun a character's facing is held where it was (client/Controller, HoldFacing): its
+-- lock, its controls and its camera don't turn it, so a skill that moves it by where it faces
+-- (Sans's bones) moves it the same way each time. Only a swing's hit turns it then (Face with
+-- Force), and it is held facing the swinger after. The yaw it is held at, by character
+const HeldYaws: { [Model]: number } = {}
+
+-- Holds Character's facing where it is now (or lets it go). Held already, it stays as it was
+export function HoldFacing(Character: Model, Held: boolean) {
+    if(not Held) {
+        HeldYaws[Character] = nil
+        return
+    }
+    if(HeldYaws[Character] ~= nil) return
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(Root and Root:IsA("BasePart")) HeldYaws[Character] = YawOf(Root.CFrame.LookVector)
+}
+
+-- Puts a held character back to the way it is held, each frame. Not while a turn (Face) is
+-- going: that ends by holding it the way it turned to
+export function KeepFacing(Character: Model) {
+    const Yaw = HeldYaws[Character]
+    if(Yaw == nil or FaceIds[Character] ~= nil) return
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    if(math.abs((YawOf(Root.CFrame.LookVector) - Yaw + math.pi) % (2 * math.pi) - math.pi) < 1e-3) return
+    Root.CFrame = CFrame.new(Root.Position) * CFrame.Angles(0, Yaw, 0)
+}
+
+-- Whether nothing but a hit's turn may turn Character now: its facing held, or a turn going.
+-- The lock (Camera's FaceTarget) leaves it alone meanwhile
+export function IsFacingHeld(Character: Model): boolean {
+    return HeldYaws[Character] ~= nil or FaceIds[Character] ~= nil
+}
+
+-- Something else sets which way Character faces every frame, which a turn here would only
+-- fight: this client's lock (Camera's FaceTarget, with AutoRotate off), or shift lock and first
+-- person, where the camera turns it. Each frame the two set it a different way, and the
+-- character was thrown off where it stood
+function IsTurnedElsewhere(Character: Model): boolean {
+    const Humanoid = Character:FindFirstChildOfClass("Humanoid")
+    if(Humanoid and not Humanoid.AutoRotate) return true
+    if(not RunService:IsClient()) return false
+    if(UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter) return true
+    return UserSettings():GetService("UserGameSettings").RotationType == Enum.RotationType.CameraRelative
+}
+
+-- Turns Character round to look at Point over FACE_TIME, the shorter way round, about its root
+-- and only across the ground. Where it stands is read every frame, so a knockback moving it at
+-- the same time goes on. Not while something else turns it (IsTurnedElsewhere): that already
+-- faces it as it wants. Force (a swing's hit): turned all the same, the lock leaving it be while
+-- it turns (IsFacingHeld). Held (HoldFacing), only Force turns it, and it is held the new way
+export function Face(Character: Model, Point: Vector3, Force: boolean = false) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    if(not Force and (HeldYaws[Character] ~= nil or IsTurnedElsewhere(Character))) return
+    const Start = Root.CFrame
+    const Toward = Vector3.new(Point.X, Start.Position.Y, Point.Z) - Start.Position
+    if(Toward.Magnitude < 1e-3) return
+
+    const From = YawOf(Start.LookVector)
+    -- Into -pi..pi, so the turn never goes the long way round
+    const Delta = (YawOf(Toward) - From + math.pi) % (2 * math.pi) - math.pi
+
+    const Id = (FaceIds[Character] ?? 0) + 1
+    FaceIds[Character] = Id
+    const Began = tick()
+    const Connection = RunService.Heartbeat:Connect(function() {
+        if(FaceIds[Character] ~= Id or Character.Parent == nil or Root.Parent ~= Character) {
+            Connection:Disconnect()
+            if(FaceIds[Character] == Id) FaceIds[Character] = nil
+            return
+        }
+        const U = math.min((tick() - Began) / FACE_TIME, 1)
+        -- Eased out, quick at first and settling in
+        const Eased = 1 - (1 - U) * (1 - U)
+        -- The root itself, not the model's pivot: turned about a pivot off the root, it would
+        -- also be moved
+        Root.CFrame = CFrame.new(Root.Position) * CFrame.Angles(0, From + Delta * Eased, 0)
+        if(U >= 1) {
+            Connection:Disconnect()
+            FaceIds[Character] = nil
+            if(HeldYaws[Character] ~= nil) HeldYaws[Character] = From + Delta
+        }
+    })
+}
+
+-- Ends the push and the turn Character is in, if any: a flying knockback (server/Combat/Knockback)
+-- moves it from here on, and the two would fight over where it is
+export function StopPush(Character: Model) {
+    if(Ids[Character] ~= nil) Ids[Character] = Ids[Character] + 1
+    if(FaceIds[Character] ~= nil) FaceIds[Character] = FaceIds[Character] + 1
+}
+
+-- Moved frame by frame, stopping at a wall. Not by a force: the Humanoid holds a character
+-- still against one, so it only moved a little. Entities are passed through
+function ByMove(Character: Model, Id: number, Offset: Vector3, Time: number, Steady: boolean) {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    const Entities = workspace:FindFirstChild("Entities")
+    Params.FilterDescendantsInstances = Entities and [Entities] or [Character]
+    const Unit = Offset.Unit
+
+    const Began = tick()
+    let Done = Vector3.zero
+    const Connection = RunService.Heartbeat:Connect(function() {
+        if(Ids[Character] ~= Id or Character.Parent == nil) {
+            Connection:Disconnect()
+            if(Ids[Character] == Id) Ids[Character] = nil
+            return
+        }
+        const U = math.min((tick() - Began) / Time, 1)
+        const Step = Offset * (Steady ? U : Travelled(U)) - Done
+        const Pivot = Character:GetPivot()
+        if(workspace:Raycast(Pivot.Position, Step + Unit, Params)) {
+            Connection:Disconnect()
+            Ids[Character] = nil
+            return
+        }
+        Character:PivotTo(Pivot + Step)
+        Done += Step
+        if(U >= 1) {
+            Connection:Disconnect()
+            Ids[Character] = nil
+        }
+    })
+}
+
+-- Pushes Character by Offset, in world space (X, Y, Z studs), over Time: fast at first and
+-- slowing to a stop, or Steady, at one speed all the way. Called where the character is
+-- simulated: a player's own on their client, a dummy on the server. Slide is false for Lmb;
+-- true (knocked down, then getting up) is still to be made, and pushes the same for now
+export function Knockback(Character: Model, Offset: Vector3, Time: number, Slide: boolean, Steady: boolean = false) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart") or not Valid(Offset) or not (Time > 0)) return
+    const Id = Begin(Character)
+
+    ByMove(Character, Id, Offset, Time, Steady)
+}

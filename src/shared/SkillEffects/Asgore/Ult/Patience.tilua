@@ -1,0 +1,206 @@
+import { PATIENCE_TIMES, PatienceSlowness, PatienceStory, SOULS } from "../UltTimeline"
+import { EffectsFolder } from "../../../Common/Folders"
+import { PlaySound } from "../../../Common/Sound"
+import { Smooth } from "../../../Common/Math"
+import { SLOW_SATURATION, SLOW_CONTRAST, FindSound, Now, RootOf, PartOf, RopePart, ImpaleBurst, Shake } from "./Common"
+import type { PatienceState, Playing } from "./Common"
+
+-- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Patience's part
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+-- Patience: the rope (a Beam, the soul's colour) from the caster's left hand, this wide, thrown
+-- out in waves this big (studs) that die down as it goes; caught, two rings of it round the one
+-- caught's torso, this big across, this far over and under its middle
+const ROPE_WIDTH = 0.2
+
+const ROPE_WAVE = 2.5
+
+const ROPE_FADE = 0.25
+
+const RING_SIZE = 2.7
+
+const RING_THICK = 0.3
+
+const RING_SPOTS = [0.45, -0.35]
+
+-- How grey and blue the screen gets as time slows (its two's)
+const PATIENCE_TINT = Color3.fromRGB(205, 245, 255)
+
+-- The rope out of the caster's left hand, to a free end at the hand
+function ThrowRope(Patience: PatienceState, Caster: Model) {
+    const Arm = PartOf(Caster, "Left Arm")
+    if(not Arm) return
+    const Hand = Instance.new("Attachment")
+    Hand.Name = "AsgoreUltRope"
+    Hand.Position = Vector3.new(0, -Arm.Size.Y / 2, 0)
+    Hand.Parent = Arm
+    const Tip = RopePart("PatienceRopeTip", Vector3.one * 0.3)
+    Tip.Transparency = 1
+    Tip.CFrame = CFrame.new(Hand.WorldPosition)
+    Tip.Parent = EffectsFolder
+    const End = Instance.new("Attachment")
+    End.Parent = Tip
+    const Rope = Instance.new("Beam")
+    Rope.Name = "PatienceRope"
+    Rope.Attachment0 = Hand
+    Rope.Attachment1 = End
+    Rope.Color = ColorSequence.new(SOULS[4].Color)
+    Rope.LightEmission = 0.6
+    Rope.Transparency = NumberSequence.new(0)
+    Rope.Width0 = ROPE_WIDTH
+    Rope.Width1 = ROPE_WIDTH
+    Rope.Segments = 24
+    Rope.FaceCamera = true
+    Rope.Parent = Tip
+    Patience.Rope = Rope
+    Patience.Hand = Hand
+    Patience.Tip = Tip
+}
+
+-- The rope's end round the one caught: two rings round its torso, the rope tied on there
+function CatchRope(Patience: PatienceState, Target: Model) {
+    const Torso = PartOf(Target, "Torso") ?? RootOf(Target)
+    const Rope = Patience.Rope
+    if(not Torso or not Rope) return
+    const Caught = Instance.new("Attachment")
+    Caught.Name = "AsgoreUltRope"
+    Caught.Parent = Torso
+    Rope.Attachment1 = Caught
+    Rope.Parent = EffectsFolder
+    Patience.Caught = Caught
+    Patience.Tip?:Destroy()
+    Patience.Tip = nil
+    for(const Spot of RING_SPOTS) {
+        const Ring = RopePart("PatienceRing", Vector3.new(RING_THICK, RING_SIZE, RING_SIZE))
+        Ring.Shape = Enum.PartType.Cylinder
+        Ring.Anchored = false
+        Ring.Massless = true
+        Ring.Transparency = 0.2
+        -- The cylinder's length (its X) along the torso's up
+        const Offset = CFrame.new(0, Spot, 0) * CFrame.Angles(0, 0, math.pi / 2)
+        Ring.CFrame = Torso.CFrame * Offset
+        const Weld = Instance.new("Weld")
+        Weld.Part0 = Torso
+        Weld.Part1 = Ring
+        Weld.C0 = Offset
+        Weld.Parent = Ring
+        Ring.Parent = EffectsFolder
+        Patience.Rings:push(Ring)
+    }
+}
+
+-- The rope and its rings fading out and gone
+function DropRope(Patience: PatienceState, Fade: number) {
+    const Rope = Patience.Rope
+    const Rings = Patience.Rings
+    const Attachments = [Patience.Hand, Patience.Caught]
+    const Tip = Patience.Tip
+    Patience.Rope = nil
+    Patience.Hand = nil
+    Patience.Caught = nil
+    Patience.Tip = nil
+    Patience.Rings = []
+    for(const Ring of Rings) TweenService:Create(Ring, TweenInfo.new(Fade), { Transparency: 1 }):Play()
+    const Started = os.clock()
+    const Fading = RunService.RenderStepped:Connect(() => {
+        const Alpha = math.clamp((os.clock() - Started) / math.max(Fade, 1e-3), 0, 1)
+        if(Rope) Rope.Transparency = NumberSequence.new(Alpha)
+    })
+    task.delay(Fade, () => {
+        Fading:Disconnect()
+        Rope?:Destroy()
+        Tip?:Destroy()
+        for(const Ring of Rings) Ring:Destroy()
+        for(const Attachment of Attachments) Attachment?:Destroy()
+    })
+}
+
+-- Patience as everyone sees it, by its own time (PatienceStory)
+export function StepPatience(Play: Playing) {
+    const Patience = Play.Patience
+    if(not Patience) return
+    const Time = PatienceStory(Now() - (Play.StageAt["Patience"] ?? Now()))
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Time < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    const Caster = Play.Find(Play.Caster)
+    const Target = Play.Find(Play.Target)
+    const Torso = PartOf(Target, "Torso") ?? RootOf(Target)
+
+    if(Once("RopeOut", PATIENCE_TIMES.RopeOut) and Caster and Time < PATIENCE_TIMES.Catch) ThrowRope(Patience, Caster)
+    -- Thrown out at it, in waves dying down as it goes
+    const Tip = Patience.Tip
+    const Hand = Patience.Hand
+    const Rope = Patience.Rope
+    if(Tip and Hand and Torso) {
+        const Alpha = math.clamp((Time - PATIENCE_TIMES.RopeOut) / (PATIENCE_TIMES.Catch - PATIENCE_TIMES.RopeOut), 0, 1)
+        Tip.CFrame = CFrame.new(Hand.WorldPosition:Lerp(Torso.Position, 1 - (1 - Alpha) * (1 - Alpha)))
+        if(Rope) {
+            const Wave = ROPE_WAVE * (1 - Alpha) * math.sin(Time * 40)
+            Rope.CurveSize0 = Wave
+            Rope.CurveSize1 = -Wave
+        }
+    }
+    if(Once("Catch", PATIENCE_TIMES.Catch) and Target) {
+        if(not Patience.Rope and Caster) ThrowRope(Patience, Caster)
+        CatchRope(Patience, Target)
+        const Sound = FindSound(["Fire", "Ult", "Rope"])
+        if(Sound and Torso) PlaySound(Sound, Torso.Position)
+    }
+    -- Slack as it stops, then pulled taut
+    if(Patience.Caught and Rope) {
+        const Slack = 1 - Smooth((Time - PATIENCE_TIMES.Catch) / (PATIENCE_TIMES.Pull - PATIENCE_TIMES.Catch))
+        Rope.CurveSize0 = -1.5 * Slack
+        Rope.CurveSize1 = 1.5 * Slack
+    }
+    if(Once("Impale", PATIENCE_TIMES.Impale) and Torso) {
+        const CasterRoot = RootOf(Caster)
+        const Way = CasterRoot ? Torso.Position - CasterRoot.Position : Play.Forward
+        ImpaleBurst(Torso.Position, Way.Magnitude > 1e-3 ? Way.Unit : Play.Forward)
+    }
+    if(Once("RopeGone", PATIENCE_TIMES.RopeGone)) DropRope(Patience, ROPE_FADE)
+}
+
+-- What only its two get: time greyed and blue as it slows, and the camera's shakes
+export function StepPatienceView(Play: Playing) {
+    const Patience = Play.Patience
+    if(not Patience) return
+    const Real = Now() - (Play.StageAt["Patience"] ?? Now())
+    const Time = PatienceStory(Real)
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Time < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    if(Once("ViewKick", PATIENCE_TIMES.Kick)) Shake(2, 0.3)
+    if(Once("ViewCatch", PATIENCE_TIMES.Catch)) Shake(1.5, 0.25)
+    if(Once("ViewImpale", PATIENCE_TIMES.Impale)) Shake(6, 0.7)
+    if(Once("ViewSpin", PATIENCE_TIMES.SpinHit)) Shake(4, 0.5)
+    const Slow = PatienceSlowness(Real)
+    if(Slow > 0) {
+        let Grade = Patience.Grade
+        if(not Grade) {
+            Grade = Instance.new("ColorCorrectionEffect")
+            Grade.Name = "AsgoreUltSlow"
+            Grade.Parent = workspace.CurrentCamera
+            Patience.Grade = Grade
+        }
+        Grade.Saturation = SLOW_SATURATION * Slow
+        Grade.Contrast = SLOW_CONTRAST * Slow
+        Grade.TintColor = Color3.new(1, 1, 1):Lerp(PATIENCE_TINT, Slow)
+    } else if(Patience.Grade) {
+        Patience.Grade:Destroy()
+        Patience.Grade = nil
+    }
+}
+
+-- Everything of Patience taken away, however it ended
+export function EndPatience(Patience: PatienceState) {
+    DropRope(Patience, 0)
+    Patience.Grade?:Destroy()
+    Patience.Grade = nil
+}

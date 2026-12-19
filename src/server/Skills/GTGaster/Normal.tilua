@@ -1,0 +1,448 @@
+import type { OnRelease, SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { CommonFolder, FindClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { HAND_COUNT } from "../../../shared/SkillEffects/GTGaster/Hands"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, IsKnockedBack, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import { Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import type { Interruption } from "../../Combat/Stun"
+import { PlayAnimation } from "../../Core/Animation"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { PlaySound } from "../../Core/Sound"
+import { BringHandsOut, HandsOut } from "./Hands"
+import { FistReach } from "../../../shared/SkillEffects/GTGaster/FistPath"
+import type { FistTimes } from "../../../shared/SkillEffects/GTGaster/FistPath"
+
+-- Every blast of this page (and Souls' Bravery) needs his hands out: one used with them away
+-- brings them out first
+-- (server/Skills/GTGaster/Hands), him held still meanwhile, and only then goes on as it would
+-- (seen live, 2026-12-12: BigBlast's hands lit 0.45 s after the first came out, the rest of
+-- it as ever from there). Whether it may go on: false once he is interrupted or they are put
+-- away meanwhile
+export function WaitForHands(Context: SkillContext, Watch: Interruption): boolean {
+    const Character = Context.Character
+    const Wait = BringHandsOut(Character, Context.Player)
+    if(Wait <= 0) return HandsOut(Character)
+    Stun(Character, Wait, true)
+    return WaitUnlessInterrupted(Wait, Watch) and Character.Parent ~= nil and not IsDead(Character) and HandsOut(Character)
+}
+
+const RunService = game:GetService("RunService")
+
+-- GTGaster's Normal page, on the server (the original's Determination page, renamed): SmallBlast,
+-- BigBlast, Fist and FistDown, wired to the page in its order (GTGaster). Their animations and
+-- sounds are in the page's folders, Assets.Animations/Sounds.Classes.GTGaster.Default.Normal,
+-- looked up as they are played: one Studio doesn't have is left out
+
+function Find(Kind: "Animations" | "Sounds", Name: string): Instance | nil {
+    return FindPath(FindClassFolder(Kind, "GTGaster"), `Normal/${Name}`)
+}
+
+function FindAnimation(Name: string): Animation | nil {
+    const Found = Find("Animations", Name)
+    return Found and Found:IsA("Animation") ? Found : nil
+}
+
+function FindSound(Name: string): Sound | nil {
+    const Found = Find("Sounds", Name)
+    return Found and Found:IsA("Sound") ? Found : nil
+}
+
+-- SmallBlast, measured on the original (live ABL, 2026-12-12, observed/GTGaster/Determination1)
+-- A beam every SHOT_INTERVAL while held, the first at once, as long as uses are left
+const SHOT_INTERVAL = 0.367
+-- Each beam: its hand brought out AHEAD studs in front of him and lit, the beam fired from it
+-- FIRE_DELAY in, the hand going back HAND_HOLD in. The caster is held still CASTER_STUN from each
+const AHEAD = 4
+const FIRE_DELAY = 0.1
+const HAND_HOLD = 0.36
+const CASTER_STUN = 0.355
+-- The beam: LENGTH studs on from the hand, WIDTH across (the original's hitbox, 120 x 5 x 5),
+-- growing out to its length over GROW_TIME and gone BEAM_TIME after it fires. Through the map
+const LENGTH = 120
+const WIDTH = 5
+const GROW_TIME = 0.17
+const BEAM_TIME = 0.38
+-- Whoever is in it is hit every HIT_INTERVAL, the first HIT_INTERVAL after it fires: three times
+-- a beam (seen on the 150DefenseDummy). Damage alone: no stun, no push
+const HIT_INTERVAL = 0.1
+-- 0.6 a hit on the 150DefenseDummy from Attack 80: 0.6 / (80 / 100) * (150 / 100)
+const DAMAGE: DamageInfo = { Damage: 0.5, KR: false, TrueDamage: false, BreakBlock: false }
+-- Mana each beam after the press's takes (the press's is the Config's): 2/3, seen live
+const MANA_AGAIN = 2 / 3
+-- The animation, played once a press, at the original's speed; each beam's sound
+const ANIMATION_SPEED = 0.9
+
+-- One beam's hits: the box from From the way it faces, as long as it has grown, every
+-- HIT_INTERVAL until it is gone
+function BeamHits(Attacker: Model, From: CFrame, FiredAt: number) {
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    let Time = HIT_INTERVAL
+    while(Time < BEAM_TIME) {
+        task.wait(math.max(FiredAt + Time - os.clock(), 0))
+        if(Attacker.Parent == nil or IsDead(Attacker)) return
+        const Reach = LENGTH * math.clamp((os.clock() - FiredAt) / GROW_TIME, 0, 1)
+        Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
+        const Seen: { [Model]: boolean } = {}
+        for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(From * CFrame.new(0, 0, -Reach / 2), Vector3.new(WIDTH, WIDTH, Reach), Params))) {
+            const Victim = GetEntityOf(Part)
+            if(not Victim or Seen[Victim]) continue
+            Seen[Victim] = true
+            const Result = Damage(Attacker, Victim, DAMAGE)
+            -- Blocked, the block takes it; dodged, a dodge (its miss comes off their Dodge)
+            if(Result.Blocked) continue
+            if(Result.Dodged) {
+                PlayDodgeAnimation(Victim)
+            } else {
+                PlayHurtAnimation(Victim)
+                PlayHurtSound(Victim)
+            }
+        }
+        Time += HIT_INTERVAL
+    }
+}
+
+-- One beam from the Hand-th hand, straight the way the caster faces. Interrupted before it
+-- fires, it doesn't
+function Shoot(Character: Model, Root: BasePart, Hand: number, Watch: Interruption) {
+    Stun(Character, CASTER_STUN, true)
+    const From = Root.CFrame * CFrame.new(0, 0, -AHEAD * Character:GetScale())
+    const Id = NewEffectId()
+    FireAll("SmallBlast", Id, Character, Hand, From, workspace:GetServerTimeNow(), FIRE_DELAY, HAND_HOLD, BEAM_TIME, GROW_TIME, LENGTH, WIDTH)
+    task.spawn(() => {
+        if(not WaitUnlessInterrupted(FIRE_DELAY, Watch) or Character.Parent == nil or IsDead(Character)) {
+            CancelEffect(Id)
+            return
+        }
+        const Sound = FindSound("Blast")
+        if(Sound) PlaySound(Sound, Root)
+        BeamHits(Character, From, os.clock())
+    })
+}
+
+-- SmallBlast: while held, a beam from each of his hands in turn, Hand1 to Hand7, straight
+-- ahead of him whatever he aims at. Each beam is a use of its Config's Uses, the hand going by
+-- which: once all seven are gone it stops, and they come back together (server/Handler). A
+-- press fires one even let go at once
+function SmallBlast(Context: SkillContext, OnRelease: OnRelease) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    let Released = false
+    OnRelease(() => {
+        Released = true
+    })
+    const Watch = WatchInterrupt(Character)
+    if(not WaitForHands(Context, Watch)) {
+        Watch.Stop()
+        return
+    }
+    const Anim = FindAnimation("SmallBlast")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", ANIMATION_SPEED)
+
+    const StartedAt = os.clock()
+    let Use: number | nil = Context.Use
+    let Shots = 0
+    while(Use ~= nil) {
+        Shoot(Character, Root, (Use - 1) % HAND_COUNT + 1, Watch)
+        Shots += 1
+        if(not WaitUnlessInterrupted(math.max(StartedAt + Shots * SHOT_INTERVAL - os.clock(), 0), Watch)) break
+        if(Released or Character.Parent == nil or IsDead(Character)) break
+        Use = Context.UseAgain(MANA_AGAIN)
+    }
+    task.delay(FIRE_DELAY, Watch.Stop)
+}
+
+-- BigBlast, measured on the original (live ABL, 2026-12-12, observed/GTGaster/Determination2 and
+-- on the 150DefenseDummy). All seven hands brought out in a ring BIG_AHEAD studs in front of him
+-- as it is pressed (shared/SkillEffects/GTGaster/BigBlastEffect), one wide beam from its middle
+-- BIG_FIRE in, straight the way he faces as it fires (turned or dashed since, from there), the
+-- aim playing no part
+const BIG_AHEAD = 4
+const BIG_FIRE = 1.05
+-- The beam: BIG_LENGTH studs at most (it stops at the first solid thing, as a Blaster's), a
+-- BIG_WIDTH square across (the original's hitbox, 250 x 18 x 18), growing out at BIG_GROW_SPEED
+-- studs a second, and gone BIG_BEAM_TIME after it fires. The hands go back as it goes
+const BIG_LENGTH = 250
+const BIG_WIDTH = 18
+const BIG_GROW_SPEED = 600
+const BIG_BEAM_TIME = 1.72
+-- The caster is held still this long from the press (Stunned, seen live)
+const BIG_CASTER_STUN = 2.51
+-- Whoever is in it is hit every BIG_HIT_INTERVAL, the first BIG_HIT_INTERVAL after it fires,
+-- BIG_HITS times; the last also sends them flying (seen on the 150DefenseDummy: 12 hits, the
+-- 12th with the knockback)
+const BIG_HIT_INTERVAL = 0.1335
+const BIG_HITS = 12
+-- 1.2 a hit on the 150DefenseDummy from Attack 80: 1.2 / (80 / 100) * (150 / 100)
+const BIG_DAMAGE: DamageInfo = { Damage: 1, KR: false, TrueDamage: false, BreakBlock: false }
+-- Each hit's stun, a little over BIG_HIT_INTERVAL, so whoever stays in it is held all through,
+-- dodging or not. Placeholder (the dummy shows no Stunned)
+const BIG_STUN = 0.25
+-- The last hit's knockback along the beam: Vel 3 studs a frame, Linear 0.45 s, slide State 1.03
+-- (seen on the 150DefenseDummy)
+const BIG_KNOCKBACK: KnockbackInfo = { Strength: 180, AirTime: 0.45, SlideDivide: 1.03 }
+-- The animation's speed, as the original's
+const BIG_ANIMATION_SPEED = 0.8
+
+-- The caster's way across the ground: the way it faces, or Fallback (-Z) if it faces straight up
+-- or down
+export function FlatWay(Look: Vector3): Vector3 {
+    const Flat = Look * Vector3.new(1, 0, 1)
+    return Flat.Magnitude > 1e-3 ? Flat.Unit : Vector3.new(0, 0, -1)
+}
+
+-- The beam's hits, from From the way it faces, Length long once grown: BIG_HITS of them, the
+-- last sending whoever it didn't find blocking flying the way it fires
+function BigBeamHits(Attacker: Model, From: CFrame, Length: number, Width: number, FiredAt: number) {
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    for(Hit = 1, BIG_HITS) {
+        task.wait(math.max(FiredAt + Hit * BIG_HIT_INTERVAL - os.clock(), 0))
+        if(Attacker.Parent == nil or IsDead(Attacker)) return
+        const Reach = math.min(Length, BIG_GROW_SPEED * (os.clock() - FiredAt))
+        Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
+        const Seen: { [Model]: boolean } = {}
+        for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(From * CFrame.new(0, 0, -Reach / 2), Vector3.new(Width, Width, Reach), Params))) {
+            const Victim = GetEntityOf(Part)
+            if(not Victim or Seen[Victim]) continue
+            Seen[Victim] = true
+            -- Caught in it, it is pulled out of any knockback it is in, there and then, as by a
+            -- Blaster's beam. Not an invulnerable one: the hit would do nothing to it
+            if(IsKnockedBack(Victim) and not IsInvulnerable(Victim)) CancelKnockback(Victim)
+            const Result = Damage(Attacker, Victim, BIG_DAMAGE)
+            -- Blocked, the block takes it: no hurt, no stun, no knockback
+            if(Result.Blocked) continue
+            -- Dodged, a dodge (its miss comes off their Dodge), but stunned all the same
+            if(Result.Dodged) {
+                PlayDodgeAnimation(Victim)
+            } else {
+                PlayHurtAnimation(Victim)
+                PlayHurtSound(Victim)
+            }
+            if(Hit < BIG_HITS) {
+                Stun(Victim, BIG_STUN)
+            } else {
+                -- Across the ground only: a caster still tilted (just got up from a knockback,
+                -- laid on a slope or against a wall) would else drive them down into the ground,
+                -- where they land at once and only slide off a short way
+                const Way = FlatWay(From.LookVector)
+                Knockback(Victim, Way.X, Way.Y, Way.Z, BIG_KNOCKBACK)
+            }
+        }
+    }
+}
+
+-- BigBlast: all seven hands in a ring in front of him, then one wide beam from it straight the
+-- way he faces as it fires, holding whoever is in it (out of any knockback, a dodge too)
+-- and sending them flying at its end. Interrupted before it fires, it doesn't
+function BigBlast(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Watch = WatchInterrupt(Character)
+    if(not WaitForHands(Context, Watch)) {
+        Watch.Stop()
+        return
+    }
+    Stun(Character, BIG_CASTER_STUN, true)
+    const Anim = FindAnimation("BigBlast")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", BIG_ANIMATION_SPEED)
+
+    const Id = NewEffectId()
+    FireAll("BigBlast", Id, Character, workspace:GetServerTimeNow(), BIG_FIRE + BIG_BEAM_TIME)
+    const Fired = WaitUnlessInterrupted(BIG_FIRE, Watch)
+    Watch.Stop()
+    if(not Fired or Character.Parent == nil or IsDead(Character)) {
+        CancelEffect(Id)
+        return
+    }
+    -- From where he stands and the way he faces as it fires, not as it was pressed: turned or
+    -- dashed meanwhile, it goes from there
+    const From = Root.CFrame * CFrame.new(0, 0, -BIG_AHEAD * Scale)
+    const Width = BIG_WIDTH * Scale
+    const Length = BeamLength(From.Position, From.LookVector, BIG_LENGTH * Scale)
+    FireAll("BigBlastFire", Id, From, workspace:GetServerTimeNow(), Length / BIG_GROW_SPEED, BIG_BEAM_TIME, Length, Width)
+    const Sound = FindSound("BigBlast")
+    if(Sound) PlaySound(Sound, Root)
+    BigBeamHits(Character, From, Length, Width, os.clock())
+}
+
+-- Fist, measured on the original (live ABL, 2026-12-12, on the 150DefenseDummy and the
+-- BlockingDummy). A big hand of its own (Assets.Models.GTGaster.Fist, not one of his seven: it
+-- needs them neither out nor in) comes out FIST_AHEAD studs in front of him as it is pressed,
+-- facing the way he does, the aim playing no part, and punches straight on FIST_DISTANCE studs
+-- over FIST_PUNCH_TIME (the original's tween, Back Out) FIST_WIND in, gone FIST_GONE in
+const FIST_AHEAD = 6.15
+const FIST_WIND = 0.5
+const FIST_PUNCH_TIME = 0.35
+const FIST_DISTANCE = 30
+const FIST_GONE = 0.93
+-- The caster is held still until it punches (Stunned 0.498 s, seen live)
+const FIST_CASTER_STUN = 0.5
+-- Its hitbox, the hand's root (9.88 x 10.04 x 9.37), there from the punch until it goes: whoever
+-- it meets is hit once
+const FIST_SIZE = Vector3.new(9.88, 10.04, 9.37)
+-- 1.2 on the 150DefenseDummy from Attack 80: 1.2 / (80 / 100) * (150 / 100). It breaks a block
+const FIST_DAMAGE: DamageInfo = { Damage: 1, KR: false, TrueDamage: false, BreakBlock: true }
+-- Its knockback, the way the hand punches: Vel 1 stud a frame, Linear 0.49 s, slide State 1.03
+-- (seen on the 150DefenseDummy: 29.5 studs before it fell). Given dodged too, the hit coming off
+-- the miss bar
+const FIST_KNOCKBACK: KnockbackInfo = { Strength: 60, AirTime: 0.5, SlideDivide: 1.03 }
+-- The animation, at the original's speed
+const FIST_ANIMATION_SPEED = 1
+
+-- The punch's hits, from From (where the hand came out, facing the way it punches) at
+-- StartedAt (the server's time): its box swept along the way it has come each frame, until it
+-- goes. Blocked, the block takes it (broken); else hurt, or dodged, and sent flying Way either
+-- way, as Knock says. OnReach is called once, as it first gets all the way. FistDown's too
+function FistHits(Attacker: Model, From: CFrame, Way: Vector3, StartedAt: number, Times: FistTimes, Size: Vector3, Knock: KnockbackInfo, OnReach?: () => void) {
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    const Hit: { [Model]: boolean } = {}
+    let Last = FistReach(Times.Punch, Times)
+    let Reached = false
+    while(true) {
+        RunService.Heartbeat:Wait()
+        if(Attacker.Parent == nil or IsDead(Attacker)) return
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        const Reach = FistReach(Time, Times)
+        const Back = math.min(Last, Reach)
+        const Ahead = math.max(Last, Reach)
+        Last = Reach
+        if(OnReach and not Reached and Reach >= Times.Distance) {
+            Reached = true
+            OnReach()
+        }
+        Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => not Hit[Owner] and not IsDead(Owner) and CanHit(Attacker, Owner))
+        const Box = From * CFrame.new(0, 0, -(Back + Ahead) / 2)
+        for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Box, Size + Vector3.new(0, 0, Ahead - Back), Params))) {
+            const Victim = GetEntityOf(Part)
+            if(not Victim or Hit[Victim]) continue
+            Hit[Victim] = true
+            const Result = Damage(Attacker, Victim, FIST_DAMAGE)
+            if(Result.Blocked) continue
+            if(not Result.Dodged) {
+                PlayHurtAnimation(Victim)
+                PlayHurtSound(Victim)
+            }
+            Knockback(Victim, Way.X, Way.Y, Way.Z, Knock)
+        }
+        if(Time >= Times.Gone) return
+    }
+}
+
+-- A big hand out at From (facing the way it punches) as it is pressed, punching Distance studs
+-- on FIST_WIND in, sending whoever it meets flying Way as Knock says, with the caster held still
+-- and playing AnimName meanwhile. Interrupted before it punches, it goes unthrown. Fist's and
+-- FistDown's. OnReach: as it first gets all the way (FistHits)
+function Punch(Character: Model, From: CFrame, Way: Vector3, Distance: number, AnimName: string, Knock: KnockbackInfo, OnReach?: () => void) {
+    const Scale = Character:GetScale()
+    const Times: FistTimes = { Punch: FIST_WIND, PunchTime: FIST_PUNCH_TIME, Distance: Distance, Gone: FIST_GONE }
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, FIST_CASTER_STUN, true)
+    const Anim = FindAnimation(AnimName)
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", FIST_ANIMATION_SPEED)
+
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("Fist", Id, From, StartedAt, Times.Punch, Times.PunchTime, Times.Distance, Times.Gone, Scale)
+    const Punched = WaitUnlessInterrupted(Times.Punch, Watch)
+    Watch.Stop()
+    if(not Punched or Character.Parent == nil or IsDead(Character)) {
+        CancelEffect(Id)
+        return
+    }
+    FistHits(Character, From, Way, StartedAt, Times, FIST_SIZE * Scale, Knock, OnReach)
+}
+
+-- Fist: a big hand out in front of him, punching straight ahead the way he faced as it was
+-- pressed, sending whoever it meets flying that way
+function Fist(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Way = FlatWay(Root.CFrame.LookVector)
+    const From = CFrame.lookAt(Root.Position, Root.Position + Way) * CFrame.new(0, 0, -FIST_AHEAD * Scale)
+    Punch(Character, From, Way, FIST_DISTANCE * Scale, "Fist", FIST_KNOCKBACK)
+}
+
+-- FistDown, as Fist but from above (live ABL, 2026-12-12 and 2026-12-16, two looks): the hand
+-- comes out DOWN_HEIGHT studs over where he aims (no further than DOWN_RANGE from him), its palm
+-- down and its fingers along the world's +X whichever way he faces or aims (the original's, both
+-- looks), and slams straight down on the same timings until it rests on the ground under it,
+-- its root DOWN_REST over it (seen live: the same height aimed at the ground or 3 studs over it),
+-- breaking a block and knocking whoever it meets as Fist's, but straight down: driven into the
+-- ground where they are, they lie there and get up along the way from him to there.
+-- Not a little of the knock along it: landing with any way across the ground at all slides off
+-- at a stud a frame (server/Combat/Knockback's LAND_SLIDE_SPEED), so only GetupWay turns it
+const DOWN_HEIGHT = 25
+const DOWN_RANGE = 50
+const DOWN_REST = 4.686
+-- Slammed down, it shakes the ground under it whether or not it met anyone: the original's
+-- ground hit (shared/Effects/ImpactEffect, a knockback's landing) and its sounds, heard from the
+-- hand, where the ground is, looked for this far past where he aims (aimed at the air, there may
+-- be none: then the hand goes down to the aim, and nothing shakes)
+const DOWN_GROUND_REACH = 5
+const DOWN_SOUNDS = ["Earthcrumble", "GroundHit2"]
+
+-- What the slam lands on: the map, not the entities or what is made at run time
+export function MapParams(): RaycastParams {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Ignored:push(Entities)
+    Params.FilterDescendantsInstances = Ignored
+    return Params
+}
+
+-- The ground it slams down on (Ground), shaken as a knockback landing on it, heard from Hand
+-- (where the hand rests), with its own slam over it (shared/SkillEffects/GTGaster/FistSlamEffect)
+function SlamGround(Ground: RaycastResult, Hand: Vector3, Scale: number) {
+    const Part = Ground.Instance:IsA("BasePart") ? Ground.Instance : nil
+    const Where = CFrame.lookAt(Ground.Position, Ground.Position + Ground.Normal)
+    FireAll("KnockbackImpact", "Ground", Where, Part)
+    FireAll("FistSlam", Where, Scale, Part)
+    const Sounds = CommonFolder("Sounds")
+    for(const Name of DOWN_SOUNDS) {
+        const Sound = Sounds:FindFirstChild(Name)
+        if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Hand)
+    }
+}
+
+-- FistDown: a big hand over where he aims, slamming straight down onto the ground and sending
+-- whoever it meets down with it
+function FistDown(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Offset = Context.Aim - Root.Position
+    const Range = DOWN_RANGE * Scale
+    const Spot = Offset.Magnitude > Range ? Root.Position + Offset.Unit * Range : Context.Aim
+    const Across = (Spot - Root.Position) * Vector3.new(1, 0, 1)
+    const Way = Across.Magnitude > 1e-3 ? Across.Unit : FlatWay(Root.CFrame.LookVector)
+    const Height = DOWN_HEIGHT * Scale
+    const Top = Spot + Vector3.new(0, Height, 0)
+    -- Down onto the ground under it, or to the aim with none
+    const Ground = workspace:Raycast(Top, Vector3.new(0, -(Height + DOWN_GROUND_REACH * Scale), 0), MapParams())
+    const Bottom = Ground ? Ground.Position.Y + DOWN_REST * Scale : Spot.Y
+    const Distance = math.max(Top.Y - Bottom, 0)
+    const Knock: KnockbackInfo = { Strength: FIST_KNOCKBACK.Strength, AirTime: FIST_KNOCKBACK.AirTime, SlideDivide: FIST_KNOCKBACK.SlideDivide, GetupWay: Way }
+    const From = CFrame.lookAt(Top, Top - Vector3.yAxis, Vector3.xAxis)
+    const Rest = Vector3.new(Top.X, Bottom, Top.Z)
+    Punch(Character, From, Vector3.new(0, -1, 0), Distance, "FistDown", Knock, Ground ? () => SlamGround(Ground, Rest, Scale) : nil)
+}
+
+export { SmallBlast, BigBlast, Fist, FistDown }

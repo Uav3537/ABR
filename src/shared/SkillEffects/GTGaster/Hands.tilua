@@ -1,0 +1,145 @@
+-- Where GTGaster's seven hands float, as the original's (its Controller's Module, default skin):
+-- in a half circle over his back, each bobbing on its own. The hands are held to attachments
+-- on his root (server/Skills/GTGaster/Hands); his own client moves those every frame here, and
+-- the hands' physics, his client's, follows them. Anyone else's stay at rest (HandRest)
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+export const HAND_COUNT = 7
+-- On the character while its hands are out (server/Skills/GTGaster/Hands)
+export const HANDS_OUT_ATTRIBUTE = "HandsOut"
+
+-- How far each hand's bob is behind, by its place: the outer ones the most (the original's t3)
+const BOB_OFFSET = [0.6, 0.4, 0.2, 0, 0.2, 0.4, 0.6]
+
+-- The attachment on the root the Index-th hand is held to
+export function HandAttachmentName(Index: number): string {
+    return `GasterHand${Index}`
+}
+
+-- The Index-th hand's place from the root, at rest: the original's half circle 3.5 wide and 4
+-- high, its middle 0.65 up and 0.75 behind the root
+export function HandRest(Index: number): CFrame {
+    const Angle = -math.pi / 2 + (Index - 1) * math.pi / 6
+    return CFrame.new(0, 0.65, 0.75) * CFrame.new(math.sin(Angle) * 3.5, math.cos(Angle) * 4, 0)
+}
+
+-- Its bob at Time (the original's: tick())
+function Bob(Index: number, Time: number): CFrame {
+    return CFrame.new(
+        math.sin((Time + Index) * 2) * 0.04,
+        math.cos(Time + BOB_OFFSET[Index]) * 0.4,
+        math.sin(Time + Index) * 0.1
+    )
+}
+
+-- A hand of this client's own brought out in front of him (PoseHand), by its index: the
+-- server's times it went out and comes back, where it goes from the root, and how it gets there
+type Pose = { From: number, Until: number, At: Vector3, InTime: number, Ease: (Alpha: number) => number }
+const Poses: { [number]: Pose } = {}
+-- Where a hand brought out goes, from the root: 4 studs in front, at its height, facing as it
+-- does (seen live, SmallBlast); getting there over POSE_IN_TIME (the original's tween, Quint Out)
+const POSE_FORWARD = Vector3.new(0, 0, -4)
+const POSE_IN_TIME = 0.2
+
+-- Quint, Out
+function EaseOut(Alpha: number): number {
+    return 1 - (1 - math.clamp(Alpha, 0, 1)) ^ 5
+}
+
+-- Quad, Out
+export function QuadOut(Alpha: number): number {
+    return 1 - (1 - math.clamp(Alpha, 0, 1)) ^ 2
+}
+
+-- The Index-th hand of this client's own character brought out in front of him, from the
+-- server's time From for HoldTime: then back where it rests. At is where it goes from the root
+-- (unscaled), getting there over InTime as Ease goes; SmallBlast's by default. One brought out
+-- again meanwhile starts over
+export function PoseHand(Index: number, From: number, HoldTime: number, At: Vector3 = POSE_FORWARD, InTime: number = POSE_IN_TIME, Ease: (Alpha: number) => number = EaseOut) {
+    Poses[Index] = { From: From, Until: From + HoldTime, At: At, InTime: InTime, Ease: Ease }
+}
+
+-- The Index-th hand put back where it rests at once, if it is brought out
+export function UnposeHand(Index: number) {
+    Poses[Index] = nil
+}
+
+-- A hand of this client's own sent off to a place in the world (PlaceHand), by its index: the
+-- server's times it goes and comes back, where it appears (Start, a CFrame in the world, facing
+-- as the hand does) and where it moves on to (To) over InTime as Ease goes. Moved: whether it
+-- has been put at Start yet
+type Placement = { From: number, Until: number, Start: CFrame, To: CFrame, InTime: number, Ease: (Alpha: number) => number, Moved: boolean }
+const Placements: { [number]: Placement } = {}
+-- Hands to be put straight back where they rest, by index (their placement over)
+const SnapBack: { [number]: boolean } = {}
+
+-- The Index-th hand of this client's own character sent off into the world, from the server's
+-- time From for HoldTime: put at Start there and then (not flown there), moving on to To over
+-- InTime as Ease goes, staying there however he moves; then put straight back where it rests.
+-- Over PoseHand while it lasts
+export function PlaceHand(Index: number, From: number, HoldTime: number, Start: CFrame, To: CFrame, InTime: number, Ease: (Alpha: number) => number = QuadOut) {
+    Placements[Index] = { From: From, Until: From + HoldTime, Start: Start, To: To, InTime: InTime, Ease: Ease, Moved: false }
+}
+
+-- The Index-th hand put straight back where it rests at once, if it is sent off
+export function UnplaceHand(Index: number) {
+    if(Placements[Index] and Placements[Index].Moved) SnapBack[Index] = true
+    Placements[Index] = nil
+}
+
+-- Character's Index-th hand put at World there and then, still (this client's physics)
+function MoveHand(Character: Model, Index: number, World: CFrame) {
+    const HandRoot = Character:FindFirstChild("GasterHands")?:FindFirstChild(`Hand${Index}`)?:FindFirstChild("HumanoidRootPart")
+    if(not HandRoot or not HandRoot:IsA("BasePart")) return
+    HandRoot.CFrame = World
+    HandRoot.AssemblyLinearVelocity = Vector3.zero
+    HandRoot.AssemblyAngularVelocity = Vector3.zero
+}
+
+
+-- Every frame, this client's own character's hands bob where they rest, while they are out,
+-- but for one brought out in front (PoseHand) or sent off into the world (PlaceHand)
+export function StartHandsLoop() {
+    RunService.Heartbeat:Connect(function() {
+        const Character = Players.LocalPlayer.Character
+        if(not Character or Character:GetAttribute(HANDS_OUT_ATTRIBUTE) ~= true) return
+        const Root = Character:FindFirstChild("HumanoidRootPart")
+        if(not Root or not Root:IsA("BasePart")) return
+        const Time = tick()
+        const Now = workspace:GetServerTimeNow()
+        -- A scaled character's hands rest as far out as it is scaled
+        const Scale = Character:GetScale()
+        for(i = 1, HAND_COUNT) {
+            const Attachment = Root:FindFirstChild(HandAttachmentName(i))
+            if(not Attachment or not Attachment:IsA("Attachment")) continue
+            const Placed = Placements[i]
+            if(Placed and Now >= Placed.Until) {
+                Placements[i] = nil
+                if(Placed.Moved) SnapBack[i] = true
+            } elseif(Placed and Now >= Placed.From) {
+                -- Held to a CFrame in the world, as seen from the root as it is now
+                const World = Placed.Start:Lerp(Placed.To, Placed.Ease((Now - Placed.From) / Placed.InTime))
+                Attachment.CFrame = Root.CFrame:ToObjectSpace(World)
+                if(not Placed.Moved) {
+                    Placed.Moved = true
+                    MoveHand(Character, i, World)
+                }
+                continue
+            }
+            let At = (HandRest(i) * Bob(i, Time)).Position
+            const Pose = Poses[i]
+            if(Pose and Now >= Pose.Until) {
+                Poses[i] = nil
+            } elseif(Pose and Now >= Pose.From) {
+                At = At:Lerp(Pose.At, Pose.Ease((Now - Pose.From) / Pose.InTime))
+            }
+            Attachment.CFrame = CFrame.new(At * Scale)
+            if(SnapBack[i]) {
+                SnapBack[i] = nil
+                MoveHand(Character, i, Root.CFrame * Attachment.CFrame)
+            }
+        }
+    })
+}

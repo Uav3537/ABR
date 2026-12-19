@@ -1,0 +1,102 @@
+import { Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { HAND_COUNT, PoseHand, QuadOut, UnposeHand } from "./Hands"
+import { DrawBeam } from "./SmallBlastEffect"
+
+-- GTGaster's BigBlast as each client sees it (server/Skills/GTGaster/Normal). All seven
+-- hands are brought out in a ring in front of him (by his own client, whose physics the hands
+-- are), their ChargeSpots lit red and their cores let off as they charge; then one wide beam is
+-- fired from the ring's middle where he stands and faces as it fires, drawn as SmallBlast's (the
+-- original's EffectsModule.beameffect). Its hits are the server's
+
+const Players = game:GetService("Players")
+
+const RED = Color3.fromRGB(255, 0, 0)
+-- The ring, as the original's (seen live, 2026-12-12): RING_RADIUS round a middle RING_FORWARD
+-- studs in front of the root at its height, Hand7 at the bottom and the rest a seventh of a turn
+-- apart, Hand1 next to it on his left. Each hand getting there over POSE_IN_TIME, Quad Out, and
+-- its ChargeSpot lit as long, as the original's tweens
+const RING_RADIUS = 2
+const RING_FORWARD = 4
+const POSE_IN_TIME = 0.35
+-- The ChargeSpots put out once the hands go back, as the original's
+const DARK_TIME = 0.35
+
+-- Where the Index-th hand goes in the ring, from the root
+export function RingPosition(Index: number): Vector3 {
+    const Angle = Index * 2 * math.pi / HAND_COUNT
+    return Vector3.new(-RING_RADIUS * math.sin(Angle), -RING_RADIUS * math.cos(Angle), -RING_FORWARD)
+}
+
+-- Every ChargeSpot of Character's hands, with its core, where it has them. Bravery's too
+-- (BraveryEffect)
+export type Spot = { Index: number, Part: BasePart, Core: ParticleEmitter | nil }
+export function FindSpots(Character: Model): Spot[] {
+    const Spots: Spot[] = []
+    const Hands = Character:FindFirstChild("GasterHands")
+    if(not Hands) return Spots
+    for(i = 1, HAND_COUNT) {
+        const Part = Hands:FindFirstChild(`Hand${i}`)?:FindFirstChild("ChargeSpot")
+        if(not Part or not Part:IsA("BasePart")) continue
+        const Core = Part:FindFirstChild("BeamFireCenter")?:FindFirstChild("Core")
+        Spots:push({ Index: i, Part: Part, Core: Core and Core:IsA("ParticleEmitter") ? Core : nil })
+    }
+    return Spots
+}
+
+-- A BigBlast charging on this client, by its id, until the server fires it (FireBigBlast)
+const Charging: { [number]: () => void } = {}
+
+-- Character's BigBlast, Id's, charging: started at StartedAt (the server's time), its hands
+-- going back at Hold from then. Where the beam goes is only known as it fires, where he stands
+-- and faces then (FireBigBlast). Called off (SkillCancel) before it fires, the hands go back
+export function PlayBigBlast(Id: number, Character: Model, StartedAt: number, Hold: number) {
+    const Own = Character == Players.LocalPlayer.Character
+    const Spots = FindSpots(Character)
+    if(Own) {
+        for(i = 1, HAND_COUNT) PoseHand(i, StartedAt, Hold, RingPosition(i), POSE_IN_TIME, QuadOut)
+    }
+    for(const Spot of Spots) {
+        Spot.Part.Color = RED
+        Tween(Spot.Part, POSE_IN_TIME, { Transparency: 0 }, Enum.EasingStyle.Quad)
+        if(Spot.Core) Spot.Core.Enabled = true
+    }
+
+    let Cancelled = false
+    const CoresOff = () => {
+        for(const Spot of Spots) {
+            if(Spot.Core) Spot.Core.Enabled = false
+        }
+    }
+    const Darken = () => {
+        for(const Spot of Spots) {
+            if(Spot.Part.Parent ~= nil) Tween(Spot.Part, DARK_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
+        }
+    }
+    Charging[Id] = CoresOff
+    OnCancel(Id, () => {
+        Cancelled = true
+        Charging[Id] = nil
+        CoresOff()
+        if(Own) {
+            for(i = 1, HAND_COUNT) UnposeHand(i)
+        }
+        Darken()
+    })
+    task.delay(math.max(StartedAt + Hold - workspace:GetServerTimeNow(), 0), () => {
+        Charging[Id] = nil
+        ClearCancel(Id)
+        if(not Cancelled) Darken()
+    })
+}
+
+-- Id's BigBlast firing at FiredAt (the server's time): its cores let off, and the beam drawn
+-- from From the way it faces, as SmallBlast's: Length long once grown over Grow, Width across,
+-- lasting Beam
+export function FireBigBlast(Id: number, From: CFrame, FiredAt: number, Grow: number, Beam: number, Length: number, Width: number) {
+    const CoresOff = Charging[Id]
+    Charging[Id] = nil
+    ClearCancel(Id)
+    CoresOff?.()
+    DrawBeam(From, FiredAt, { Fire: 0, Hold: Beam, Beam: Beam, Grow: Grow }, Length, Width)
+}

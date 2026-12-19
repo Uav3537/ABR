@@ -1,0 +1,700 @@
+import { Blaster4Times as Times, BARRAGE, BARRAGE_LENGTH, BARRAGE_SIZE, BarrageAt, BLASTER4_LINES, BLASTER4_TYPE_TIME, LIFT_BACK, LIFT_FIRST, LIFT_SPEED, LIFT_UP, MOUNT_SIZE, ToCutscene } from "./Blaster4Timeline"
+import { MakePoser, MakeTargetHead } from "./Blaster4Poses"
+import { PlayBlaster } from "./BlasterEffect"
+import { BeamAxis, BeamLength, BeamMouth } from "./BlasterBeam"
+import { CloneStandIn, CloseScreen, FlashScreen, IsViewer, OpenScreen, PlayEncounter, PlayFlat, SetBlack, TakeCamera } from "../../Effects/Cutscene"
+import type { CutsceneScreen } from "../../Effects/Cutscene"
+import { Chunks, PlayImpactEffect } from "../../Effects/ImpactEffect"
+import { InRange, Tween } from "../../Effects/EffectParts"
+import { OnCancel, ClearCancel } from "../Common/Cancels"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+import type { Shake as CameraShake } from "../../Camera/CameraShaker"
+import { EffectsFolder, MovesFolder, RuntimeFolders } from "../../Common/Folders"
+import { PlaySound } from "../../Common/Sound"
+import { ClassFolder, Assets } from "../../Common/AssetFolders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+
+-- Sans's Ult Blaster (Blaster4) as each client sees it. The server holds the caster and the
+-- target, hides the caster, and deals the damage; everything shown is made here, the caster's
+-- R15 stand-in too (cloned from ReplicatedStorage.StandIns, where the server keeps it; posed by
+-- Blaster4Poses), on the cutscene's own clock (Blaster4Timeline), so the slow motion slows all of it.
+-- Everyone sees the stand-in, the Blasters, the beams and their impact; the caster and the target
+-- alone also get the camera (SHOTS: one a cut, as the animation it is taken from has them), the black
+-- screens, the dusk, the grade, the flashes and the shakes. He is always seen looking to the right of
+-- the picture and the target to the left, so the two face each other from shot to shot
+
+const RunService = game:GetService("RunService")
+const Debris = game:GetService("Debris")
+const Lighting = game:GetService("Lighting")
+
+const SansSounds = ClassFolder("Sounds", "Sans")
+const BlasterSounds = SansSounds:WaitForChild("Blasters")
+const FireSound = BlasterSounds:WaitForChild<Sound>("Fire")
+const BlingSound = BlasterSounds:WaitForChild<Sound>("Bling")
+const SnapSound = SansSounds:WaitForChild("Telekinesis"):WaitForChild<Sound>("Snap")
+const BlasterTemplate = Assets:WaitForChild("Models"):WaitForChild("Sans"):WaitForChild<Model>("Blaster")
+const TemplateRoot = (BlasterTemplate.PrimaryPart ?? BlasterTemplate:WaitForChild("HumanoidRootPart")) as BasePart
+const BeamTemplate = BlasterTemplate:WaitForChild<BasePart>("Part")
+const BeamOffset = TemplateRoot.CFrame:ToObjectSpace(BeamTemplate.CFrame)
+
+-- Its camera's RenderStep binding (shared/Effects/Cutscene's TakeCamera)
+const CAMERA_BIND = "Blaster4Camera"
+-- Where the rider's HumanoidRootPart is on the ridden Blaster: the Blaster's root CFrame times
+-- CFrame.new(MOUNT_SEAT), in studs as it is (at MOUNT_SIZE). Y: up from the Blaster's root, Z:
+-- back from it (negative: toward its mouth). Tune by eye; the rider stays upright facing the target
+const MOUNT_SEAT = Vector3.new(0, 11.28 + 3, 0)
+-- The Blasters of the barrage closer than this to the last one heard come unheard
+const BARRAGE_SOUND_GAP = 0.06
+-- Over the ground under the caster, about the middle of the barrage: where it is heard firing
+const BARRAGE_MIDDLE = Vector3.new(0, 40, 45)
+-- A head's middle over its root (at scale 1)
+const HEAD_UP = 1.6
+
+-- A Blaster coming in, as the animation has it: for STRIP_TIME the picture behind it is a pale strip
+-- from top to bottom and it is black; then the strip shuts to a line over STRIP_SHUT, and it is itself
+const STRIP_COLOR = Color3.fromRGB(150, 142, 116)
+const STRIP_WIDE = 17
+const STRIP_TALL = 400
+const STRIP_BEHIND = 14
+const STRIP_DELAY = 0.03
+const STRIP_TIME = 0.12
+const STRIP_SHUT = 0.1
+
+-- From his face on it is dusk for the two: the sun this low, the air this colour. The glow he is seen
+-- against is a flat panel behind him (GLOW_AT, the same axes as the barrage): bright at the horizon and
+-- fading up it, with a sun of GLOW_RINGS faint discs one over the other
+const DUSK_CLOCK = 17.75
+const DUSK_AIR = Color3.fromRGB(255, 170, 130)
+const GLOW_AT = Vector3.new(0, 90, 150)
+const GLOW_SIZE = Vector3.new(900, 260, 0.1)
+const GLOW_SKY = ColorSequence.new([
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(70, 80, 130)),
+    ColorSequenceKeypoint.new(0.45, Color3.fromRGB(150, 110, 140)),
+    ColorSequenceKeypoint.new(0.68, Color3.fromRGB(255, 190, 120)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 232, 170)),
+])
+const GLOW_SEE = NumberSequence.new([
+    NumberSequenceKeypoint.new(0, 1),
+    NumberSequenceKeypoint.new(0.4, 0.6),
+    NumberSequenceKeypoint.new(0.7, 0.25),
+    NumberSequenceKeypoint.new(1, 0.15),
+])
+const GLOW_SUN = Color3.fromRGB(255, 244, 205)
+const GLOW_RINGS = 60
+const GLOW_RING_SEE = 0.97
+-- The biggest disc, in studs across, and how high over the ground the sun is
+const GLOW_SUN_WIDE = 190
+const GLOW_SUN_UP = 14
+const GLOW_PIXELS = 3
+
+-- The grade over the viewers' screen (a ColorCorrectionEffect on their camera), by shot
+const TALK_TINT = Color3.fromRGB(255, 243, 230)
+const DUSK_TINT = Color3.fromRGB(255, 214, 208)
+const CHARGE_TINT = Color3.fromRGB(170, 235, 255)
+const FIRE_BRIGHTNESS = 0.35
+const FIRE_GRADE_TIME = 0.2
+const HIT_BRIGHTNESS = 0.7
+const HIT_GRADE_TIME = 0.35
+-- The charge's light on the target's face, and the flash as every beam fires
+const CHARGE_COLOR = Color3.fromRGB(60, 225, 255)
+const FIRE_FLASH = Color3.fromRGB(190, 225, 255)
+-- The impact round the target, for everyone close enough: a ball and a flat ring of light
+-- thrown out (studs across, over SHOCK_TIME), and the ground under it, if within FLOOR_REACH
+-- below, broken up in two rings of chunks (size, how far out)
+const SHOCK_COLOR = Color3.fromRGB(170, 220, 255)
+const SHOCK_BALL = [4, 45] as const
+const SHOCK_RING = [6, 80] as const
+const SHOCK_TIME = 0.6
+const FLOOR_REACH = 20
+const INNER_CHUNKS = [5, 12] as const
+const OUTER_CHUNKS = [4, 22] as const
+const OUTER_CHUNKS_DELAY = 0.12
+
+-- Where a Blaster at Face, at Size, fires from, and how far it reaches before the map stops it:
+-- as the server works it out for its own (server/Skills/Sans/Blaster)
+function Aim(Face: CFrame, Size: number, MaxLength: number): { Mouth: Vector3, Length: number } {
+    const ScaledOffset = CFrame.new(BeamOffset.Position * Size) * BeamOffset.Rotation
+    const ScaledSize = BeamTemplate.Size * Size
+    const Along = BeamAxis(ScaledOffset, ScaledSize)
+    const Mouth = Face * BeamMouth(ScaledOffset, Along.Axis, Along.Length)
+    const Way = (Face * ScaledOffset):VectorToWorldSpace(Along.Axis)
+    return { Mouth: Mouth.Position, Length: BeamLength(Mouth.Position, Way, MaxLength) }
+}
+
+-- A neon part of light at At, opening from From to To studs across and fading over SHOCK_TIME.
+-- Flat: a thin disc lying on the ground in place of a ball
+function Shockwave(At: Vector3, From: number, To: number, Flat: boolean) {
+    const Part = Instance.new("Part")
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.Neon
+    Part.Color = SHOCK_COLOR
+    Part.Transparency = 0.1
+    Part.Shape = Flat ? Enum.PartType.Cylinder : Enum.PartType.Ball
+    -- A cylinder's axis is its X: turned upright so it lies flat
+    Part.CFrame = Flat ? CFrame.new(At) * CFrame.Angles(0, 0, math.pi / 2) : CFrame.new(At)
+    Part.Size = Flat ? Vector3.new(0.4, From, From) : Vector3.one * From
+    Part.Parent = EffectsFolder
+    Debris:AddItem(Part, SHOCK_TIME + 0.1)
+    Tween(Part, SHOCK_TIME, {
+        Size: Flat ? Vector3.new(0.1, To, To) : Vector3.one * To,
+        Transparency: 1,
+    }, Enum.EasingStyle.Quart)
+}
+
+-- The ground straight under At, the map's only (not the characters or what is made at run time)
+function FloorUnder(At: Vector3, Ignore: Model | nil): RaycastResult | nil {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Ignored:push(Entities)
+    if(Ignore) Ignored:push(Ignore)
+    Params.FilterDescendantsInstances = Ignored
+    return workspace:Raycast(At, Vector3.new(0, -FLOOR_REACH, 0), Params)
+}
+
+-- Every beam reaching the target at At: the light thrown out round it and the ground under it
+-- broken (the knockback's ground hit, with wider rings of chunks)
+function PlayHitImpact(At: Vector3, Target: Model | nil) {
+    if(not InRange(At)) return
+    Shockwave(At, SHOCK_BALL[1], SHOCK_BALL[2], false)
+    const Floor = FloorUnder(At, Target)
+    if(not Floor) return
+    const Ground = Floor.Position
+    Shockwave(Ground, SHOCK_RING[1], SHOCK_RING[2], true)
+    const Part = Floor.Instance:IsA("BasePart") ? Floor.Instance : nil
+    -- Looking up out of the ground, and down into it
+    PlayImpactEffect("Ground", CFrame.new(Ground) * CFrame.Angles(math.pi / 2, 0, 0), Part)
+    const Down = CFrame.new(Ground) * CFrame.Angles(-math.pi / 2, 0, 0)
+    Chunks(Down, INNER_CHUNKS[1], INNER_CHUNKS[2], 3, 0)
+    task.delay(OUTER_CHUNKS_DELAY, Chunks, Down, OUTER_CHUNKS[1], OUTER_CHUNKS[2], 3, 0)
+}
+
+-- The ground he stands on bursting as the Blaster comes up through it at At
+function PlayBurst(At: Vector3) {
+    if(not InRange(At)) return
+    const Floor = FloorUnder(At, nil)
+    if(not Floor) return
+    const Part = Floor.Instance:IsA("BasePart") ? Floor.Instance : nil
+    Shockwave(Floor.Position, 8, 26, true)
+    PlayImpactEffect("Ground", CFrame.new(Floor.Position) * CFrame.Angles(math.pi / 2, 0, 0), Part)
+    Chunks(CFrame.new(Floor.Position) * CFrame.Angles(-math.pi / 2, 0, 0), 4, 13, 3, 0)
+}
+
+-- Model all black, until what it gives back is destroyed
+function Darken(Model: Model, Depth: Enum.HighlightDepthMode): Highlight {
+    const Dark = Instance.new("Highlight")
+    Dark.FillColor = Color3.fromRGB(6, 6, 12)
+    Dark.FillTransparency = 0
+    Dark.OutlineTransparency = 1
+    Dark.DepthMode = Depth
+    Dark.Parent = Model
+    return Dark
+}
+
+-- Model, a Blaster just come in at At, black before a pale strip for a moment (STRIP_TIME), for this
+-- client alone, and only if it is in the picture
+function PlayStrip(Model: Model, At: Vector3) {
+    const [_, Seen] = workspace.CurrentCamera:WorldToViewportPoint(At)
+    if(not Seen) return
+    const Away = At - workspace.CurrentCamera.CFrame.Position
+    const Flat = Vector3.new(Away.X, 0, Away.Z)
+    if(Flat.Magnitude < 1e-3) return
+    const Dark = Darken(Model, Enum.HighlightDepthMode.Occluded)
+    const Strip = Instance.new("Part")
+    Strip.Anchored = true
+    Strip.CanCollide = false
+    Strip.CanQuery = false
+    Strip.CanTouch = false
+    Strip.CastShadow = false
+    Strip.Material = Enum.Material.Neon
+    Strip.Color = STRIP_COLOR
+    Strip.Size = Vector3.new(STRIP_WIDE, STRIP_TALL, 0.1)
+    const Place = At + Flat.Unit * STRIP_BEHIND
+    Strip.CFrame = CFrame.lookAt(Place, Place + Flat)
+    Strip.Parent = EffectsFolder
+    Debris:AddItem(Strip, STRIP_TIME + STRIP_SHUT)
+    Debris:AddItem(Dark, STRIP_TIME)
+    task.delay(STRIP_TIME, () => Tween(Strip, STRIP_SHUT, { Size: Vector3.new(0.15, STRIP_TALL, 0.1) }, Enum.EasingStyle.Quint))
+}
+
+-- The world made dusk for this client, with a glow at GlowAt, facing the way it looks; gives back what puts it all back
+function MakeDusk(GlowAt: CFrame): () => void {
+    const Was = { ClockTime: Lighting.ClockTime }
+    const Air = Lighting:FindFirstChildOfClass("Atmosphere")
+    const AirWas = Air ? { Color: Air.Color, Decay: Air.Decay } : nil
+    Lighting.ClockTime = DUSK_CLOCK
+    if(Air) {
+        Air.Color = DUSK_AIR
+        Air.Decay = DUSK_AIR
+    }
+    const Panel = Instance.new("Part")
+    Panel.Anchored = true
+    Panel.CanCollide = false
+    Panel.CanQuery = false
+    Panel.CanTouch = false
+    Panel.CastShadow = false
+    Panel.Transparency = 1
+    Panel.Size = GLOW_SIZE
+    Panel.CFrame = GlowAt
+    const Gui = Instance.new("SurfaceGui")
+    Gui.Face = Enum.NormalId.Front
+    Gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+    Gui.PixelsPerStud = GLOW_PIXELS
+    Gui.LightInfluence = 0
+    Gui.ClipsDescendants = true
+    Gui.Parent = Panel
+    const Sky = Instance.new("Frame")
+    Sky.Size = UDim2.fromScale(1, 1)
+    Sky.BorderSizePixel = 0
+    Sky.BackgroundColor3 = Color3.new(1, 1, 1)
+    Sky.Parent = Gui
+    const Fade = Instance.new("UIGradient")
+    Fade.Rotation = 90
+    Fade.Color = GLOW_SKY
+    Fade.Transparency = GLOW_SEE
+    Fade.Parent = Sky
+    const SunY = 0.5 + (GLOW_AT.Y - GLOW_SUN_UP) / GLOW_SIZE.Y
+    for(i = 1, GLOW_RINGS) {
+        const Disc = Instance.new("Frame")
+        Disc.AnchorPoint = Vector2.one / 2
+        Disc.Position = UDim2.fromScale(0.5, SunY)
+        const Wide = GLOW_SUN_WIDE * GLOW_PIXELS * math.pow(i / GLOW_RINGS, 1.5)
+        Disc.Size = UDim2.fromOffset(Wide, Wide)
+        Disc.BorderSizePixel = 0
+        Disc.BackgroundColor3 = GLOW_SUN
+        Disc.BackgroundTransparency = GLOW_RING_SEE
+        const Round = Instance.new("UICorner")
+        Round.CornerRadius = UDim.new(0.5, 0)
+        Round.Parent = Disc
+        Disc.Parent = Gui
+    }
+    Panel.Parent = EffectsFolder
+    return () => {
+        Lighting.ClockTime = Was.ClockTime
+        if(Air and AirWas) {
+            Air.Color = AirWas.Color
+            Air.Decay = AirWas.Decay
+        }
+        Panel:Destroy()
+    }
+}
+
+-- Cutscenes playing, by the server's id, each with how to end it now
+const Playing: { [number]: () => void } = {}
+-- Ids for the Blasters made here, apart from the server's (which count up from 1)
+let NextBlasterId = 0
+
+-- Start: where the stand-in's root stands, looking at the target across the ground. TargetAt:
+-- where the target was as it started; Target, its model, if this client has it. RootHeight:
+-- the stand-in's root above its feet, and Scale its scale
+export function PlayBlaster4(Id: number, StartedAt: number, Caster: string, Target: Model | nil, TargetName: string, StandInName: string, Start: CFrame, TargetAt: Vector3, RootHeight: number, Scale: number, CasterModel?: Model) {
+    const Now = () => ToCutscene(workspace:GetServerTimeNow() - StartedAt)
+    -- Joined after it was over
+    if(Now() >= Times.End) return
+    const Viewer = IsViewer(Caster, TargetName)
+
+    const Look = Vector3.new(Start.LookVector.X, 0, Start.LookVector.Z).Unit
+    const Right = Look:Cross(Vector3.yAxis)
+    const Up = Vector3.yAxis
+    -- A place given over the ground under the caster (X right, Y up, Z behind), in the world
+    const Behind = (Place: Vector3): Vector3 => Start * Vector3.new(Place.X, Place.Y - RootHeight, Place.Z)
+    const TargetRoot = Target?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const TargetPosition = () => TargetRoot and TargetRoot.Parent ~= nil ? TargetRoot.Position : TargetAt
+    const TargetScale = Target ? Target:GetScale() : 1
+    const TargetHead = () => TargetPosition() + Up * HEAD_UP * TargetScale
+
+    let Ended = false
+    const Connections: RBXScriptConnection[] = []
+    const Blasters: Model[] = []
+    let Screen: CutsceneScreen | nil = nil
+    let ReleaseCamera: (() => void) | nil = nil
+    let Shake: CameraShake | nil = nil
+    -- The rumble building as the Blasters charge and fire, quiet again for the slow motion
+    let Rumble: CameraShake | nil = nil
+    let Grade: ColorCorrectionEffect | nil = nil
+    let ClearDusk: (() => void) | nil = nil
+    let Glow: PointLight | nil = nil
+    let GlowHolder: BasePart | nil = nil
+    -- Him, black against the light in the shot from ahead
+    let Shade: Highlight | nil = nil
+    -- The target the same, against the beams, seen even through them
+    let TargetShade: Highlight | nil = nil
+    let StandIn: Model | nil = nil
+    let Pose: ((Cut: number) => void) | nil = nil
+    const PoseTarget = Target ? MakeTargetHead(Target) : nil
+
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        Playing[Id] = nil
+        ClearCancel(Id)
+        -- The camera back to the player first, so nothing failing after can keep it
+        ReleaseCamera?.()
+        ClearDusk?.()
+        for(const Connection of Connections) Connection:Disconnect()
+        for(const Model of Blasters) Model:Destroy()
+        StandIn?:Destroy()
+        GlowHolder?:Destroy()
+        TargetShade?:Destroy()
+        PoseTarget?.(nil)
+        CloseScreen(Screen)
+        Grade?:Destroy()
+        if(Shake) StopShake(Shake, 0.3)
+        if(Rumble) StopShake(Rumble, 0.3)
+    }
+    Playing[Id]?.()
+    Playing[Id] = Finish
+    -- Called off by the server (skipped, or either of them left)
+    OnCancel(Id, Finish)
+
+    -- The black screen, at once, with Encounter; the letterbox bars up under it, staying until
+    -- the end
+    let Subtitle: TextLabel | nil = nil
+    if(Viewer) {
+        Screen = OpenScreen(true)
+        Subtitle = Screen?.Subtitle
+        PlayEncounter()
+    }
+
+    -- The stand-in, this client's own copy, brought in while the screen is black
+    task.spawn(() => {
+        const Model = CloneStandIn(StandInName, Scale, Start, Times.Reveal, () => Ended, CasterModel)
+        if(not Model) return
+        const Poser = MakePoser(Model)
+        Poser(Now())
+        Model.Parent = MovesFolder
+        StandIn = Model
+        Pose = Poser
+    })
+
+    -- Where he is at a time of the cutscene: on the ground, then up with the Blaster, fast out of the
+    -- shot, then slowly on up and back
+    const RiderAt = (Cut: number): CFrame => {
+        const Since = Cut - Times.Lift
+        if(Since <= 0) return Start
+        const Rest = Smooth((Cut - Times.LookUpShot) / (Times.BarrageStart - Times.LookUpShot))
+        const Bob = 0.25 * math.sin(Cut * 1.7)
+        const Shot = LIFT_SPEED * math.pow(math.min(Since, Times.LookUpShot - Times.Lift), 2)
+        -- Out of the two's sight, while the target looks up, from where that took him to his slow rise
+        const Eased = Smooth((Cut - Times.LookUpShot) / (Times.TalkShot - Times.LookUpShot))
+        const High = Lerp(Shot, Lerp(LIFT_FIRST, LIFT_UP, Rest) + Bob, Eased)
+        return Start * CFrame.new(0, High, LIFT_BACK * Rest)
+    }
+    -- The Blaster under him: level as it comes up, then its mouth down at the target
+    const MountAt = (Cut: number): CFrame => {
+        const Rider = RiderAt(Cut)
+        const Level = Rider * CFrame.new(-MOUNT_SEAT)
+        const Aimed = CFrame.lookAt(Level.Position, TargetAt).Rotation
+        const Turn = Rider.Rotation:Lerp(Aimed, Smooth((Cut - Times.LookUpShot) / 2))
+        return Turn * CFrame.new(-MOUNT_SEAT) + Rider.Position
+    }
+    -- Him on it as it really is (coming in, shaking, knocked back as it fires)
+    let MountRoot: CFrame | nil = nil
+    const StandInAt = (Cut: number): CFrame => {
+        if(Cut < Times.Lift or not MountRoot) return RiderAt(Cut)
+        return Start.Rotation + (MountRoot * CFrame.new(MOUNT_SEAT)).Position
+    }
+
+    -- The camera ---------------------------------------------------------------------------------
+
+    -- A place From him or the target: X to his right, Y up, Z toward the target (so the target's
+    -- front is at -Z)
+    const Place = (From: Vector3, X: number, Y: number, Z: number, Size: number = Scale): Vector3 => From + (Right * X + Up * Y + Look * Z) * Size
+    const Aim2 = (Eye: Vector3, To: Vector3, Roll: number = 0): CFrame => CFrame.lookAt(Eye, To) * CFrame.Angles(0, 0, math.rad(Roll))
+
+    -- Each shot from its From (cutscene time) to the next one's: where the camera is and its field of
+    -- view, Cut seconds in, Alpha (0 to 1) of the way through it
+    type Shot = { From: number, View: (Cut: number, Alpha: number) => [CFrame, number] }
+    const SHOTS: Shot[] = [
+        -- Him from the waist up, before him
+        { From: 0, View: (_Cut, Alpha) => {
+            const Head = Place(Start.Position, 0, HEAD_UP, 0)
+            return [Aim2(Place(Head, 0.9, -0.2, 5.8 - 0.4 * Alpha), Place(Head, -0.9, -0.7, 0)), 46]
+        } },
+        -- The target's face, on the right, nothing before it
+        { From: Times.TargetShot, View: (_Cut, Alpha) => {
+            const Head = TargetHead()
+            return [Aim2(Place(Head, 3.1, 0.1, -3 + 0.2 * Alpha, TargetScale), Place(Head, 0, -0.35, -0.9, TargetScale)), 44 - 4 * Alpha]
+        } },
+        -- Him, his head down; then the Blaster under him, up and out of the picture, the camera after it
+        -- and left behind
+        { From: Times.LiftShot, View: (Cut) => {
+            const Gone = RiderAt(Cut).Y - Start.Y
+            const Head = Place(Start.Position, 0, HEAD_UP, 0)
+            const Followed = Up * math.min(Gone * 0.5, 5.5)
+            const Back = Smooth((Cut - Times.Lift + 0.04) / 0.16)
+            return [Aim2(Place(Head, 3.6, -0.4, 5 + 5 * Back) + Followed * 0.15, Place(Head, 0, -1.3, 0) + Followed, -3), 50 + 14 * Back]
+        } },
+        -- The target from over it, as he sees it going up
+        { From: Times.LookUpShot, View: (_Cut, Alpha) => {
+            const Head = TargetHead()
+            return [Aim2(Place(Head, 1.3, 4.2 + 1 * Alpha, -4.2 - 0.8 * Alpha, TargetScale), Place(Head, 0, -0.7, 0.1, TargetScale), -7), 46]
+        } },
+        -- Side on to him, the world going down behind
+        { From: Times.TalkShot, View: (Cut, Alpha) => {
+            const Head = Place(RiderAt(Cut).Position, 0, HEAD_UP, 0)
+            return [Aim2(Place(Head, 5.2 - 0.6 * Alpha, 1.9 - 3.4 * Alpha, 0.9), Place(Head, 0, -0.35, 0.9)), 44]
+        } },
+        -- His face from under it, the sky behind; closer at his look and at the snap
+        { From: Times.FaceShot, View: (Cut) => {
+            const Head = Place(RiderAt(Cut).Position, 0, HEAD_UP, 0)
+            const Hard = Smooth((Cut - Times.Glare) / 0.35)
+            const Snapped = Cut >= Times.Snap ? 1 - Smooth((Cut - Times.Snap) / 0.25) : 0
+            return [Aim2(Place(Head, 0.3, -1.5, 3.9 - 0.5 * Hard), Place(Head, 0.45, 0.05, 0), 3 * Hard), 50 - 4 * Hard - 5 * Snapped]
+        } },
+        -- From ahead of him: him small on it, the barrage coming in all round
+        { From: Times.FrontShot, View: (Cut, Alpha) => {
+            const Rider = RiderAt(Cut).Position
+            return [Aim2(Rider + Look * (58 + 8 * Alpha) - Up * 7, Rider - Up * 1.5), 62]
+        } },
+        -- The target's eyes
+        { From: Times.EyeShot, View: (_Cut, Alpha) => {
+            const Head = TargetHead()
+            return [Aim2(Place(Head, 2.2 - 0.3 * Alpha, 0.5, -2.1, TargetScale), Place(Head, 0, 0.05, -0.25, TargetScale), 4), 27 - 6 * Alpha]
+        } },
+        -- From behind the target, low: all of them over it, and their beams coming down
+        { From: Times.FireShot, View: (Cut) => {
+            const Feet = TargetPosition() - Up * 2.2 * TargetScale
+            const Slow = EaseOut((Cut - Times.SlowStart) / (Times.Hit - Times.SlowStart))
+            return [Aim2(Place(Feet, 3.9 - 0.5 * Slow, 0.2, 15 - 3 * Slow, TargetScale), Behind(Vector3.new(0, 23, 10)), -2 * Slow), 45 - 4 * Slow]
+        } },
+        -- Off to its side and behind, over the ground breaking up: the beams pouring down on it
+        { From: Times.Hit, View: (_Cut, Alpha) => {
+            const At = TargetPosition()
+            return [Aim2(At + Right * (17 + 5 * Alpha) + Up * (13 + 2 * Alpha) + Look * 15, At - Look * 3 + Up * 1.5, 4), 42 + 8 * Alpha]
+        } },
+    ]
+    const ViewAt = (Cut: number): [CFrame, number] => {
+        let Index = 1
+        while(Index < SHOTS.length and Cut >= SHOTS[Index + 1].From) Index += 1
+        const From = SHOTS[Index].From
+        const Until = Index < SHOTS.length ? SHOTS[Index + 1].From : Times.EndBlackout
+        return SHOTS[Index].View(Cut, Clamp01((Cut - From) / (Until - From)))
+    }
+
+    -- The caster's lines in the bottom bar: the one being said, typed out a character at a time
+    const StepSubtitle = (Cut: number) => {
+        if(not Subtitle) return
+        for(const Line of BLASTER4_LINES) {
+            if(Cut < Line.At or Cut >= Line.Until) continue
+            if(Subtitle.Text ~= Line.Text) Subtitle.Text = Line.Text
+            Subtitle.MaxVisibleGraphemes = math.floor((Cut - Line.At) / BLASTER4_TYPE_TIME)
+            return
+        }
+        if(Subtitle.Text ~= "") Subtitle.Text = ""
+    }
+
+    const StepGrade = (Cut: number) => {
+        if(not Grade) return
+        let Saturation = -0.22
+        let Contrast = 0.06
+        let Brightness = 0
+        let Tint = TALK_TINT
+        if(Cut >= Times.FaceShot and Cut < Times.EyeShot) {
+            -- Darker as his look hardens
+            const Hard = Smooth((Cut - Times.Glare) / 0.35)
+            Saturation = 0.05
+            Contrast = 0.1 + 0.12 * Hard
+            Brightness = Cut < Times.FrontShot ? -0.06 * Hard : 0
+            Tint = DUSK_TINT
+        } else if(Cut >= Times.EyeShot and Cut < Times.Hit) {
+            const In = Smooth((Cut - Times.EyeShot) / (Times.FireShot - Times.EyeShot))
+            const Slow = EaseOut((Cut - Times.SlowStart) / (Times.Hit - Times.SlowStart))
+            Saturation = -0.1 - 0.4 * Slow
+            Contrast = 0.12 + 0.2 * Slow
+            Tint = DUSK_TINT:Lerp(CHARGE_TINT, In)
+            if(Cut >= Times.Fire) Brightness = FIRE_BRIGHTNESS * (1 - Clamp01((Cut - Times.Fire) / FIRE_GRADE_TIME))
+        } else if(Cut >= Times.Hit) {
+            const Left = 1 - Clamp01((Cut - Times.Hit) / HIT_GRADE_TIME)
+            Brightness = HIT_BRIGHTNESS * Left * Left
+            Saturation = 0
+            Contrast = 0.2
+            Tint = CHARGE_TINT
+        }
+        Grade.Saturation = Saturation
+        Grade.Contrast = Contrast
+        Grade.Brightness = Brightness
+        Grade.TintColor = Tint
+    }
+
+    -- The charge lighting up the target's face from before it, brighter and brighter
+    const StepGlow = (Cut: number) => {
+        if(not Glow or not GlowHolder) return
+        const Active = Cut >= Times.EyeShot and Cut < Times.FireShot
+        Glow.Enabled = Active
+        if(not Active) return
+        const In = Clamp01((Cut - Times.EyeShot) / (Times.FireShot - Times.EyeShot))
+        Glow.Brightness = 0.1 + 1.3 * In * In + 0.15 * In * math.sin(Cut * 45)
+        GlowHolder.CFrame = CFrame.new(Place(TargetHead(), 0.8, 1, -3.5, TargetScale))
+    }
+
+    if(Viewer) {
+        const Camera = workspace.CurrentCamera
+        const Made = Instance.new("ColorCorrectionEffect")
+        Made.Name = "Blaster4Grade"
+        Made.Parent = Camera
+        Grade = Made
+        const Holder = Instance.new("Part")
+        Holder.Anchored = true
+        Holder.CanCollide = false
+        Holder.CanQuery = false
+        Holder.CanTouch = false
+        Holder.Transparency = 1
+        Holder.Size = Vector3.one
+        Holder.Parent = EffectsFolder
+        GlowHolder = Holder
+        const Lit = Instance.new("PointLight")
+        Lit.Color = CHARGE_COLOR
+        Lit.Range = 14
+        Lit.Enabled = false
+        Lit.Parent = Holder
+        Glow = Lit
+        ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+            const Cut = Now()
+            const [View, Fov] = ViewAt(Cut)
+            Camera.CameraType = Enum.CameraType.Scriptable
+            Camera.CFrame = View
+            Camera.FieldOfView = Fov
+            StepSubtitle(Cut)
+            StepGrade(Cut)
+            StepGlow(Cut)
+        })
+    }
+
+    -- The Blasters ---------------------------------------------------------------------------------
+
+    let NextBarrage = 1
+    -- Every beam is out from Fire until HitTime after it reaches the target
+    const FireTime = Times.Hit - Times.Fire + Times.HitTime
+    const FadeTime = Times.FadeTime
+    let LastBling = -math.huge
+    -- Final: where it stands as it fires, for how far its beam has to go to reach the target. All of
+    -- them charge from EyeShot
+    const Spawn = (AppearAt: number, Face: CFrame, Final: CFrame, Size: number, Quiet: boolean, Path: ((Time: number) => CFrame) | nil, OnStep: ((Root: CFrame) => void) | nil): Model | nil => {
+        NextBlasterId -= 1
+        const Aimed = Aim(Final, Size, BARRAGE_LENGTH)
+        const Model = PlayBlaster(NextBlasterId, Face, 0, Size, Times.Fire - AppearAt, FireTime, FadeTime, Aimed.Length, {
+            Clock: () => Now() - AppearAt,
+            Path: Path,
+            Quiet: Quiet,
+            OnStep: OnStep,
+            -- All reach the target together, at Hit
+            Travel: { Distance: (TargetAt - Aimed.Mouth).Magnitude, Time: Times.Hit - Times.Fire },
+            ChargeAt: Times.EyeShot - AppearAt,
+        })
+        if(Model) Blasters:push(Model)
+        return Model
+    }
+
+    const Jolt = (Magnitude: number, Time: number) => {
+        if(Viewer) StopShake(StartShake(Magnitude, 16, 0, Vector3.new(0.25, 0.3, 0.25), Vector3.new(0.7, 0.5, 0.7)), Time)
+    }
+    -- What happens once, each at its time (At: cutscene time)
+    const Moments: { At: number, Do: () => void }[] = [
+        -- The black screen clears at once, with Encounter again
+        { At: Times.Reveal, Do: () => {
+            SetBlack(Screen, false)
+            if(Viewer) PlayEncounter()
+        } },
+        { At: Times.MountAppear, Do: () => Spawn(Times.MountAppear, MountAt(Times.MountAppear), MountAt(Times.Fire), MOUNT_SIZE, true, (Time) => MountAt(Time + Times.MountAppear), (Root) => { MountRoot = Root }) },
+        { At: Times.Lift, Do: () => {
+            PlayBurst(Start.Position)
+            PlaySound(BlingSound, Start.Position, 0, 0.8)
+            Jolt(5, 0.4)
+        } },
+        { At: Times.FaceShot, Do: () => { if(Viewer) ClearDusk = MakeDusk(Start.Rotation + Behind(GLOW_AT)) } },
+        { At: Times.Snap, Do: () => {
+            if(Viewer) PlayFlat(SnapSound)
+            else PlaySound(SnapSound, StandInAt(Now()).Position)
+            Jolt(1.5, 0.2)
+        } },
+        { At: Times.FrontShot, Do: () => {
+            if(Viewer and StandIn) Shade = Darken(StandIn, Enum.HighlightDepthMode.Occluded)
+        } },
+        { At: Times.EyeShot, Do: () => {
+            Shade?:Destroy()
+            Shade = nil
+            PlaySound(BlasterSounds:WaitForChild<Sound>("Charge"), TargetPosition(), 0, 0.9)
+            if(Viewer) Rumble = StartShake(1.2, 14, Times.Fire - Times.EyeShot, Vector3.new(0.05, 0.05, 0.05), Vector3.new(0.3, 0.3, 0.3))
+        } },
+        { At: Times.FireShot, Do: () => {
+            if(Viewer and Target) TargetShade = Darken(Target, Enum.HighlightDepthMode.AlwaysOnTop)
+        } },
+        -- Every beam fires: the Blasters are quiet on their own, so they are heard here
+        { At: Times.Fire, Do: () => {
+            PlaySound(FireSound, Behind(BARRAGE_MIDDLE))
+            if(not Viewer) return
+            FlashScreen(Screen, FIRE_FLASH, 0.4, 0.25)
+            if(Rumble) StopShake(Rumble, 0.05)
+            Rumble = StartShake(3, 22, 0, Vector3.new(0.2, 0.2, 0.2), Vector3.new(0.6, 0.6, 0.6))
+        } },
+        -- The slow motion falls still, so the hit lands out of quiet
+        { At: Times.SlowStart, Do: () => {
+            if(Rumble) StopShake(Rumble, 0.4)
+            Rumble = nil
+        } },
+        { At: Times.Hit, Do: () => {
+            PlaySound(FireSound, TargetPosition())
+            PlayHitImpact(TargetPosition(), Target)
+            if(not Viewer) return
+            FlashScreen(Screen, Color3.new(1, 1, 1), 0, 0.4)
+            Shake = StartShake(7, 20, 0, Vector3.new(0.5, 0.5, 0.5), Vector3.new(1.2, 1.2, 1.2))
+        } },
+        { At: Times.Hit + Times.HitTime, Do: () => {
+            if(Shake) StopShake(Shake, FadeTime)
+            Shake = nil
+        } },
+        { At: Times.EndBlackout, Do: () => {
+            SetBlack(Screen, true)
+            ClearDusk?.()
+            ClearDusk = nil
+        } },
+        -- Under the black, the stand-in goes as the server brings the caster back
+        { At: Times.SwapBack, Do: () => {
+            StandIn?:Destroy()
+            StandIn = nil
+        } },
+    ]
+    let Next = 1
+
+    Connections:push(RunService.RenderStepped:Connect(() => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Finish()
+            return
+        }
+        while(Next <= Moments.length and Cut >= Moments[Next].At) {
+            Next += 1
+            Moments[Next - 1].Do()
+        }
+        while(NextBarrage <= BARRAGE.length) {
+            const Index = NextBarrage
+            const At = BarrageAt(Index)
+            if(Cut < At) break
+            NextBarrage += 1
+            const Spot = Behind(BARRAGE[Index])
+            const Face = CFrame.lookAt(Spot, TargetAt)
+            const Model = Spawn(At, Face, Face, BARRAGE_SIZE, true, nil, nil)
+            if(At - LastBling >= BARRAGE_SOUND_GAP) {
+                LastBling = At
+                PlaySound(BlingSound, Spot, 0, 0.9 + 0.5 * Index / BARRAGE.length)
+            }
+            if(Viewer and Model and Cut - At < 0.1) {
+                task.delay(STRIP_DELAY, () => { if(Model.Parent ~= nil) PlayStrip(Model, Spot) })
+            }
+        }
+
+        const Root = StandIn?.PrimaryPart
+        if(Root) {
+            Root.CFrame = StandInAt(Cut)
+            Pose?.(Cut)
+        }
+        if(Target and Target.Parent ~= nil) PoseTarget?.(Cut)
+    }))
+}

@@ -1,0 +1,15 @@
+import type { ClassInfo } from "../ClassConfig"
+
+-- SSChara: shown in the menu, not made yet, so it has no Config: only what the menu says of it
+-- (shared/Classes/ClassConfig's ClassInfos), from the original game's ReplicatedStorage.CharacterInfo
+export const SSCharaInfo = {
+    Name: "Chara",
+    Image: 18756328975,
+    OldImage: 127722422097069,
+    Theme: 8852036661,
+    Desc: "The first fallen Human, and the Royal Judge of the Underground, she possesses Determination and because of that is aware of the different timelines. While being a Human, Chara is still capable of performing magic something which the Humans in the surface call a 'Demon'. She is the Adopted Child of Toriel, the Captain of the Royal Guards, and Asgore, the Royal Scientist.",
+    Shown: [
+        { Attack: 125, Defense: 170, Health: 140, Mana: 125, Stamina: 175, Dodge: 50 },
+        { Attack: 90, Defense: 220, Health: 140, Mana: 125, Stamina: 175, Dodge: 0 },
+    ],
+} as const satisfies ClassInfo

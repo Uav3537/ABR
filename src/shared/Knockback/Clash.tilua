@@ -1,0 +1,11 @@
+-- A clash: a swing's hit landing on someone in the middle of a swing of their own. The server
+-- alone decides it (server/Combat/Clash) and tells every client, the swinger's too, which
+-- only show it
+
+-- Each is pushed this far from the other, over this long at one speed: Vel 0.8 studs a
+-- frame (48 a second), Linear for 0.38 s (18.3 studs), no fall, slide or lying there
+export const CLASH_PUSH_TIME = 0.38
+export const CLASH_PUSH = 48 * CLASH_PUSH_TIME
+-- And stunned this long: until the push is over (the original's struck one was measured at
+-- 0.35 s, a little short of its push), so neither acts while still sliding apart
+export const CLASH_STUN = CLASH_PUSH_TIME

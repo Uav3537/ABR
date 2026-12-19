@@ -1,0 +1,179 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { HIT_TIMES, KICK_AT, THROW_DOWN, ThrowFrom, XTFriskRallyTimes as Times } from "../../../shared/SkillEffects/XTFrisk/RallyTimeline"
+import { FlatUnit } from "../../../shared/Common/Math"
+import { Damage } from "../../Combat/Damage"
+import { Knockback } from "../../Combat/Knockback"
+import { HoldInvulnerable } from "../../Combat/Invulnerable"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GroundHeight, HoldBody, HoldScene } from "../../Core/Cutscene"
+import type { CutsceneHold, HeldBody } from "../../Core/Cutscene"
+import { GetFriendStandIn, GetStandInOf, HideCharacter, RootHeight } from "../../Core/StandIn"
+import { FireAll } from "../../Core/ClientSend"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { FindInBall, OWN_SCALE } from "./Catch"
+import { GRAB_FORWARD, GRAB_RADIUS } from "./DownSlam"
+
+-- XTFrisk's Rally (Overwrite2, ABR's own, the user's), on the server, on SkillEffects/XTFrisk/
+-- RallyTimeline's clock; every client shows it with stand-ins (RallyEffect), his own from the
+-- press. His left hand on the ground, he spins round it and kicks at KICK_AT whoever is in his
+-- DownSlam's ball (the same size, the locked one first), past a block:
+--   missed (or an unbreakable block took it), he spins on and slows, stunned until MissEnd;
+--   kicked, the two are held in a cutscene (not skippable) while his friend (server/Core/StandIn's
+--   friend stand-in) and he send it back and forth, faster and faster: each of his kicks and punches
+--   deals HIT_DAMAGE past any block (the friend's throws, nothing), and at Throw it is let go where
+--   the friend throws it from, sent off the way it was going, but down, and he is stunned SELF_STUN from
+--   then.
+-- Hit before the kick, it is all called off there and then: the Mana and the cooldown stay taken
+
+const RunService = game:GetService("RunService")
+
+-- The user's: what each of his kicks and punches deals (the friend's throws deal nothing)
+const HIT_DAMAGE = 0.2
+const HIT: DamageInfo = { Damage: HIT_DAMAGE, KR: false, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true }
+-- The friend's throw at the end, in his purple: sent far (the user's)
+const THROW: KnockbackInfo = { Strength: 150, AirTime: 0.5, SlideDivide: 1.02, Color: Color3.fromRGB(183, 0, 255) }
+-- The user's: he is stunned this long from the throw
+const SELF_STUN = 1.5
+-- Each is itself again this long before each client takes its stand-in away (each hides it itself
+-- until then), so it is never seen gone
+const SHOW_EARLY = 0.3
+-- How long the kick waits on the friend's stand-in, should it still be being made, before going on
+-- without it; with none, its root is taken to stand this high (R6, at scale 1)
+const FRIEND_WAIT = 0.5
+const FRIEND_HEIGHT = 3
+
+export function Rally(Context: SkillContext) {
+    const Player = Context.Player
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Scale = Character:GetScale()
+    const Size = Scale / OWN_SCALE
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    Watch.OnInterrupt(ReleaseCaster)
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or IsDead(Character)
+
+    -- His friend's stand-in, made meanwhile should it not be yet
+    const Friend: { Model: Model | nil, Ready: boolean } = { Model: nil, Ready: false }
+    task.spawn(() => {
+        Friend.Model = GetFriendStandIn(Player, Scale)
+        Friend.Ready = true
+    })
+
+    -- The ground under him, facing as he does: where everything is placed from
+    const Forward = FlatUnit(Root.CFrame.LookVector, Vector3.new(0, 0, -1))
+    const From = Root.Position
+    const Floor = GroundHeight(From) ?? From.Y - Root.Size.Y / 2 - 2 * Scale
+    const Ground = Vector3.new(From.X, Floor, From.Z)
+    const Origin = CFrame.lookAt(Ground, Ground + Forward)
+    const StandIn = GetStandInOf(Character, Scale)
+    if(Watch.Interrupted() or CasterGone()) {
+        Watch.Stop()
+        ReleaseCaster()
+        return
+    }
+
+    const StartedAt = workspace:GetServerTimeNow()
+    const Id = NewEffectId()
+    FireAll("XTFriskRally", Id, StartedAt, Player.Name, StandIn ? StandIn.Name : "", StandIn ? RootHeight(StandIn) : 0, Scale, Origin, Phase)
+    let ShowCharacter: (() => void) | nil = StandIn ? HideCharacter(Character) : nil
+    let ShowVictim: (() => void) | nil = nil
+    let Hold: CutsceneHold | nil = nil
+    let Held: HeldBody | nil = nil
+    let ReleaseInvulnerable: (() => void) | nil = nil
+    let Finished = false
+
+    -- Waits until At: false if Stop says so meanwhile
+    const WaitUntil = (At: number, Stop: () => boolean): boolean => {
+        while(workspace:GetServerTimeNow() - StartedAt < At) {
+            if(Stop()) return false
+            RunService.Heartbeat:Wait()
+        }
+        return not Stop()
+    }
+    -- His own stand-in taken away from At on, himself shown SHOW_EARLY before
+    const Settle = (At: number, Stop: () => boolean): boolean => {
+        if(not WaitUntil(At - SHOW_EARLY, Stop)) return false
+        ShowCharacter?.()
+        ShowCharacter = nil
+        return WaitUntil(At, Stop)
+    }
+
+    const Result = pcall(() => {
+        const Casting = () => Watch.Interrupted() or CasterGone()
+        if(not WaitUntil(KICK_AT, Casting)) return
+
+        const Victim = FindInBall(Character, Root.CFrame, GRAB_FORWARD * Size, GRAB_RADIUS * Size, Context.Target)
+        const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+        const Kicked = Victim and VictimRoot and VictimRoot:IsA("BasePart") ? Damage(Character, Victim, HIT) : nil
+        if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or not Kicked or Kicked.Blocked) {
+            Finished = Settle(Times.MissEnd, Casting)
+            return
+        }
+
+        -- Kicked: both held, out of everyone else's reach, until the throw; he until it is all over
+        Watch.Stop()
+        Hold = HoldScene(Character, Victim, false)
+        Held = HoldBody(Victim, VictimRoot)
+        ReleaseInvulnerable = HoldInvulnerable(Character)
+        const VictimScale = Victim:GetScale()
+        const VictimStandIn = GetStandInOf(Victim, VictimScale)
+        const WaitedFrom = os.clock()
+        while(not Friend.Ready and os.clock() - WaitedFrom < FRIEND_WAIT) RunService.Heartbeat:Wait()
+        const FriendModel = Friend.Ready ? Friend.Model : nil
+        const FriendHeight = FriendModel ? RootHeight(FriendModel) : FRIEND_HEIGHT * Scale
+        const Scene = Hold.Scene
+        const VictimGone = () => Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim)
+        const Stop = () => CasterGone() or VictimGone() or Scene.Left()
+        if(Stop()) return
+        FireAll("XTFriskRallyHit", Id, Victim.Name, VictimStandIn ? VictimStandIn.Name : "", VictimScale, VictimRoot.CFrame, FriendModel ? FriendModel.Name : "", FriendHeight)
+        if(VictimStandIn) ShowVictim = HideCharacter(Victim)
+
+        -- His hits as they come, the last his flying kick; then where it is thrown from
+        let Next = 1
+        let Placed = false
+        while(true) {
+            const Cut = workspace:GetServerTimeNow() - StartedAt
+            while(Next <= HIT_TIMES.length and Cut >= HIT_TIMES[Next]) {
+                Damage(Character, Victim, HIT)
+                Next += 1
+            }
+            if(Stop()) return
+            if(not Placed and Cut >= Times.Throw - SHOW_EARLY) {
+                Placed = true
+                const Way = Origin.RightVector
+                const Place = Origin:PointToWorldSpace(ThrowFrom(FriendHeight, Scale))
+                VictimRoot.CFrame = OpenTeleportGoal(Victim, VictimRoot, CFrame.lookAt(Place, Place - Way))
+                ShowVictim?.()
+                ShowVictim = nil
+            }
+            if(Cut >= Times.Throw) break
+            RunService.Heartbeat:Wait()
+        }
+
+        -- Thrown on the way it was going, but down
+        Hold.Release()
+        Held.Release()
+        const Way = Origin.RightVector * math.cos(THROW_DOWN) - Vector3.yAxis * math.sin(THROW_DOWN)
+        Knockback(Victim, Way.X, Way.Y, Way.Z, THROW)
+        Stun(Character, SELF_STUN, true)
+        Finished = Settle(Times.End, CasterGone)
+    })
+    if(not Result.success) warn("XTFrisk's Rally:", Result.error)
+
+    -- Everything back, however it ended
+    if(not Finished) CancelEffect(Id)
+    ShowCharacter?.()
+    ShowVictim?.()
+    Hold?.Release()
+    Held?.Release()
+    ReleaseInvulnerable?.()
+    Watch.Stop()
+    ReleaseCaster()
+}

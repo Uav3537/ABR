@@ -1,0 +1,188 @@
+import { CloseScreen, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import type { CutsceneScreen } from "../../Effects/Cutscene"
+import { SayOver } from "../../Effects/Speech"
+import { BASE_FOV } from "../../Camera/Fov"
+import { AssetModels, ClassFolder } from "../../Common/AssetFolders"
+import { PlaySound } from "../../Common/Sound"
+import { Smooth } from "../../Common/Math"
+
+-- XTFrisk's Awakening (Overwrite4): his change into phase 2, as each client sees it, the original's
+-- animation, sounds and times (live ABL, 2026-12-18). The server holds him, invulnerable, for
+-- XTFRISK_AWAKENING_TIME.
+--
+-- His own player gets the camera, the letterbox bars and the lines typed out in the bottom bar, and
+-- plays the animation (Assets.Animations.Classes.XTFrisk.Default.Phase2.Awakening) on his
+-- character, which Roblox shows everyone. Everyone else gets the lines over his head. Both hear
+-- the scream and the blings, and see his eyes flash with each
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const SoundService = game:GetService("SoundService")
+const Debris = game:GetService("Debris")
+
+const ASSET_WAIT = 5
+const CAMERA_BIND = "XTFriskAwakeningCamera"
+-- Seen live: the cutscene over 5.27 s after it starts
+export const XTFRISK_AWAKENING_TIME = 5.27
+-- Seen live: his scream, and the second line with it
+const SCREAM_AT = 3.25
+-- Seen live: each of his XBlings, closer and closer together
+const BLINGS = [
+    3.26, 3.36, 3.45, 3.55, 3.64, 3.72, 3.81, 3.89, 3.97, 4.04, 4.11, 4.17, 4.24, 4.30, 4.35, 4.40, 4.46, 4.51,
+    4.55, 4.60, 4.66, 4.71, 4.74, 4.77, 4.81, 4.84, 4.87, 4.90, 4.94, 4.97, 5.00, 5.04, 5.07, 5.10, 5.14
+]
+const LINES: { Text: string, At: number, Type: number }[] = [
+    { Text: "WHAT MORE DO YOU WANT FROM ME", At: 0, Type: 0.05 },
+    { Text: "I'M TIRED!!!", At: SCREAM_AT, Type: 0.02 }
+]
+-- The camera in front of his head: from this far as it starts, to this far by the scream, then
+-- thrown this close to him and shaken
+const CAMERA_FROM = 9
+const CAMERA_TO = 5
+const CAMERA_SCREAM = 3.2
+const CAMERA_JOLT = 0.2
+const CAMERA_UP = 0.2
+const SHAKE = 0.12
+-- Particles from each eye on each bling, and how long they are kept
+const FLASH_COUNT = 1
+const FLASH_LIFE = 1
+
+const Assets = () => {
+    const Sounds = ClassFolder("Sounds", "XTFrisk", 2)
+    return {
+        Animation: ClassFolder("Animations", "XTFrisk", 2):WaitForChild("Awakening", ASSET_WAIT) as Animation | nil,
+        Scream: Sounds:WaitForChild("AwakenScream", ASSET_WAIT) as Sound | nil,
+        Bling: Sounds:WaitForChild("AwakenBling", ASSET_WAIT) as Sound | nil
+    }
+}
+
+-- A flash from both his eyes, on this client alone
+function FlashEyes(Character: Model) {
+    const Head = Character:FindFirstChild("Head")
+    const Eyes = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("Aura")?:FindFirstChild("Head")
+    if(not Head or not Eyes) return
+    for(const [_, Item] of ipairs(Eyes:GetChildren())) {
+        if(Item.Name ~= "EyeGlow1" and Item.Name ~= "EyeGlow2") continue
+        const Clone = Item:Clone()
+        Clone.Parent = Head
+        for(const [_, Emitter] of ipairs(Clone:GetChildren())) {
+            if(Emitter:IsA("ParticleEmitter")) Emitter:Emit(FLASH_COUNT)
+        }
+        Debris:AddItem(Clone, FLASH_LIFE)
+    }
+}
+
+-- What ends each one playing, by its character
+const Playing: { [Model]: () => void } = {}
+
+-- Plays it on Character from StartedAt (the server's time). Color and ChatSound are his chat's
+export function PlayXTFriskAwakening(Character: Model, StartedAt: number, Color: Color3, ChatSound: Sound | nil) {
+    Playing[Character]?.()
+    const Viewer = Character == Players.LocalPlayer.Character
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    const Root = Character:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const Head = Character:FindFirstChild("Head") as BasePart | nil
+    const Found = Assets()
+
+    let Ended = false
+    let Screen: CutsceneScreen | nil = nil
+    let ReleaseCamera: (() => void) | nil = nil
+    let Track: AnimationTrack | nil = nil
+    let Step: RBXScriptConnection | nil = nil
+
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        if(Playing[Character] == Finish) Playing[Character] = nil
+        -- The camera back first, so nothing failing after can keep it
+        ReleaseCamera?.()
+        Step?:Disconnect()
+        CloseScreen(Screen)
+        Track?:Stop(0.3)
+    }
+    Playing[Character] = Finish
+    task.delay(math.max(XTFRISK_AWAKENING_TIME - Now(), 0), Finish)
+
+    -- Heard from him, or as it is by the one whose camera is his
+    const Hear = (Sound: Sound | nil) => {
+        if(not Sound) return
+        if(Viewer or not Root) {
+            const Clone = Sound:Clone()
+            Clone.Parent = SoundService
+            Clone:Play()
+            Clone.Ended:Once(() => Clone:Destroy())
+        } else {
+            PlaySound(Sound, Root)
+        }
+    }
+    -- Do at its time, unless it has ended (or been skipped) by then, or is long past it
+    const At = (Time: number, Do: () => void) => {
+        if(Now() > Time + 0.5) return
+        task.delay(math.max(Time - Now(), 0), () => {
+            if(not Ended and Character.Parent ~= nil) Do()
+        })
+    }
+    At(SCREAM_AT, () => Hear(Found.Scream))
+    for(const [_, Time] of ipairs(BLINGS)) {
+        At(Time, () => {
+            Hear(Found.Bling)
+            FlashEyes(Character)
+        })
+    }
+
+    if(not Viewer) {
+        for(const [_, Line] of ipairs(LINES)) {
+            At(Line.At, () => SayOver(Character, Line.Text, Color, ChatSound))
+        }
+        return
+    }
+
+    const Humanoid = Character:FindFirstChildOfClass("Humanoid")
+    const Animator = Humanoid?:FindFirstChildOfClass("Animator")
+    if(Found.Animation and Animator) {
+        const Loaded = Animator:LoadAnimation(Found.Animation)
+        Loaded.Priority = Enum.AnimationPriority.Action4
+        Loaded.Looped = false
+        Loaded:Play(0.2)
+        if(Loaded.Length > 0) Loaded.TimePosition = math.clamp(Now(), 0, Loaded.Length)
+        Track = Loaded
+    }
+
+    Screen = OpenScreen(false)
+    const Subtitle = Screen?.Subtitle
+    if(Subtitle) {
+        Subtitle.TextColor3 = Color
+        Subtitle.MaxVisibleGraphemes = 0
+    }
+
+    if(Root and Head) {
+        const Camera = workspace.CurrentCamera
+        -- Placed by where his root faces as it starts: the animation turns his head
+        const Facing = Root.CFrame.Rotation
+        ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+            const Cut = Now()
+            const In = Smooth(math.clamp(Cut / SCREAM_AT, 0, 1))
+            const Jolt = Smooth(math.clamp((Cut - SCREAM_AT) / CAMERA_JOLT, 0, 1))
+            const Distance = CAMERA_FROM + (CAMERA_TO - CAMERA_FROM) * In + (CAMERA_SCREAM - CAMERA_TO) * Jolt
+            const Look = Head.Position
+            const Shake = Vector3.new(math.random() - 0.5, math.random() - 0.5, 0) * (SHAKE * 2 * Jolt)
+            Camera.CameraType = Enum.CameraType.Scriptable
+            Camera.CFrame = CFrame.lookAt(Look + Facing.LookVector * Distance + Vector3.new(0, CAMERA_UP, 0) + Facing * Shake, Look)
+            Camera.FieldOfView = BASE_FOV
+        })
+    }
+
+    -- The line being said, typed out a character at a time
+    Step = RunService.RenderStepped:Connect(() => {
+        if(not Subtitle) return
+        const Cut = Now()
+        const Line = Cut >= SCREAM_AT ? LINES[2] : LINES[1]
+        if(Subtitle.Text ~= Line.Text) Subtitle.Text = Line.Text
+        Subtitle.MaxVisibleGraphemes = math.floor((Cut - Line.At) / Line.Type)
+    })
+}
+
+-- Skipped (server/Core/Cutscene): it ends at once
+export function StopXTFriskAwakening(Character: Model) {
+    Playing[Character]?.()
+}

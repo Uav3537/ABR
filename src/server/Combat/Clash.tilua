@@ -1,0 +1,23 @@
+import { PushApart } from "./Block"
+import { Stun } from "./Stun"
+import { CLASH_PUSH, CLASH_PUSH_TIME, CLASH_STUN } from "../../shared/Knockback/Clash"
+import { FireAll } from "../Core/ClientSend"
+import { DismissHands } from "../Skills/GTGaster/Hands"
+
+-- A clash: a swing's hit landing on someone in the middle of a swing of their own
+-- (server/Handler's Lmb). Neither is hurt: both are stunned and pushed apart, and the struck
+-- one's swing lands nothing (the stun calls it off). Measured on the original against its
+-- ClashingDummy (tools/ObserveHits, tools/ObserveKnockback). Decided here alone: each
+-- player's client is told to push itself, and every client shows it, once it is decided
+
+-- Striker's swing has struck Struck's: both stunned, pushed apart, and seen by everyone
+-- (shared/Effects/HitEffects Clash)
+export function Clash(Striker: Model, Struck: Model) {
+    Stun(Striker, CLASH_STUN)
+    Stun(Struck, CLASH_STUN)
+    -- GTGaster's hands go, whichever of the two he is (server/Skills/GTGaster/Hands)
+    DismissHands(Striker)
+    DismissHands(Struck)
+    PushApart(Striker, Struck, CLASH_PUSH, CLASH_PUSH_TIME)
+    FireAll("Clash", Striker.Name, Struck.Name)
+}

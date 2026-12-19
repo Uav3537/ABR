@@ -1,0 +1,85 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { Damage } from "../../Combat/Damage"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { GTFriskAnimation, GTFriskSound } from "./Animations"
+import { SendSlash } from "./FlyingSlash"
+import type { FlyingSlashSettings } from "./FlyingSlash"
+
+-- GTFrisk's SlashSpam (Determination, the second skill of both phases): held still where it
+-- stands, the caster swings three times, each swing sending a slash (Assets.Models.GTFrisk.Slash)
+-- straight across the ground from where it is the way it faces as that one leaves, whatever it aims at, through
+-- everyone in its way and through the map (server/Skills/GTFrisk/FlyingSlash). Each one
+-- it hits is thrown, dodged or not.
+-- Measured on the original (2026-12-08, ABL, observed/GTFrisk/SlashSpam)
+
+-- Each phase's, from the press: its animation starts at SwingAt, and the slashes leave at
+-- SlashAt, as the animation's "Real" keyframes come; the caster is let go at CastTime. Phase 1:
+-- three (keys at 0.617, 1.1 and 1.367 s). Phase 2, seen live (2026-12-09): its own animation
+-- (rbxassetid://10219642555, 3.183 s) and two more, the last after a pause (keys also at 1.767
+-- and 2.75 s); nothing else differs
+const TIMINGS: { SwingAt: number, SlashAt: number[], CastTime: number }[] = [
+    { SwingAt: 0.29, SlashAt: [0.93, 1.415, 1.685], CastTime: 1.944 },
+    { SwingAt: 0.304, SlashAt: [0.935, 1.436, 1.686, 2.112, 3.087], CastTime: 3.352 },
+]
+-- The original's vel, 3 studs a frame at 60 a second, and its timeout. Its hitbox, the model's Base
+const SLASH: FlyingSlashSettings = { Speed: 180, Lifetime: 3, Size: Vector3.new(1.179, 8.919, 7.709) }
+-- Placeholders until a hit is observed: SlashBig's
+const HIT: DamageInfo = { Damage: 3.5, KR: false, BreakBlock: false }
+const THROW: KnockbackInfo = { Strength: 20, AirTime: 0.45, SlideDivide: 1.03, Color: Color3.fromRGB(255, 0, 0) }
+
+-- What one slash does to Victim: a hit, then thrown the way it flies, dodged or not (a dodge
+-- still shows a miss and comes off their Dodge). A block takes it and throws no one
+function Strike(Attacker: Model, Victim: Model, Way: Vector3) {
+    const Result = Damage(Attacker, Victim, HIT)
+    if(Result.Blocked) return
+    if(not Result.Dodged) PlayHurtSound(Victim)
+    Knockback(Victim, Way.X, 0, Way.Z, THROW)
+}
+
+export function SlashSpam(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+
+    -- The way one goes: the way the caster faces as it leaves, across the ground (its Config's NoAim)
+    const Facing = () => {
+        const Look = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+        return Look.Magnitude > 1e-3 ? Look.Unit : Vector3.new(0, 0, -1)
+    }
+
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while it swings, the hit's own stun takes over from here, and no more slashes go
+    Watch.OnInterrupt(ReleaseHold)
+    const StartedAt = os.clock()
+    const Until = (Time: number) => WaitUnlessInterrupted(math.max(StartedAt + Time - os.clock(), 0), Watch) and Character.Parent ~= nil and not IsDead(Character)
+    const Anim = GTFriskAnimation(Context.Phase, "Determination", "SlashSpam")
+    const Finish = () => {
+        if(Watch.Interrupted() and Anim) StopAnimations(Character, [Anim], 0.1)
+        ReleaseHold()
+        Watch.Stop()
+    }
+
+    const Timing = TIMINGS[math.clamp(Context.Phase, 1, TIMINGS.length)]
+    const StartSound = GTFriskSound(Context.Phase, "Determination", "SlashSpam")
+    if(StartSound) PlaySound(StartSound, Root)
+    if(not Until(Timing.SwingAt)) return Finish()
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+
+    const SlashSound = GTFriskSound(Context.Phase, "Determination", "Slash")
+    for(const At of Timing.SlashAt) {
+        if(not Until(At)) return Finish()
+        if(SlashSound) PlaySound(SlashSound, Root)
+        -- Each from where the caster is and the way it faces as that one leaves, as the original's
+        const From = Root.Position
+        const Way = Facing()
+        SendSlash(Character, "Slash", CFrame.lookAt(From, From + Way), SLASH, (Victim, Flying) => Strike(Character, Victim, Flying))
+    }
+    Until(Timing.CastTime)
+    Finish()
+}

@@ -1,0 +1,249 @@
+import { KINDNESS_HEAL, KINDNESS_TIMES, KindnessReach, SOULS } from "../UltTimeline"
+import { EffectsFolder } from "../../../Common/Folders"
+import { Smooth } from "../../../Common/Math"
+import { Over, Now, RootOf, PartOf, DustRing, LightBall, Shake } from "./Common"
+import type { KindnessState, Playing } from "./Common"
+
+-- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Kindness's part
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+-- Kindness: motes of light, one every MOTE_EVERY, coming in to the caster's torso from this far
+-- out (over MOTE_TIME); the caster glowing more and more as they do
+const MOTE_EVERY = 0.035
+
+const MOTE_FROM = [6, 10]
+
+const MOTE_SIZE = 0.35
+
+const MOTE_TIME = 0.45
+
+const GLOW_FILL = 0.55
+
+const GLOW_LIGHT = 3
+
+const GLOW_RANGE = 14
+
+const GLOW_FADE = 0.5
+
+-- Healed: a burst this big, and the amount rising this far over this long
+const HEAL_BURST = 6
+
+const HEAL_BURST_TIME = 0.4
+
+const HEAL_TEXT_RISE = 3
+
+const HEAL_TEXT_TIME = 1
+
+-- The shockwave: the ball in the middle (this high over the ground) grows to WAVE_BALL across
+-- (over WAVE_BALL_TIME) and fades; the ring (WAVE_SEGMENTS pieces, this tall and thick) runs out
+-- with a faint disc under it, fading as it goes, gone WAVE_LINGER after it is all the way out
+const WAVE_BALL_UP = 3
+
+const WAVE_BALL = 16
+
+const WAVE_BALL_TIME = 0.35
+
+const WAVE_BALL_FADE = 0.8
+
+const WAVE_SEGMENTS = 48
+
+const WAVE_TALL = 1.6
+
+const WAVE_THICK = 0.5
+
+const WAVE_LINGER = 0.2
+
+const WAVE_COLOR = Color3.fromRGB(150, 255, 110)
+
+const WAVE_DUST = 24
+
+-- A mote of light from somewhere round Torso, in to it
+function Mote(Torso: BasePart, Random_: Random) {
+    const Way = Random_:NextUnitVector()
+    const From = Torso.Position + Vector3.new(Way.X, math.abs(Way.Y) * 0.8, Way.Z).Unit * Random_:NextNumber(MOTE_FROM[1], MOTE_FROM[2])
+    const Part = LightBall("KindnessMote", SOULS[5].Color:Lerp(WAVE_COLOR, Random_:NextNumber()), MOTE_SIZE, From)
+    Part.Transparency = 0.2
+    const Tween = TweenService:Create(Part, TweenInfo.new(MOTE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Position: Torso.Position, Size: Vector3.one * MOTE_SIZE * 0.4 })
+    Tween:Play()
+    task.delay(MOTE_TIME, () => Part:Destroy())
+}
+
+-- Healed: a burst of light at At and the amount rising over it (his green glow is every heal's:
+-- server/Combat/Heal, shared/Effects/HealEffect)
+function HealBurst(At: Vector3) {
+    const Ball = LightBall("KindnessHeal", SOULS[5].Color, 1, At)
+    Ball.Transparency = 0.3
+    TweenService:Create(Ball, TweenInfo.new(HEAL_BURST_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size: Vector3.one * HEAL_BURST, Transparency: 1 }):Play()
+    const Anchor = Instance.new("Part")
+    Anchor.Name = "KindnessHealText"
+    Anchor.Anchored = true
+    Anchor.CanCollide = false
+    Anchor.CanQuery = false
+    Anchor.CanTouch = false
+    Anchor.Transparency = 1
+    Anchor.Size = Vector3.one * 0.2
+    Anchor.CFrame = CFrame.new(At + Vector3.new(0, 2, 0))
+    Anchor.Parent = EffectsFolder
+    const Board = Instance.new("BillboardGui")
+    Board.Size = UDim2.fromOffset(140, 50)
+    Board.AlwaysOnTop = true
+    Board.LightInfluence = 0
+    Board.Adornee = Anchor
+    Board.Parent = Anchor
+    const Text = Instance.new("TextLabel")
+    Text.BackgroundTransparency = 1
+    Text.Size = UDim2.fromScale(1, 1)
+    Text.Font = Enum.Font.Arcade
+    Text.TextScaled = true
+    Text.TextColor3 = WAVE_COLOR
+    Text.TextStrokeTransparency = 0
+    Text.Text = `+${KINDNESS_HEAL}`
+    Text.Parent = Board
+    const Info = TweenInfo.new(HEAL_TEXT_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    TweenService:Create(Anchor, Info, { CFrame: Anchor.CFrame + Vector3.new(0, HEAL_TEXT_RISE, 0) }):Play()
+    TweenService:Create(Text, TweenInfo.new(HEAL_TEXT_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { TextTransparency: 1, TextStrokeTransparency: 1 }):Play()
+    task.delay(math.max(HEAL_BURST_TIME, HEAL_TEXT_TIME), () => {
+        Ball:Destroy()
+        Anchor:Destroy()
+    })
+}
+
+-- The shockwave from Center, Late into it: the ball in the middle growing and fading, the ring
+-- running out with the disc under it, and dust thrown up round it
+function KindnessWave(Center: Vector3, Late: number) {
+    const Started = os.clock() - Late
+    const Ball = LightBall("KindnessWaveBall", SOULS[5].Color, 2, Center + Vector3.new(0, WAVE_BALL_UP, 0))
+    Ball.Transparency = 0.5
+    const Pieces: Part[] = []
+    const Make = (Name: string, Shape: Enum.PartType): Part => {
+        const Part = Instance.new("Part")
+        Part.Name = Name
+        Part.Shape = Shape
+        Part.Anchored = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.CastShadow = false
+        Part.Material = Enum.Material.Neon
+        Part.Color = WAVE_COLOR
+        Part.Parent = EffectsFolder
+        return Part
+    }
+    for(i = 1, WAVE_SEGMENTS) Pieces:push(Make("KindnessWaveRing", Enum.PartType.Block))
+    const Disc = Make("KindnessWaveDisc", Enum.PartType.Cylinder)
+    Disc.Material = Enum.Material.SmoothPlastic
+    DustRing(Center, WAVE_DUST, 10)
+    const Over = KINDNESS_TIMES.WaveTime + WAVE_LINGER
+    const Lifted = Center + Vector3.new(0, WAVE_TALL / 2, 0)
+    let Connection: RBXScriptConnection | nil = nil
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Since = os.clock() - Started
+        if(Since >= math.max(Over, WAVE_BALL_FADE)) {
+            Connection?:Disconnect()
+            Ball:Destroy()
+            Disc:Destroy()
+            for(const Piece of Pieces) Piece:Destroy()
+            return
+        }
+        -- The ball: out fast, then fading
+        const Grow = 1 - (1 - math.clamp(Since / WAVE_BALL_TIME, 0, 1)) ^ 3
+        Ball.Size = Vector3.one * (2 + (WAVE_BALL - 2) * Grow)
+        Ball.Transparency = 0.5 + 0.5 * Smooth(Since / WAVE_BALL_FADE)
+        -- The ring and the disc under it
+        const Radius = math.max(KindnessReach(Since), 0.5)
+        const Fade = math.clamp(Since / Over, 0, 1)
+        const Length = 2 * math.pi * Radius / WAVE_SEGMENTS * 1.1
+        for(const [Index, Piece] of ipairs(Pieces)) {
+            const Angle = (Index / WAVE_SEGMENTS) * math.pi * 2
+            const Out = Vector3.new(math.cos(Angle), 0, math.sin(Angle))
+            const At = Lifted + Out * Radius
+            Piece.Size = Vector3.new(WAVE_THICK, WAVE_TALL * (1 - 0.5 * Fade), Length)
+            Piece.CFrame = CFrame.lookAt(At, At + Vector3.yAxis:Cross(Out))
+            Piece.Transparency = 0.25 + 0.75 * Fade * Fade
+        }
+        Disc.Size = Vector3.new(0.15, Radius * 2, Radius * 2)
+        Disc.CFrame = CFrame.new(Center + Vector3.new(0, 0.1, 0)) * CFrame.Angles(0, 0, math.pi / 2)
+        Disc.Transparency = 0.8 + 0.2 * Fade
+    })
+}
+
+-- Kindness as everyone sees it, by how long since it started
+export function StepKindness(Play: Playing) {
+    const Kindness = Play.Kindness
+    if(not Kindness) return
+    const Since = Now() - (Play.StageAt["Kindness"] ?? Now())
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    const Caster = Play.Find(Play.Caster)
+    const Torso = PartOf(Caster, "Torso") ?? RootOf(Caster)
+
+    -- The light coming in, the caster glowing more and more with it
+    const GatherFrom = KINDNESS_TIMES.Kneel / 2
+    if(Torso and Since >= GatherFrom and Since < KINDNESS_TIMES.Heal - MOTE_TIME * 0.5) {
+        const Due = math.floor((Since - GatherFrom) / MOTE_EVERY) + 1
+        const Random_ = Random.new()
+        while(Kindness.Motes < Due) {
+            Kindness.Motes += 1
+            Mote(Torso, Random_)
+        }
+    }
+    if(Caster and Torso and not Kindness.Glow and Since < KINDNESS_TIMES.Wave) {
+        const Glow = Instance.new("Highlight")
+        Glow.Name = "AsgoreUltKindness"
+        Glow.FillColor = SOULS[5].Color
+        Glow.OutlineColor = WAVE_COLOR
+        Glow.FillTransparency = 1
+        Glow.OutlineTransparency = 1
+        Glow.DepthMode = Enum.HighlightDepthMode.Occluded
+        Glow.Adornee = Caster
+        Glow.Parent = EffectsFolder
+        Kindness.Glow = Glow
+        const Light = Instance.new("PointLight")
+        Light.Color = SOULS[5].Color
+        Light.Range = GLOW_RANGE
+        Light.Brightness = 0
+        Light.Parent = Torso
+        Kindness.Light = Light
+    }
+    const Gather = Smooth((Since - GatherFrom) / (KINDNESS_TIMES.Heal - GatherFrom)) * (1 - Smooth((Since - KINDNESS_TIMES.Wave) / GLOW_FADE))
+    if(Kindness.Glow) {
+        Kindness.Glow.FillTransparency = 1 - GLOW_FILL * Gather
+        Kindness.Glow.OutlineTransparency = 1 - Gather
+    }
+    if(Kindness.Light) Kindness.Light.Brightness = GLOW_LIGHT * Gather
+
+    if(Once("Heal", KINDNESS_TIMES.Heal) and Torso and Since < KINDNESS_TIMES.Heal + HEAL_TEXT_TIME) HealBurst(Torso.Position)
+    if(Once("Wave", KINDNESS_TIMES.Wave) and Since < KINDNESS_TIMES.Wave + KINDNESS_TIMES.WaveTime) KindnessWave(Kindness.Center, Since - KINDNESS_TIMES.Wave)
+}
+
+-- What only its two get: the camera's shakes
+export function StepKindnessView(Play: Playing) {
+    const Since = Now() - (Play.StageAt["Kindness"] ?? Now())
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    if(Once("ViewHeal", KINDNESS_TIMES.Heal)) Shake(1.5, 0.3)
+    if(Once("ViewWave", KINDNESS_TIMES.Wave)) Shake(5, 0.6)
+}
+
+-- Everything of Kindness taken away, however it ended (the wave plays out by itself)
+export function EndKindness(Kindness: KindnessState) {
+    const Glow = Kindness.Glow
+    const Light = Kindness.Light
+    Kindness.Glow = nil
+    Kindness.Light = nil
+    const Info = TweenInfo.new(GLOW_FADE / 2)
+    if(Glow) TweenService:Create(Glow, Info, { FillTransparency: 1, OutlineTransparency: 1 }):Play()
+    if(Light) TweenService:Create(Light, Info, { Brightness: 0 }):Play()
+    task.delay(GLOW_FADE / 2, () => {
+        Glow?:Destroy()
+        Light?:Destroy()
+    })
+}

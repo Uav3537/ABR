@@ -1,0 +1,399 @@
+import { bridge } from "bridge"
+import type { ServerSend } from "../shared/Network/ServerSend"
+
+-- Watching a 1v1 (server/Combat/Duel's Spectate): no character, a camera only, kept inside the
+-- arena (Area, its inside, as the server measured it). Two modes:
+--   Free: flies as Studio's camera does. WASD, E/Space up, Q/Ctrl down, Shift faster; the right
+--     mouse button held (or a drag on a touch screen) looks round; the wheel moves forward/back
+--   Follow: orbits one of the two, looking at them. The right mouse button (or a drag) turns
+--     round them; the wheel zooms
+-- 1 is Free, 2 and 3 follow each of the two; the buttons along the bottom do the same, and Leave
+-- goes back to the menu (SpectateLeave). The server says when it starts (StartSpectate) and when
+-- it is over (StopSpectate), the 1v1 over or this player gone back
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const UserInputService = game:GetService("UserInputService")
+
+const LocalPlayer = Players.LocalPlayer
+
+const GUI_NAME = "Spectate"
+const BIND_NAME = "ABRSpectate"
+const FONT = Enum.Font.GothamBold
+const TEXT_COLOR = Color3.new(1, 1, 1)
+const DIM_COLOR = Color3.fromRGB(170, 170, 170)
+const BUTTON_COLOR = Color3.new(0, 0, 0)
+const ACTIVE_COLOR = Color3.fromRGB(255, 213, 0)
+
+-- Free: studs a second, and with Shift held
+const FREE_SPEED = 40
+const FAST_SPEED = 140
+-- Studs one notch of the wheel moves the free camera
+const WHEEL_STEP = 8
+-- Radians a pixel of the mouse, or of a drag, turns the camera
+const MOUSE_TURN = math.rad(0.3)
+const TOUCH_TURN = math.rad(0.4)
+-- How far up or down it can look
+const MAX_PITCH = math.rad(80)
+-- Follow: how far behind, its range, and how much one notch of the wheel changes it
+const FOLLOW_DISTANCE = 16
+const MIN_FOLLOW = 6
+const MAX_FOLLOW = 80
+const FOLLOW_STEP = 3
+-- Looked at this far over the followed one's root
+const FOLLOW_HEIGHT = 2
+-- How fast the followed camera catches up, a second
+const FOLLOW_SMOOTHING = 12
+-- Where the free camera starts: this high over the floor, and this far back toward the arena's
+-- side (as a share of half its depth), looking at the floor's middle
+const START_HEIGHT = 60
+const START_BACK = 0.5
+
+-- A fixed send of this module's own (client/Main's rule: never exported)
+const Send: ServerSend = (Type, ...Args) => {
+    bridge.send(Type, ...Args)
+}
+
+type Mode = "Free" | Player
+
+type Session = {
+    Area: CFrame,
+    Half: Vector3,
+    Duelists: Player[],
+    Mode: Mode,
+    Position: Vector3,
+    Yaw: number,
+    Pitch: number,
+    Distance: number,
+    -- Held by a hold button on a touch screen: 1 forward, -1 back
+    TouchMove: number,
+    Looking: boolean,
+    -- The touch that turns the camera, if any
+    Drag: InputObject | nil,
+    Gui: ScreenGui,
+    Buttons: { Mode: Mode, Button: TextButton }[],
+    Connections: RBXScriptConnection[],
+}
+
+let Current: Session | nil = nil
+
+-- Position kept inside the arena
+function Clamp(Session: Session, Position: Vector3): Vector3 {
+    const Local = Session.Area:PointToObjectSpace(Position)
+    const Half = Session.Half
+    return Session.Area:PointToWorldSpace(Vector3.new(
+        math.clamp(Local.X, -Half.X, Half.X),
+        math.clamp(Local.Y, -Half.Y, Half.Y),
+        math.clamp(Local.Z, -Half.Z, Half.Z),
+    ))
+}
+
+function Rotation(Session: Session): CFrame {
+    return CFrame.fromOrientation(Session.Pitch, Session.Yaw, 0)
+}
+
+-- Yaw and pitch taken from where the camera looks now, so a change of mode doesn't jump
+function TakeRotation(Session: Session, From: CFrame) {
+    const [Pitch, Yaw] = From:ToOrientation()
+    Session.Pitch = math.clamp(Pitch, -MAX_PITCH, MAX_PITCH)
+    Session.Yaw = Yaw
+}
+
+function FollowedRoot(Session: Session): BasePart | nil {
+    const Mode = Session.Mode
+    if(Mode == "Free") return nil
+    const Root = (Mode as Player).Character?:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}
+
+function Typing(): boolean {
+    return UserInputService:GetFocusedTextBox() ~= nil
+}
+
+function Axis(Plus: Enum.KeyCode[], Minus: Enum.KeyCode[]): number {
+    let Value = 0
+    for(const Key of Plus) {
+        if(UserInputService:IsKeyDown(Key)) {
+            Value += 1
+            break
+        }
+    }
+    for(const Key of Minus) {
+        if(UserInputService:IsKeyDown(Key)) {
+            Value -= 1
+            break
+        }
+    }
+    return Value
+}
+
+function Step(Delta: number) {
+    const Session = Current
+    if(not Session) return
+    const Camera = workspace.CurrentCamera
+    Camera.CameraType = Enum.CameraType.Scriptable
+    UserInputService.MouseBehavior = Session.Looking ? Enum.MouseBehavior.LockCurrentPosition : Enum.MouseBehavior.Default
+
+    if(Session.Mode == "Free") {
+        let Move = Vector3.zero
+        if(not Typing()) {
+            Move = Vector3.new(
+                Axis([Enum.KeyCode.D], [Enum.KeyCode.A]),
+                Axis([Enum.KeyCode.E, Enum.KeyCode.Space], [Enum.KeyCode.Q, Enum.KeyCode.LeftControl]),
+                -Axis([Enum.KeyCode.W], [Enum.KeyCode.S]) - Session.TouchMove,
+            )
+        }
+        const Fast = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+        let At: Vector3 = Session.Position
+        if(Move.Magnitude > 0) {
+            const Way = Rotation(Session):VectorToWorldSpace(Vector3.new(Move.X, 0, Move.Z)) + Vector3.new(0, Move.Y, 0)
+            At = Clamp(Session, At + Way.Unit * (Fast ? FAST_SPEED : FREE_SPEED) * Delta)
+            Session.Position = At
+        }
+        Camera.CFrame = CFrame.new(At) * Rotation(Session)
+        return
+    }
+
+    -- Follow: the one followed not here yet (still streaming in, or between characters), the
+    -- camera waits where it is
+    const Root = FollowedRoot(Session)
+    if(not Root) return
+    const Focus = Root.Position + Vector3.new(0, FOLLOW_HEIGHT, 0)
+    const Goal = Clamp(Session, Focus - Rotation(Session).LookVector * Session.Distance)
+    const Alpha = math.clamp(Delta * FOLLOW_SMOOTHING, 0, 1)
+    Session.Position = Session.Position:Lerp(Goal, Alpha)
+    if((Session.Position - Focus).Magnitude < 1e-3) return
+    Camera.CFrame = CFrame.lookAt(Session.Position, Focus)
+}
+
+function DrawButtons(Session: Session) {
+    for(const Entry of Session.Buttons) {
+        const Active = Entry.Mode == Session.Mode
+        Entry.Button.TextColor3 = Active ? ACTIVE_COLOR : TEXT_COLOR
+        const Stroke = Entry.Button:FindFirstChildOfClass("UIStroke")
+        if(Stroke) {
+            Stroke.Color = Active ? ACTIVE_COLOR : TEXT_COLOR
+            Stroke.Transparency = Active ? 0.1 : 0.6
+        }
+    }
+}
+
+function SetMode(Session: Session, Mode: Mode) {
+    if(Mode ~= "Free" and not Session.Duelists:includes(Mode as Player)) return
+    -- Goes on from where the camera is now
+    const Camera = workspace.CurrentCamera
+    Session.Position = Clamp(Session, Camera.CFrame.Position)
+    TakeRotation(Session, Camera.CFrame)
+    Session.Mode = Mode
+    DrawButtons(Session)
+}
+
+function Corner(Parent: Instance, Radius: number) {
+    const Item = Instance.new("UICorner")
+    Item.CornerRadius = UDim.new(0, Radius)
+    Item.Parent = Parent
+}
+
+function NewButton(Parent: Instance, Text: string, Order: number): TextButton {
+    const Button = Instance.new("TextButton")
+    Button.Name = Text
+    Button.AutoButtonColor = false
+    Button.Text = Text
+    Button.Font = FONT
+    Button.TextSize = 16
+    Button.TextColor3 = TEXT_COLOR
+    Button.TextTruncate = Enum.TextTruncate.AtEnd
+    Button.Size = UDim2.fromOffset(130, 40)
+    Button.BackgroundColor3 = BUTTON_COLOR
+    Button.BackgroundTransparency = 0.35
+    Button.LayoutOrder = Order
+    Button.Parent = Parent
+    Corner(Button, 10)
+    const Stroke = Instance.new("UIStroke")
+    Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    Stroke.Color = TEXT_COLOR
+    Stroke.Transparency = 0.6
+    Stroke.Thickness = 1.5
+    Stroke.Parent = Button
+    return Button
+}
+
+function NewLabel(Parent: Instance, Text: string, Size: number, Color: Color3, Y: number): TextLabel {
+    const Label = Instance.new("TextLabel")
+    Label.BackgroundTransparency = 1
+    Label.AnchorPoint = Vector2.new(0.5, 0)
+    Label.Position = UDim2.new(0.5, 0, 0, Y)
+    Label.Size = UDim2.new(1, -40, 0, Size + 6)
+    Label.Font = FONT
+    Label.TextSize = Size
+    Label.TextColor3 = Color
+    Label.TextStrokeTransparency = 0.5
+    Label.Text = Text
+    Label.Parent = Parent
+    return Label
+}
+
+function TouchOnly(): boolean {
+    return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+}
+
+-- The title, the hint, and the buttons along the bottom
+function BuildGui(Session: Session): ScreenGui {
+    const Gui = Instance.new("ScreenGui")
+    Gui.Name = GUI_NAME
+    Gui.ResetOnSpawn = false
+    Gui.IgnoreGuiInset = true
+    Gui.DisplayOrder = 60
+    Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    const [A, B] = [Session.Duelists[1], Session.Duelists[2]]
+    NewLabel(Gui, `Spectating  ${A.DisplayName}  vs  ${B.DisplayName}`, 22, TEXT_COLOR, 46)
+    NewLabel(Gui, TouchOnly()
+        ? "Drag to look · Hold Forward / Back to fly"
+        : "WASD move · E/Q up/down · Shift fast · Hold right mouse to look · Wheel zoom · 1 Free · 2/3 Follow",
+        14, DIM_COLOR, 76)
+
+    const Bar = Instance.new("Frame")
+    Bar.Name = "Bar"
+    Bar.BackgroundTransparency = 1
+    Bar.AnchorPoint = Vector2.new(0.5, 1)
+    Bar.Position = UDim2.new(0.5, 0, 1, -24)
+    Bar.Size = UDim2.new(1, -40, 0, 40)
+    Bar.Parent = Gui
+    const Layout = Instance.new("UIListLayout")
+    Layout.FillDirection = Enum.FillDirection.Horizontal
+    Layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    Layout.SortOrder = Enum.SortOrder.LayoutOrder
+    Layout.Padding = UDim.new(0, 10)
+    Layout.Parent = Bar
+
+    const Modes: { Mode: Mode, Text: string }[] = [
+        { Mode: "Free", Text: "Free Cam" },
+        { Mode: A, Text: A.DisplayName },
+        { Mode: B, Text: B.DisplayName },
+    ]
+    for(const [i, Entry] of Modes:entries()) {
+        const Button = NewButton(Bar, Entry.Text, i)
+        Button.Activated:Connect(() => SetMode(Session, Entry.Mode))
+        Session.Buttons:push({ Mode: Entry.Mode, Button: Button })
+    }
+    const Leave = NewButton(Bar, "Leave", Modes.length + 1)
+    Leave.TextColor3 = Color3.fromRGB(255, 110, 110)
+    Leave.Activated:Connect(() => Send("SpectateLeave"))
+
+    -- No keys on a touch screen: held buttons fly the free camera forward and back
+    if(TouchOnly()) {
+        const Hold = (Text: string, Way: number, Y: number) => {
+            const Button = NewButton(Gui, Text, 0)
+            Button.AnchorPoint = Vector2.new(1, 1)
+            Button.Position = UDim2.new(1, -24, 1, Y)
+            Button.Size = UDim2.fromOffset(110, 44)
+            Button.InputBegan:Connect((Input: InputObject) => {
+                if(Input.UserInputType == Enum.UserInputType.Touch) Session.TouchMove = Way
+            })
+            Button.InputEnded:Connect((Input: InputObject) => {
+                if(Input.UserInputType == Enum.UserInputType.Touch and Session.TouchMove == Way) Session.TouchMove = 0
+            })
+        }
+        Hold("Forward", 1, -136)
+        Hold("Back", -1, -84)
+    }
+
+    DrawButtons(Session)
+    Gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    return Gui
+}
+
+function Turn(Session: Session, Delta: Vector3, Rate: number) {
+    Session.Yaw -= Delta.X * Rate
+    Session.Pitch = math.clamp(Session.Pitch - Delta.Y * Rate, -MAX_PITCH, MAX_PITCH)
+}
+
+const NumberKeys: { [Enum.KeyCode]: number } = {
+    [Enum.KeyCode.One]: 1,
+    [Enum.KeyCode.Two]: 2,
+    [Enum.KeyCode.Three]: 3,
+}
+
+function Listen(Session: Session) {
+    const Connections = Session.Connections
+    Connections:push(UserInputService.InputBegan:Connect((Input: InputObject, Processed: boolean) => {
+        if(Input.UserInputType == Enum.UserInputType.MouseButton2) {
+            if(not Processed) Session.Looking = true
+            return
+        }
+        if(Input.UserInputType == Enum.UserInputType.Touch) {
+            if(not Processed and Session.Drag == nil) Session.Drag = Input
+            return
+        }
+        if(Processed or Typing()) return
+        const Number = NumberKeys[Input.KeyCode]
+        if(Number == nil) return
+        SetMode(Session, Number == 1 ? "Free" : Session.Duelists[Number - 1] ?? "Free")
+    }))
+    Connections:push(UserInputService.InputChanged:Connect((Input: InputObject, Processed: boolean) => {
+        if(Input.UserInputType == Enum.UserInputType.MouseMovement) {
+            if(Session.Looking) Turn(Session, Input.Delta, MOUSE_TURN)
+        } else if(Input.UserInputType == Enum.UserInputType.Touch) {
+            if(Input == Session.Drag) Turn(Session, Input.Delta, TOUCH_TURN)
+        } else if(Input.UserInputType == Enum.UserInputType.MouseWheel and not Processed) {
+            const Notches = Input.Position.Z
+            if(Session.Mode == "Free") {
+                Session.Position = Clamp(Session, Session.Position + Rotation(Session).LookVector * Notches * WHEEL_STEP)
+            } else {
+                Session.Distance = math.clamp(Session.Distance - Notches * FOLLOW_STEP, MIN_FOLLOW, MAX_FOLLOW)
+            }
+        }
+    }))
+    Connections:push(UserInputService.InputEnded:Connect((Input: InputObject) => {
+        if(Input.UserInputType == Enum.UserInputType.MouseButton2) Session.Looking = false
+        if(Input == Session.Drag) Session.Drag = nil
+    }))
+}
+
+-- The server's word that this player watches the 1v1 between A and B, in Area (its inside:
+-- centre and size)
+export function StartSpectate(Area: CFrame, Size: Vector3, A: Player, B: Player) {
+    StopSpectate()
+    const Half = Size / 2
+    const Start = Area:PointToWorldSpace(Vector3.new(0, -Half.Y + START_HEIGHT, Half.Z * START_BACK))
+    const Look = Area:PointToWorldSpace(Vector3.new(0, -Half.Y, 0))
+    const Session: Session = {
+        Area: Area,
+        Half: Half,
+        Duelists: [A, B],
+        Mode: "Free",
+        Position: Start,
+        Yaw: 0,
+        Pitch: 0,
+        Distance: FOLLOW_DISTANCE,
+        TouchMove: 0,
+        Looking: false,
+        Drag: nil,
+        Gui: nil as any,
+        Buttons: [],
+        Connections: [],
+    }
+    Session.Position = Clamp(Session, Start)
+    TakeRotation(Session, CFrame.lookAt(Session.Position, Look))
+    Current = Session
+    Session.Gui = BuildGui(Session)
+    Listen(Session)
+    RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 1, Step)
+}
+
+-- Over: the camera back to Roblox's own, the controls and the bar gone
+export function StopSpectate() {
+    const Session = Current
+    if(not Session) return
+    Current = nil
+    RunService:UnbindFromRenderStep(BIND_NAME)
+    for(const Connection of Session.Connections) Connection:Disconnect()
+    Session.Gui:Destroy()
+    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+    workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
+}
+
+export function IsSpectating(): boolean {
+    return Current ~= nil
+}

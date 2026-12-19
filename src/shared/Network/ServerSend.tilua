@@ -1,0 +1,6 @@
+import type { ServerHandlerType } from "../../server/Handler"
+
+-- Kept apart from Handler, which server/Handler imports back
+
+-- What Main.client hands out to send with: bridge can't be passed, and this can
+export type ServerSend = <K extends keyof ServerHandlerType>(Type: K, ...Args: ServerHandlerType[K]["_args"]) => void

@@ -1,0 +1,335 @@
+import type { ClassConfig, ClassInfo } from "../ClassConfig"
+import { ClassFolder, Assets } from "../../Common/AssetFolders"
+import { Dash as DashEffect } from "../../Effects/Effects"
+import { AFTER_INVULNERABLE, AWAKENING_SET_DOWN, AWAKENING_TIME, HEALTH_EVERY, HEALTH_STEP, LEVEL_UP_AT, PlayAwakening, StopAwakening } from "../../SkillEffects/GTFrisk/Awakening"
+
+-- Glitchtale Frisk's Config, as Sans's and Asgore's (shared/Classes/Configs): what the client plays
+-- and what the server checks. What the menu and the HUD say of him is GTFriskInfo below.
+--
+-- His animations and sounds are each phase's own (shared/Common/AssetFolders: Phase1, Phase2),
+-- what both use copied into each, and nothing borrowed from another class: what looks like Sans's
+-- (the dashes, the swing) is the original's for every class, GTFrisk's as well.
+-- Values come from the original's Controller and its Module
+-- (decompiled/ABL_dump/GTFController, GTFControllerModule; its default skin) where it has them;
+-- every other value is a placeholder, to be tuned. Two phases, as GTFriskInfo's two stats: the first can't teleport, the second can.
+-- Their skills are added one by one, each with its handler (server/Skills/GTFrisk)
+
+-- His own: the original's melee is every class's (one controller), so this is a copy of Sans's
+const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("GTFrisk")
+
+-- The character's scale. Placeholder
+const SIZE = 1
+
+-- A phase's animations. The original's: idle, walk, its Run and Block (one animation, so it
+-- starts the block too); from its second life another walk and Block2, each in Phase2.
+-- Dash: the original's are every class's (ReplicatedStorage.Animations.Dash, 11955893872 and
+-- on, seen on his own dash in the live game), copied into each phase.
+-- Melee: the original's MeleeAnims, in both phases: Slash1 to Slash5 are Lmbs 1 to 5, and the
+-- third comes again before the last
+function PhaseAnims(Phase: number): ClassConfig["Anims"] {
+    const Folder = ClassFolder("Animations", "GTFrisk", Phase)
+    const Anim = (Name: string) => Folder:WaitForChild<Animation>(Name)
+    const Lmbs = Folder:WaitForChild("Lmbs")
+    const Swing = (Name: string) => Lmbs:WaitForChild<Animation>(Name)
+    const Dashs = Folder:WaitForChild("Dashs")
+    return {
+        Idle: Anim("Idle"),
+        Walk: Anim("Walk"),
+        Run: Anim("Run"),
+        Block: Anim("Block"),
+        BlockStart: Anim("Block"),
+        Dash: {
+            W: Dashs:WaitForChild<Animation>("Forward"),
+            A: Dashs:WaitForChild<Animation>("Left"),
+            S: Dashs:WaitForChild<Animation>("Backward"),
+            D: Dashs:WaitForChild<Animation>("Right")
+        },
+        Melee: [Swing("1"), Swing("2"), Swing("3"), Swing("4"), Swing("3"), Swing("5")]
+    }
+}
+const Anims = PhaseAnims(1)
+const Phase2Anims = PhaseAnims(2)
+
+const Sounds1 = ClassFolder("Sounds", "GTFrisk", 1)
+const Sounds2 = ClassFolder("Sounds", "GTFrisk", 2)
+
+-- His Stamina is 200 (GTFriskInfo). Placeholder: Sans's
+const Stamina: ClassConfig["Stamina"] = {
+    DashCost: 10,
+    RunDrain: 10,
+    Regen: 15,
+    RegenDelay: 1
+}
+
+-- The original's (its ChatModule, live): red, and its GTFrisk chat sound (10285175022) in
+-- each phase
+const CHAT_COLOR = Color3.fromRGB(255, 0, 0)
+const Chat: ClassConfig["Chat"] = {
+    Color: CHAT_COLOR,
+    Sound: Sounds1:FindFirstChild("Chat") as Sound | nil
+}
+const Phase2ChatSound = Sounds2:FindFirstChild("Chat") as Sound | nil
+const Phase2Chat: ClassConfig["Chat"] = {
+    Color: CHAT_COLOR,
+    Sound: Phase2ChatSound
+}
+
+-- The original's walkspeed and runspeed (75 from its second life). Dash: as the original's (it
+-- has no dashspeed), it is pushed at 90 studs a second by its Vel for its dashtime (0.2 s,
+-- Cooldown.DashTime), its run going on at Run, as Asgore's
+const Speed: ClassConfig["Speed"] = {
+    Walk: 9,
+    Run: 63,
+    Dash: 90
+}
+const Phase2Speed: ClassConfig["Speed"] = { ...Speed, Run: 75 }
+
+const Combo: ClassConfig["Combo"] = {
+    -- The original's Comboamt, attackdebounce, combodebounce, combodebounce2 (unset: 1.5) and
+    -- the Controller's 0.475 s swing
+    Amount: 6,
+    AttackDebounce: 0.325,
+    Debounce: 2,
+    Reset: 1.5,
+    SwingTime: 0.475,
+    -- Nothing is held out for the swings, so this is not used
+    BoneTime: 0,
+    Hitbox: {
+        Shape: Hitboxes:WaitForChild<Model>("Lmb"),
+        Offset: 3,
+        -- The original Controller's 0.15 + 0.05
+        Delay: 0.2,
+        Knockback: 6,
+        KnockbackTime: 0.8,
+        -- A hit goes by his Attack and the victim's Defense, unlike Sans's
+        Damage: {
+            Damage: 1,
+            KR: false,
+            TrueDamage: false,
+            BreakBlock: false,
+            Melee: true
+        },
+        Stun: 0.9
+    },
+    Finisher: {
+        -- The original's Combodel
+        ExtraDelay: 0.22,
+        Up: 0,
+        Damage: {
+            Damage: 1,
+            KR: false,
+            TrueDamage: false,
+            BreakBlock: true,
+            Melee: true
+        },
+        Knockback: {
+            Strength: 75,
+            AirTime: 0.5,
+            SlideDivide: 1.03
+        }
+    }
+}
+
+-- The original's MeleeSlashDirs (its first life's): a red slash on swings 2 to 6, none on the
+-- first. It has none for the second life, so phase 2 draws none
+const SLASH_RED = Color3.fromRGB(255, 0, 0)
+const MeleeSlashes: ClassConfig["MeleeSlashes"] = {
+    [2]: { Delay: 0.25, Rotation: CFrame.Angles(0, math.rad(35), 0) * CFrame.Angles(0, 0, math.rad(-60)), Speed: 1, Color: SLASH_RED },
+    [3]: { Delay: 0.25, Rotation: CFrame.Angles(0, math.rad(-25), 0) * CFrame.Angles(0, 0, math.rad(55)), Speed: 1, Color: SLASH_RED },
+    [4]: { Delay: 0.25, Rotation: CFrame.Angles(0, math.rad(25), 0) * CFrame.Angles(0, 0, math.rad(-65)), Speed: 1, Color: SLASH_RED },
+    [5]: { Delay: 0.25, Rotation: CFrame.Angles(math.rad(12), 0, 0) * CFrame.Angles(0, math.rad(-25), 0) * CFrame.Angles(0, 0, math.rad(65)), Speed: 1, Color: SLASH_RED },
+    [6]: { Delay: 0.5, Rotation: CFrame.Angles(0, 0, math.rad(-5)), Speed: 0.8, Color: SLASH_RED }
+}
+
+-- The original's hit sounds (observed on its 150DefenseDummy, a whole combo): the first swing, a
+-- shield bash, is Punch (LmbHit, rbxassetid://9117969892), the sword's five Hurt2
+-- (SwordHit, rbxassetid://935843979). Its swing is Swing (rbxassetid://5835032207, every
+-- class's, seen on his own swings in the live game): Lmb
+function PhaseLmbHits(Sounds: Instance): { [Swing: number]: Sound } {
+    const SwordHit = Sounds:WaitForChild<Sound>("SwordHit")
+    return {
+        [2]: SwordHit,
+        [3]: SwordHit,
+        [4]: SwordHit,
+        [5]: SwordHit,
+        [6]: SwordHit
+    }
+}
+
+-- The original's hit effects (observed, the same in both lives): the shield bash Blunt, the
+-- sword's five Sword
+const LMB_HIT_EFFECTS: ClassConfig["LmbHitEffects"] = { [1]: "Blunt" }
+
+const Death: ClassConfig["Death"] = {
+    -- Placeholder: no death effect yet
+    Time: 3,
+    Play: () => {}
+}
+
+-- What the menu and the HUD say of him (shared/Classes/ClassConfig's ClassInfos), from the
+-- original game's ReplicatedStorage.CharacterInfo: one stat per phase
+export const GTFriskInfo = {
+    Name: "Frisk",
+    Image: 18756331342,
+    OldImage: 72725414450767,
+    -- Phase 1's (Assets.Sounds.Classes.GTFrisk.Default.Phase1.Theme)
+    Theme: 107681660604590,
+    Desc: "The Savior of the Underground and the previous owner of the Determination Soul, before having it given to Chara. After completing the True Pacifist Route, he decided to experiment with timelines, eventually ending up in the Genocide Route, where, after giving up on killing Sans and giving his Soul to him, a Reset happened causing a glitch in the Timelines, causing the events from Glitchtale to occur.",
+    Shown: [
+        { Attack: 150, Defense: 200, Health: 99, Mana: 150, Stamina: 200, Dodge: 0 },
+        { Attack: 200, Defense: 175, Health: 180, Mana: 150, Stamina: 200, Dodge: 0 },
+    ],
+    -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos)
+    Scale: { Attack: 0.59, Defense: 0.42 },
+    -- Phase 1 deals 1.1 times as much as Scale alone gives, phase 2 0.8 times (2026-12-13)
+    PhaseScale: [
+        { Attack: 1.1, Defense: 1 },
+        { Attack: 0.8, Defense: 1 },
+    ],
+} as const satisfies ClassInfo
+
+export const GTFriskConfig = [
+    -- Phase 1: no teleport (TeleportRange and TeleportMana are left out, and its sound). No dash
+    -- sound either: the original's dash plays none (seen live, only footsteps)
+    {
+        Anims: Anims,
+        Stamina: Stamina,
+        -- Phase 1's theme
+        Music: Sounds1:WaitForChild<Sound>("Theme"),
+        Chat: Chat,
+        Sounds: {
+            Lmb: Sounds1:WaitForChild<Sound>("Lmb"),
+            LmbHit: Sounds1:WaitForChild<Sound>("LmbHit"),
+            LmbHits: PhaseLmbHits(Sounds1)
+        },
+        Speed: Speed,
+        DashPush: true,
+        Size: SIZE,
+        -- The original's dashcd for Dash
+        DefaultCooldown: {
+            Dash: 0.7,
+            -- He has no teleport in this phase
+            Teleport: 0
+        },
+        JumpCooldown: 0.15 + 10.69,
+        Combo: Combo,
+        Cooldown: {
+            -- The original's default dashtime
+            DashTime: 0.2,
+            Callback: () => {}
+        },
+        -- The original's page, Determination in both phases, and its skills by name. Each is
+        -- written on the server (server/Skills/GTFrisk); its sixth, the Ult Explosion, in
+        -- both phases too (the user's, 2026-12-10)
+        Pages: [
+            {
+                Name: "Determination",
+                Skills: [
+                    { Cooldown: 23, Ult: 0, Holdable: false, Mana: 13, NoAim: true },
+                    { Cooldown: 22, Ult: 0, Holdable: false, Mana: 14, NoAim: true },
+                    { Cooldown: 18, Ult: 0, Holdable: false, Mana: 8, AimTime: 0.6 },
+                    { Cooldown: 44, Ult: 0, Holdable: false, Mana: 20, NoAim: true },
+                    { Cooldown: 30, Ult: 0, Holdable: false, Mana: 10, NoAim: true },
+                    { Cooldown: 150, Ult: 70, Holdable: false, Mana: 40, NoAim: true }
+                ],
+                OnChange: () => {}
+            }
+        ],
+        LmbHitEffect: "Sword",
+        LmbHitEffects: LMB_HIT_EFFECTS,
+        OnMelee: () => {},
+        MeleeSlashes: MeleeSlashes,
+        Death: Death,
+        -- Placeholder: Sans's fade and ghost
+        OnDash: DashEffect,
+        OnTeleport: () => {}
+    },
+    -- Phase 2: can teleport. Its Mana (5) and cooldown (2 s) are the original's, seen live; the
+    -- range is a placeholder (Sans's)
+    {
+        Anims: Phase2Anims,
+        Stamina: Stamina,
+        -- Phase 2's own theme
+        Music: Sounds2:WaitForChild<Sound>("Theme"),
+        Chat: Phase2Chat,
+        Sounds: {
+            Lmb: Sounds2:WaitForChild<Sound>("Lmb"),
+            LmbHit: Sounds2:WaitForChild<Sound>("LmbHit"),
+            LmbHits: PhaseLmbHits(Sounds2)
+            -- No dash or teleport sound: the original's play none (seen live)
+        },
+        Speed: Phase2Speed,
+        DashPush: true,
+        TeleportRange: 100,
+        TeleportMana: 5,
+        Size: SIZE,
+        -- The original's dashcd for Dash
+        DefaultCooldown: {
+            Dash: 0.7,
+            Teleport: 2
+        },
+        JumpCooldown: 0.15 + 10.69,
+        Combo: Combo,
+        Cooldown: {
+            -- The original's default dashtime
+            DashTime: 0.2,
+            Callback: () => {}
+        },
+        -- The original's page, Determination in both phases, and its skills by name. Each is
+        -- written on the server (server/Skills/GTFrisk), the sixth the Ult Explosion. Hate
+        -- is open as soon as he is in this phase (the user's, 2026-12-12)
+        Pages: [
+            {
+                Name: "Determination",
+                Skills: [
+                    { Cooldown: 23, Ult: 0, Holdable: false, Mana: 13, NoAim: true },
+                    { Cooldown: 22, Ult: 0, Holdable: false, Mana: 14, NoAim: true },
+                    { Cooldown: 18, Ult: 0, Holdable: false, Mana: 8, AimTime: 0.6 },
+                    { Cooldown: 44, Ult: 0, Holdable: false, Mana: 20, NoAim: true },
+                    { Cooldown: 30, Ult: 0, Holdable: false, Mana: 10, NoAim: true },
+                    -- Explosion: its cooldown from phase 1 kept, the Awakening's Refill leaving it be
+                    { Cooldown: 120, Ult: 70, Holdable: false, Mana: 40, NoAim: true, KeepCooldown: true }
+                ],
+                OnChange: () => {}
+            },
+            {
+                Name: "Hate",
+                Skills: [
+                    -- Hate1: a two-handed stab straight ahead, bursting in a red light where it
+                    -- went in (server/Skills/GTFrisk/Hate1). It goes the way the caster faces
+                    { Cooldown: 23, Ult: 0, Holdable: false, Mana: 10, NoAim: true },
+                    -- Hate2: a sword thrown at the aim, followed until it leaves the hand 0.5 s in;
+                    -- the one it hits is stunned and the caster put behind them
+                    -- (server/Skills/GTFrisk/Hate2). 80 s, the user's
+                    { Cooldown: 60, Ult: 0, Holdable: false, Mana: 10, AimTime: 0.5 },
+                    -- Hate3, his second Ult: a black vortex sent the way the caster faces; the first
+                    -- one it catches is taken into a cutscene (server/Skills/GTFrisk/Hate3).
+                    -- 80 of the Ult bar's 100 (the user's, 2026-12-10), 200 s and 30 Mana
+                    { Cooldown: 200, Ult: 80, Holdable: false, Mana: 30, NoAim: true },
+                ],
+                OnChange: () => {}
+            }
+        ],
+        LmbHitEffect: "Sword",
+        LmbHitEffects: LMB_HIT_EFFECTS,
+        OnMelee: () => {},
+        Death: Death,
+        OnDash: DashEffect,
+        OnTeleport: () => {},
+        -- His Awakening (shared/SkillEffects/GTFrisk/Awakening): as phase 1's health runs out, he
+        -- comes into this one instead of dying, the one tagged with him the most named
+        Cutscene: {
+            Time: AWAKENING_TIME,
+            Play: (Character: Model, StartedAt: number, Detail: string | nil) => PlayAwakening(Character, StartedAt, Detail, Phase2Chat.Color, Phase2ChatSound),
+            Stop: StopAwakening,
+            OnLethal: true,
+            -- As his LOVE goes up, his health fills back, as the original's
+            HealthFill: { At: LEVEL_UP_AT, Step: HEALTH_STEP, Every: HEALTH_EVERY },
+            Then: { Invulnerable: AFTER_INVULNERABLE },
+            -- Held down so his feet are on the ground through the animation
+            SetDown: AWAKENING_SET_DOWN,
+            -- His Mana, Stamina and cooldowns filled as he comes into it, and coming back through it
+            Refill: true
+        }
+    }
+] as const satisfies readonly ClassConfig[]

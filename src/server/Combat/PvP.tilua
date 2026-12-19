@@ -1,0 +1,258 @@
+import { GetEntity, IsDead, MarkChanged, OnDied } from "../Core/Entity"
+import { ApplyDeaths, ApplyKills } from "../Core/Record"
+import { Extinguish } from "./Burning"
+import { PlayHealEffect } from "./Heal"
+import type { CombatLink, CombatMode, CombatStage } from "../../shared/State/CombatState"
+import { ENGAGE_TAG, STAGE_TIME } from "../../shared/State/CombatState"
+import { FireClient } from "../Core/ClientSend"
+
+-- Tags between players, and what a death in them comes to. Players alone: a dummy deals nothing
+-- and is tagged with no one.
+--
+-- A hit (server/Combat/Damage), taken or dodged but not blocked, links the two: each side keeps
+-- what it took from the other, before Defense (Taken), and the two together are their Tag. At
+-- ENGAGE_TAG it is Engaged. A minute without another hit between them drops it a stage: an
+-- Engaged one to Warning, where any hit at all engages it again, and a Warning or Building one
+-- (under ENGAGE_TAG) goes.
+--
+-- A player's mode, from their links: Engaged with one player and none Building is PvP; with
+-- more than one Engaged or Building, Teaming. A link at Warning isn't counted: it only keeps
+-- that player one hit from Engaged. None engaged: Warning if one is, else None.
+--
+-- Dying in PvP is a death, and a kill for the one with the highest Tag; in Teaming no death, and
+-- a kill for the one who dealt the dying player the most (Taken). Every one tied gets a kill.
+-- None or Warning: nothing. Either way the dying player's links all go, and with them the other
+-- side of each. Leaving is dying
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- How often each player is sent their state, when it has changed
+const SEND_EVERY = 0.25
+
+type Link = {
+    -- What each side took from the other
+    Taken: { [Player]: number },
+    -- The server's time (GetServerTimeNow) of the last hit between them
+    LastAt: number,
+    -- Reached ENGAGE_TAG: stays so through its Warning, so any hit engages it again
+    Engaged: boolean,
+}
+
+-- Each player's links, by the other player: the same Link on both sides
+const Links: { [Player]: { [Player]: Link } } = {}
+
+function Now(): number {
+    return workspace:GetServerTimeNow()
+}
+
+function TagOf(Link: Link): number {
+    let Sum = 0
+    for(const [_, Amount] of pairs(Link.Taken)) Sum += Amount
+    return Sum
+}
+
+function StageOf(Link: Link, At: number): CombatStage | "Gone" {
+    const Since = At - Link.LastAt
+    if(Link.Engaged) return Since < STAGE_TIME ? "Engaged" : Since < STAGE_TIME * 2 ? "Warning" : "Gone"
+    return Since < STAGE_TIME ? "Building" : "Gone"
+}
+
+-- Changed since last sent: sent at the next send
+const Dirty: { [Player]: boolean } = {}
+-- What each player was last sent: their mode and each link's stage. Sent again when that
+-- changes (a stage dropping with time), or when a hit changed the numbers
+const LastSent: { [Player]: string } = {}
+
+function Unlink(A: Player, B: Player) {
+    const OfA = Links[A]
+    if(OfA) OfA[B] = nil
+    const OfB = Links[B]
+    if(OfB) OfB[A] = nil
+    Dirty[A] = true
+    Dirty[B] = true
+}
+
+-- Victim took Amount (before Defense) from Attacker. Both characters; nothing unless both are players'
+export function AddTag(Attacker: Model, Victim: Model, Amount: number) {
+    const From = Players:GetPlayerFromCharacter(Attacker)
+    const To = Players:GetPlayerFromCharacter(Victim)
+    if(not From or not To or From == To or not (Amount > 0)) return
+    -- A 1v1's hits tag as any others (server/Combat/Duel): leaving or resetting in one is judged
+    -- as anywhere else
+    const At = Now()
+    let Link: Link | nil = Links[From]?.[To]
+    if(Link and StageOf(Link, At) == "Gone") {
+        Unlink(From, To)
+        Link = nil
+    }
+    if(not Link) {
+        Link = { Taken: {}, LastAt: At, Engaged: false }
+        let OfFrom = Links[From]
+        if(not OfFrom) {
+            OfFrom = {}
+            Links[From] = OfFrom
+        }
+        let OfTo = Links[To]
+        if(not OfTo) {
+            OfTo = {}
+            Links[To] = OfTo
+        }
+        OfFrom[To] = Link
+        OfTo[From] = Link
+    }
+    Link.Taken[To] = (Link.Taken[To] ?? 0) + Amount
+    Link.LastAt = At
+    if(TagOf(Link) >= ENGAGE_TAG) Link.Engaged = true
+    Dirty[From] = true
+    Dirty[To] = true
+}
+
+type Summary = {
+    Mode: CombatMode,
+    -- Engaged or Building with them: who a death in PvP or Teaming can go to
+    Causes: Player[],
+    Links: CombatLink[],
+}
+
+-- Player's links as they stand At, any gone taken away
+function Summarize(Player: Player, At: number): Summary {
+    const Causes: Player[] = []
+    const List: CombatLink[] = []
+    let Engaged = 0
+    let Warned = false
+    const Mine = Links[Player]
+    if(Mine) {
+        for(const [Other, Link] of pairs(Mine)) {
+            const Stage = StageOf(Link, At)
+            if(Stage == "Gone") {
+                Unlink(Player, Other)
+                continue
+            }
+            if(Stage == "Engaged") Engaged += 1
+            if(Stage == "Warning") Warned = true
+            else Causes:push(Other)
+            List:push({
+                Player: Other,
+                Stage: Stage,
+                Tag: TagOf(Link),
+                Taken: Link.Taken[Player] ?? 0,
+                Until: Link.LastAt + (Stage == "Warning" ? STAGE_TIME * 2 : STAGE_TIME),
+            })
+        }
+    }
+    let Mode: CombatMode = Warned ? "Warning" : "None"
+    if(Engaged > 0) Mode = Causes.length >= 2 ? "Teaming" : "PvP"
+    return { Mode: Mode, Causes: Causes, Links: List }
+}
+
+-- Of Candidates, every one with the highest Score
+function Highest(Candidates: Player[], Score: (Player: Player) => number): Player[] {
+    let Best = -math.huge
+    let Top: Player[] = []
+    for(const Candidate of Candidates) {
+        const Value = Score(Candidate)
+        if(Value > Best) {
+            Best = Value
+            Top = [Candidate]
+        } else if(Value == Best) {
+            Top:push(Candidate)
+        }
+    }
+    return Top
+}
+
+-- The player tagged with Player the most (their Tag together), of the links not gone: nil
+-- with none. Ties go to whichever comes first
+export function TopTagged(Player: Player): Player | nil {
+    const Mine = Links[Player]
+    if(not Mine) return nil
+    const At = Now()
+    let Best: Player | nil = nil
+    let BestTag = -math.huge
+    for(const [Other, Link] of pairs(Mine)) {
+        if(StageOf(Link, At) == "Gone" or Other.Parent == nil) continue
+        const Tag = TagOf(Link)
+        if(Tag > BestTag) {
+            BestTag = Tag
+            Best = Other
+        }
+    }
+    return Best
+}
+
+-- Every link of Player's goes, with no death or kill counted
+export function ClearTags(Player: Player) {
+    const Mine = Links[Player]
+    if(not Mine) return
+    for(const [Other] of pairs(Mine)) Unlink(Player, Other)
+    Links[Player] = nil
+}
+
+-- What a kill gives its killer, in a 1v1 or not: Health, Mana, Stamina and Dodge (the miss
+-- bar) full, KR and any fire on them gone, and every tag of theirs cleared, shown as every heal
+-- is (server/Combat/Heal: the glow alone). Nothing for one who is dead too
+export function Heal(Killer: Player) {
+    const Data = GetEntity(Killer.Character)
+    if(not Data or IsDead(Killer.Character)) return
+    const Stats = Data.Stats
+    Stats.Health = Stats.MaxHealth
+    Stats.KR = 0
+    Stats.Mana = Stats.MaxMana
+    Stats.Stamina = Stats.MaxStamina
+    Stats.Dodge = Stats.MaxDodge
+    Extinguish(Killer.Character as Model)
+    MarkChanged(Killer.Character)
+    ClearTags(Killer)
+    PlayHealEffect(Killer.Character as Model)
+}
+
+-- Victim died, or left: what it comes to then every link of theirs goes. Also called for what
+-- counts as a death without one (server/Combat/Duel: a 1v1 starting), while Victim's character
+-- is still theirs, as the record goes by its class. Each killer is then healed (Heal), once
+-- Victim's links are gone
+export function Judge(Victim: Player) {
+    const Mine = Links[Victim]
+    if(not Mine) return
+    const Summary = Summarize(Victim, Now())
+    let Killers: Player[] = []
+    if(Summary.Mode == "PvP") {
+        ApplyDeaths(Victim)
+        Killers = Highest(Summary.Causes, (Other) => TagOf(Mine[Other]))
+    } else if(Summary.Mode == "Teaming") {
+        Killers = Highest(Summary.Causes, (Other) => Mine[Other].Taken[Victim] ?? 0)
+    }
+    for(const Killer of Killers) ApplyKills(Killer)
+    for(const [Other] of pairs(Mine)) Unlink(Victim, Other)
+    Links[Victim] = nil
+    for(const Killer of Killers) Heal(Killer)
+}
+
+OnDied((Model) => {
+    const Player = Players:GetPlayerFromCharacter(Model)
+    if(Player) Judge(Player)
+})
+
+Players.PlayerRemoving:Connect((Player) => {
+    Judge(Player)
+    Dirty[Player] = nil
+    LastSent[Player] = nil
+})
+
+let SinceSend = 0
+RunService.Heartbeat:Connect((Delta: number) => {
+    SinceSend += Delta
+    if(SinceSend < SEND_EVERY) return
+    SinceSend = 0
+    const At = Now()
+    for(const Player of Players:GetPlayers()) {
+        const Summary = Summarize(Player, At)
+        const Parts: string[] = [Summary.Mode]
+        for(const Link of Summary.Links) Parts:push(`${Link.Player.UserId}:${Link.Stage}`)
+        const Key = table.concat(Parts, ",")
+        if(not Dirty[Player] and (LastSent[Player] ?? "None") == Key) continue
+        Dirty[Player] = nil
+        LastSent[Player] = Key
+        FireClient(Player, "Combat", Summary.Mode, Summary.Links)
+    }
+})

@@ -1,0 +1,90 @@
+import { IsCreator, IsPrivateServer } from "./Creator"
+
+-- A private server's own bans, made by its owner's ban command (server/Core/Admin): kept for
+-- good in a DataStore, one key per private server (its PrivateServerId), so they hold when it
+-- is opened again. Read as the server starts; a banned player is kicked as they join, the
+-- creator never. Nothing here does anything outside a private server.
+--
+-- In Studio the store needs Game Settings > Security > "Enable Studio Access to API Services"
+
+const DataStoreService = game:GetService("DataStoreService")
+const Players = game:GetService("Players")
+
+const Store = DataStoreService:GetDataStore("ServerBans")
+
+const READ_TRIES = 3
+-- Seconds between two tries
+const RETRY_AFTER = 3
+const KICK_MESSAGE = "You are banned from this private server"
+
+-- By UserId as a string, as the store keeps them
+type Bans = { [string]: boolean }
+
+let Banned: Bans = {}
+let Loaded = false
+
+-- A stored value as bans: anything else is left out
+function FromStore(Value: any): Bans {
+    const Read: Bans = {}
+    if(typeof Value ~= "object") return Read
+    for(const [Id, Is] of pairs(Value as { [any]: any })) {
+        if(typeof Id == "string" and Is == true) Read[Id] = true
+    }
+    return Read
+}
+
+function Load() {
+    for(Try = 1, READ_TRIES) {
+        const Result = pcall(() => Store:GetAsync(game.PrivateServerId))
+        if(Result.success) {
+            -- GetAsync answers [value, DataStoreKeyInfo] as one array in tilua
+            const [Value] = Result.data
+            -- What was banned meanwhile stays banned
+            for(const [Id] of pairs(FromStore(Value))) Banned[Id] = true
+            break
+        }
+        if(Try < READ_TRIES) task.wait(RETRY_AFTER)
+        else warn("ServerBans: could not read this private server's bans")
+    }
+    Loaded = true
+}
+
+-- Changes the stored bans, keeping what is there; false if the write failed
+function Write(Id: string, Is: boolean | nil): boolean {
+    const Transform = (Old: any) => {
+        const Next = FromStore(Old)
+        Next[Id] = Is
+        return Next
+    }
+    const Result = pcall(() => Store:UpdateAsync(game.PrivateServerId, Transform))
+    return Result.success
+}
+
+-- Bans the user from this private server; false if it couldn't be saved, the ban then lasting
+-- only while the server does
+export function BanFromServer(UserId: number): boolean {
+    const Id = `${UserId}`
+    Banned[Id] = true
+    return Write(Id, true)
+}
+
+-- Lifts the user's ban from this private server: "none" when there is none, "failed" when it
+-- couldn't be saved, the ban then staying
+export function UnbanFromServer(UserId: number): "lifted" | "none" | "failed" {
+    const Id = `${UserId}`
+    if(not Banned[Id]) return "none"
+    if(not Write(Id, nil)) return "failed"
+    Banned[Id] = nil
+    return "lifted"
+}
+
+function OnJoin(Player: Player) {
+    while(not Loaded) task.wait(0.1)
+    if(Banned[`${Player.UserId}`] and not IsCreator(Player) and Player.Parent) Player:Kick(KICK_MESSAGE)
+}
+
+if(IsPrivateServer()) {
+    task.spawn(Load)
+    Players.PlayerAdded:Connect(OnJoin)
+    for(const Player of Players:GetPlayers()) task.spawn(OnJoin, Player)
+}

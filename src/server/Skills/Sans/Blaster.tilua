@@ -1,0 +1,168 @@
+import { MovesFolder } from "../../../shared/Common/Folders"
+import { CanHit } from "../../Core/Entity"
+import { BeamAxis, BeamCapsule, BeamLength, BeamMouth, ResizeBeam } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, IsKnockedBack, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { Interruption, Stun, WaitUnlessInterrupted } from "../../Combat/Stun"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FireAll } from "../../Core/ClientSend"
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { IsBlocking } from "../../Combat/Block"
+
+-- A Blaster, for any skill that summons one: every client clones and moves its own from what
+-- is sent here (shared/SkillEffects/Sans/BlasterEffect); only the hitbox, and so the hits, are the server's
+
+const Debris = game:GetService("Debris")
+
+-- Everything a Blaster is: none has a default, so each skill says all of it
+export type BlasterSettings = {
+    -- The whole Blaster's scale, 1 as the model comes: its beam, and so the hitbox, with it
+    Size: number,
+    -- The charge and fire sounds' PlaybackSpeed (their pitch), both
+    Pitch: number,
+    -- From appearing to firing, how long the beam lasts, and how long it takes to go after
+    ChargeTime: number,
+    FireTime: number,
+    FadeTime: number,
+    -- How far the beam reaches at most, in studs from the mouth; left out, as the model's beam
+    -- is at Size. Either way it stops short at the first solid thing in its way
+    Length?: number,
+    -- How often the beam hits whoever is in it while it lasts
+    HitInterval: number,
+    -- What each of those hits deals (server/Combat/Damage), and how long each stuns: a little over
+    -- HitInterval keeps whoever stays in the beam stunned all through
+    Damage: DamageInfo,
+    Stun: number,
+    -- Once the beam is gone, everyone whose last hit from it wasn't blocked (landed or dodged)
+    -- is sent flying the way it fired, across the ground, as Knockback says (server/Combat/
+    -- Knockback). Left out, no one is: the skill sends them itself, from the list SummonBlaster returns
+    Knockback?: KnockbackInfo,
+}
+
+const Models = AssetModels:WaitForChild("Sans")
+const BlasterTemplate = Models:WaitForChild<Model>("Blaster")
+-- The beam is the model's Part: where it sits from the root, which faces where it fires, and
+-- its shape (a cylinder along the way it faces), read once from the template
+const TemplateRoot = (BlasterTemplate.PrimaryPart ?? BlasterTemplate:WaitForChild("HumanoidRootPart")) as BasePart
+const BeamTemplate = BlasterTemplate:WaitForChild<BasePart>("Part")
+const BeamOffset = TemplateRoot.CFrame:ToObjectSpace(BeamTemplate.CFrame)
+const BeamShape = BeamTemplate:IsA("Part") ? BeamTemplate.Shape : Enum.PartType.Block
+
+-- Summons a Blaster at Face, looking where it fires, for Attacker, whose hits it deals and who
+-- it never hits. Returns once the beam is gone (the clients' fade runs on without it), with
+-- everyone whose last hit from it wasn't blocked and who is still in it, not blocking, as it ends. Its caster interrupted (Watch), it hits no
+-- more, sends no one flying, and every client takes it away there and then
+export function SummonBlaster(Attacker: Model, Face: CFrame, Settings: BlasterSettings, Watch?: Interruption): Model[] {
+    const StartedAt = workspace:GetServerTimeNow()
+    -- The beam as ScaleTo leaves it on the clients: bigger, and as much further from the root;
+    -- then as long as it reaches, worked out once, as the map doesn't move
+    const ScaledOffset = CFrame.new(BeamOffset.Position * Settings.Size) * BeamOffset.Rotation
+    const ScaledSize = BeamTemplate.Size * Settings.Size
+    const Along = BeamAxis(ScaledOffset, ScaledSize)
+    const Mouth = Face * BeamMouth(ScaledOffset, Along.Axis, Along.Length)
+    const Way = (Face * ScaledOffset):VectorToWorldSpace(Along.Axis)
+    const Length = BeamLength(Mouth.Position, Way, Settings.Length ?? Along.Length)
+    const Sized = ResizeBeam(ScaledOffset, ScaledSize, Along.Axis, Along.Length, Length)
+    const Id = NewEffectId()
+    FireAll("Blaster", Id, Face, StartedAt, Settings.Size, Settings.ChargeTime, Settings.FireTime, Settings.FadeTime, Length, Settings.Pitch)
+    if(not WaitUnlessInterrupted(Settings.ChargeTime, Watch)) {
+        CancelEffect(Id)
+        return []
+    }
+
+    -- The beam where it stands on every client, unseen, as a capsule (BeamCapsule: the same
+    -- shape every client shows solid): what the hits are taken in
+    const Pieces: BasePart[] = []
+    for(const Piece of BeamCapsule(Sized.Offset, Sized.Size, Along.Axis, Length, BeamShape)) {
+        const Part = Instance.new("Part")
+        Part.Name = "BlasterHitbox"
+        Part.Shape = Piece.Shape
+        Part.Size = Piece.Size
+        Part.CFrame = Face * Piece.Offset
+        Part.Anchored = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.Transparency = 1
+        Part.Parent = MovesFolder
+        -- Should anything below fail, it still goes
+        Debris:AddItem(Part, Settings.FireTime + 1)
+        Pieces:push(Part)
+    }
+
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    const Ends = os.clock() + Settings.FireTime
+    -- Everyone it reached, in the order it first did, and how its last hit on each came out:
+    -- true landed or dodged, false blocked. Only the last counts for the knockback at the end
+    const Reached: Model[] = []
+    const Unblocked: { [Model]: boolean } = {}
+    -- Everyone in the beam now, once each, in however many of its pieces they are. Looked up
+    -- each time, for whoever came or went since; not one a 1v1 keeps apart from the attacker
+    -- (CanHit)
+    const InBeam = (): Model[] => {
+        Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => CanHit(Attacker, Owner))
+        const Seen: { [Instance]: boolean } = {}
+        const Victims: Model[] = []
+        for(const Piece of Pieces) {
+            for(const [_, Part] of ipairs(workspace:GetPartsInPart(Piece, Params))) {
+                const Victim = GetEntityOf(Part)
+                if(not Victim or Seen[Victim]) continue
+                Seen[Victim] = true
+                Victims:push(Victim)
+            }
+        }
+        return Victims
+    }
+    while(os.clock() < Ends and Pieces[1].Parent ~= nil) {
+        if(Watch?.Interrupted()) break
+        -- Each one in the beam is hit once a step
+        for(const Victim of InBeam()) {
+            -- Caught in the beam, it is pulled out of any knockback it is in, there and then.
+            -- Not an invulnerable one, unless the hit goes through that: it would do nothing to it
+            if(IsKnockedBack(Victim) and (Settings.Damage.IgnoreInvulnerable or not IsInvulnerable(Victim))) CancelKnockback(Victim)
+            const Result = Damage(Attacker, Victim, Settings.Damage)
+            if(Unblocked[Victim] == nil) Reached:push(Victim)
+            Unblocked[Victim] = not Result.Blocked
+            -- Blocked, the block takes it: no hurt and no stun
+            if(Result.Blocked) continue
+            -- Dodged, it dodges rather than being hurt
+            if(Result.Dodged) {
+                PlayDodgeAnimation(Victim)
+            } else {
+                PlayHurtAnimation(Victim)
+                PlayHurtSound(Victim)
+            }
+            Stun(Victim, Settings.Stun)
+        }
+        WaitUnlessInterrupted(Settings.HitInterval, Watch)
+    }
+    -- Judged once more as the beam ends: only who is still in it, and not blocking now, counts
+    -- as struck. One that got out (or blocked) since its last hit is let go
+    const Final: { [Model]: boolean } = {}
+    if(Pieces[1].Parent ~= nil and not Watch?.Interrupted()) {
+        for(const Victim of InBeam()) Final[Victim] = true
+    }
+    for(const Piece of Pieces) Piece:Destroy()
+    const Struck: Model[] = []
+    for(const Victim of Reached) {
+        if(Unblocked[Victim] and Final[Victim] and not IsBlocking(Victim)) Struck:push(Victim)
+    }
+    if(Watch?.Interrupted()) {
+        CancelEffect(Id)
+        return Struck
+    }
+
+    -- All its damage dealt: now everyone whose last hit wasn't blocked flies off along the beam
+    -- itself (Way), up or down as it was aimed. Aimed down, they are driven into the ground and slide on from there
+    const Info = Settings.Knockback
+    if(Info) {
+        for(const Victim of Struck) {
+            if(Victim.Parent ~= nil) Knockback(Victim, Way.X, Way.Y, Way.Z, Info)
+        }
+    }
+    return Struck
+}

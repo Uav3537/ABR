@@ -1,0 +1,60 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+
+-- Who made the game, read on the server from the game itself, so a client can't claim it.
+-- Everything that asks (server/Core/Admin's command bar, server/Movement/Punish) asks here
+
+const RunService = game:GetService("RunService")
+
+-- UserIds also treated as the creator, besides the game's owner
+const CREATOR_IDS: number[] = [
+]
+
+-- The rank a group's owner has in it
+const GROUP_OWNER_RANK = 255
+
+-- What each player was found to be, once found: a group's rank is asked of Roblox
+const Creators: { [Player]: boolean } = InstanceMap()
+
+-- Whether Player made the game: one of CREATOR_IDS, its owner, or the owner of the group that owns it. In Studio,
+-- anyone (an unpublished place has no owner). Yields while a group's rank is asked of Roblox;
+-- when that fails it is false, and asked again next time
+export function IsCreator(Player: Player): boolean {
+    if(RunService:IsStudio()) return true
+    const Known = Creators[Player]
+    if(Known ~= nil) return Known
+    if(table.find(CREATOR_IDS, Player.UserId) ~= nil) {
+        Creators[Player] = true
+        return true
+    }
+    if(game.CreatorType == Enum.CreatorType.User) {
+        Creators[Player] = Player.UserId == game.CreatorId
+        return Creators[Player]
+    }
+    if(game.CreatorType ~= Enum.CreatorType.Group) return false
+    const Rank = pcall(() => Player:GetRankInGroupAsync(game.CreatorId))
+    if(not Rank.success) return false
+    Creators[Player] = Rank.data == GROUP_OWNER_RANK
+    return Creators[Player]
+}
+
+-- Whether the user, who need not be here, made the game, as IsCreator asks it (not in Studio,
+-- where everyone is). Yields while the owning group is asked of Roblox; when that fails it is
+-- true, so whoever asks keeps them safe
+export function IsCreatorUserId(UserId: number): boolean {
+    if(table.find(CREATOR_IDS, UserId) ~= nil) return true
+    if(game.CreatorType == Enum.CreatorType.User) return UserId == game.CreatorId
+    if(game.CreatorType ~= Enum.CreatorType.Group) return false
+    const Info = pcall(() => game:GetService("GroupService"):GetGroupInfoAsync(game.CreatorId))
+    if(not Info.success) return true
+    return (Info.data as any).Owner?.Id == UserId
+}
+
+-- Whether this server is a private server someone owns: a reserved one has no owner
+export function IsPrivateServer(): boolean {
+    return game.PrivateServerId ~= "" and game.PrivateServerOwnerId ~= 0
+}
+
+-- Whether Player owns the private server this is
+export function IsPrivateOwner(Player: Player): boolean {
+    return IsPrivateServer() and Player.UserId == game.PrivateServerOwnerId
+}

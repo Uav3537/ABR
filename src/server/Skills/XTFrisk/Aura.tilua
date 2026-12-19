@@ -1,0 +1,29 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { InstanceMap } from "../../../shared/Common/InstanceMap"
+
+-- The red over XTFrisk in his second phase, the original's (live ABL, 2026-12-18): the "Aura"s on
+-- his head (his eyes') and limbs (Assets.Models.XTFrisk.Aura, a folder per part of the body,
+-- animations/XTFriskAwakeningSetup), put on by the server so everyone sees them
+
+-- What has been put on each character
+const Worn: { [Model]: Instance[] } = InstanceMap()
+
+export function PhaseAura(Character: Model, Phase: number) {
+    for(const [_, Item] of ipairs(Worn[Character] ?? [])) Item:Destroy()
+    Worn[Character] = nil
+    if(Phase < 2) return
+    const Aura = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("Aura")
+    if(not Aura) return
+    const Put: Instance[] = []
+    for(const [_, Folder] of ipairs(Aura:GetChildren())) {
+        const Part = Character:FindFirstChild(Folder.Name)
+        if(not Part) continue
+        for(const [_, Item] of ipairs(Folder:GetChildren())) {
+            if(Item.Name ~= "Aura") continue
+            const Clone = Item:Clone()
+            Clone.Parent = Part
+            Put:push(Clone)
+        }
+    }
+    Worn[Character] = Put
+}

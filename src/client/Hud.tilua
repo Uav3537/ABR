@@ -1,0 +1,65 @@
+import { AssetUIs } from "../shared/Common/AssetFolders"
+
+-- The HUD at the top left, one ScreenGui for the chat (client/Chat) and the settings
+-- (client/Settings): a Bar of buttons side by side, the Chat window under it, and the Settings
+-- panel in the middle. Its instances are made in Studio by animations/HudSetup:
+-- Assets.UIs.Hud, cloned into PlayerGui here once, whoever asks first. Its Templates are taken
+-- out of it, so they never show, and handed out by name
+
+const Players = game:GetService("Players")
+
+-- How long to wait for the setup script's instances before giving up on the HUD
+const ASSET_WAIT = 10
+
+let Gui: ScreenGui | nil = nil
+let Templates: Instance | nil = nil
+let Loading = false
+let Loaded = false
+
+function Load() {
+    const Template = AssetUIs:WaitForChild("Hud", ASSET_WAIT)
+    if(not Template or not Template:IsA("ScreenGui")) {
+        return
+    }
+    const Made = Template:Clone()
+    Templates = Made:FindFirstChild("Templates")
+    if(Templates) Templates.Parent = nil
+    Made.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+    Gui = Made
+}
+
+-- The HUD in PlayerGui, waited for: nil if it is missing. Yields
+export function GetHud(): ScreenGui | nil {
+    if(not Loaded) {
+        if(Loading) {
+            while(not Loaded) task.wait()
+        } else {
+            Loading = true
+            Load()
+            Loaded = true
+        }
+    }
+    return Gui
+}
+
+-- Child of Parent by path, if it is of ClassName
+export function FindPart<T extends Instance>(Parent: Instance, Path: string[], ClassName: string): T | nil {
+    let Found: Instance | nil = Parent
+    for(const Name of Path) Found = Found?:FindFirstChild(Name)
+    if(Found and Found:IsA(ClassName as any)) return Found as T
+    return nil
+}
+
+-- One of its Templates by path, if it is of ClassName: only cloned from. Call after GetHud
+export function FindTemplate<T extends Instance>(Path: string[], ClassName: string): T | nil {
+    return Templates ? FindPart<T>(Templates, Path, ClassName) : nil
+}
+
+-- True if none of Names is missing from Parts (a table of what was found)
+export function HasParts(Owner: string, Parts: { [string]: any }, Names: string[]): boolean {
+    for(const Name of Names) {
+        if(Parts[Name] ~= nil) continue
+        return false
+    }
+    return true
+}

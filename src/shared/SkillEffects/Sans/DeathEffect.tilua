@@ -1,0 +1,85 @@
+import { Assets } from "../../Common/AssetFolders"
+
+-- A character's death as each client sees it (server/Core/Death), from StartedAt, the server's
+-- time it died. Sans's, as measured on the original (tools/ObserveHits): for HEART_DELAY it is
+-- only held where it died; then its heart (the TeleHeart model, the original's Heart) appears on
+-- it, and its body fades out over FADE_TIME around it (the original's CharacterEffects.settrans
+-- to 1), leaving the heart. As the fade starts, everything drawn over it goes at once: its name
+-- and bars (the Display), and the damage shown on it
+
+const TweenService = game:GetService("TweenService")
+
+const HEART_DELAY = 2.02
+-- Placeholders: not measured
+const FADE_TIME = 1
+const HEART_OFFSET = CFrame.identity
+
+function Find<T extends Instance>(Path: string[]): T | nil {
+    let Current: Instance = Assets
+    for(const Name of Path) Current = Current:WaitForChild(Name)
+    return Current as T | nil
+}
+
+-- Every part and decal of it fading out on this client over Time, as the original's settrans:
+-- not the root, nor what is unseen already, nor the heart. Nothing puts it back: the
+-- server takes the character away once the death is over
+function FadeBody(Character: Model, Heart: Instance | nil, Time: number) {
+    const Info = TweenInfo.new(Time, Enum.EasingStyle.Linear)
+    for(const [_, Part] of ipairs(Character:GetDescendants())) {
+        if(Heart and Part:IsDescendantOf(Heart)) continue
+        if(Part:IsA("BasePart")) {
+            if(Part.Name == "HumanoidRootPart" or Part.Transparency >= 1) continue
+            TweenService:Create(Part, Info, { Transparency: 1 }):Play()
+        } else if(Part:IsA("Decal")) {
+            TweenService:Create(Part, Info, { Transparency: 1 }):Play()
+        }
+    }
+}
+
+-- Every gui on the character (BillboardGui, SurfaceGui) off on this client: nothing turns them
+-- back on, and the character goes with them
+function HideGuis(Character: Model) {
+    for(const [_, Gui] of ipairs(Character:GetDescendants())) {
+        if(Gui:IsA("LayerCollector")) Gui.Enabled = false
+    }
+}
+
+-- The heart, its PrimaryPart welded to Root at HEART_OFFSET, as Telekinesis puts it on
+function PutHeart(Character: Model, Root: BasePart): Model | nil {
+    const Template = Find<Model>(["Models", "Sans", "TeleHeart"])
+    if(not Template) return nil
+    const Heart = Template:Clone()
+    const Base = Heart.PrimaryPart ?? Heart:FindFirstChildWhichIsA("BasePart", true)
+    if(not Base) {
+        Heart:Destroy()
+        return nil
+    }
+    Heart:PivotTo(Root.CFrame * HEART_OFFSET * Base.CFrame:ToObjectSpace(Heart:GetPivot()))
+    for(const [_, Part] of ipairs(Heart:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = false
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.Massless = true
+    }
+    const Weld = Instance.new("WeldConstraint")
+    Weld.Part0 = Root
+    Weld.Part1 = Base
+    Weld.Parent = Heart
+    Heart.Name = "DeathHeart"
+    -- In the character, so it goes with it
+    Heart.Parent = Character
+    return Heart
+}
+
+export function PlaySansDeath(Character: Model, StartedAt: number) {
+    task.spawn(function() {
+        task.wait(math.max(0, StartedAt + HEART_DELAY - workspace:GetServerTimeNow()))
+        const Root = Character:FindFirstChild("HumanoidRootPart")
+        if(Character.Parent == nil or not Root or not Root:IsA("BasePart")) return
+        const Heart = PutHeart(Character, Root)
+        HideGuis(Character)
+        FadeBody(Character, Heart, FADE_TIME)
+    })
+}

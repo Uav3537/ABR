@@ -1,0 +1,193 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { GTGasterInfo } from "../../../shared/Classes/Configs/GTGaster"
+import { RealStat } from "../../../shared/Classes/ClassConfig"
+import { ULT_DISTANCE, ULT_HITS, UltTimes as Times } from "../../../shared/SkillEffects/GTGaster/UltTimeline"
+import { FlatUnit } from "../../../shared/Common/Math"
+import { IsBlocking } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { FootDepth, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Warn } from "../../Combat/Warn"
+import { AllowPush, OpenTeleportGoal } from "../../Movement/Movement"
+import { FireAll } from "../../Core/ClientSend"
+import { GroundHeight, HoldBody, HoldScene } from "../../Core/Cutscene"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GetStandInOf, HideCharacter, RootHeight } from "../../Core/StandIn"
+import { DismissHands, SummonHands } from "./Hands"
+
+-- GTGaster's Ult (Normal's sixth skill), on the server, after Glitchtale's Gaster against Betty
+-- Noire. Used, his hands go, and the locked target is warned for WARN_TIME, he stunned all
+-- along: a stun put on him meanwhile calls it off, and the target blocking or invulnerable as
+-- it ends fails it. Else the cutscene plays (server/Core/Cutscene), all of what shows each
+-- client's (shared/SkillEffects/GTGaster/UltCutscene), on UltTimeline's clock: the target is put
+-- ULT_DISTANCE in front of him, both are held, and every ULT_HITS hit is dealt as it comes, none
+-- but the last able to kill. Skipped, what is left is dealt at once. It ends with the target
+-- sent flying, his hands out, and his Mana, Stamina and every cooldown but the Ult's back; failed
+-- or called off, there is none of that
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- As Sans's Ult Blaster's (Skills/Sans/Blasters)
+const WARN_TIME = 3
+-- How long he stays stunned once it is over, however it went
+const END_STUN = 1.5
+-- Both are themselves again this long before each client takes the stand-ins away (each hides
+-- them itself until then), so they are never seen gone
+const SHOW_EARLY = 0.3
+-- How far above the target's spot the ground is looked for from, for ground higher than his
+const GROUND_LIFT = 20
+-- BigBlast's, with no stun of its own
+const THROW: KnockbackInfo = { Strength: 180, AirTime: 0.45, SlideDivide: 1.03 }
+
+-- A hit of Amount as it is dealt, whatever his Attack, past a block, off Dodge while any is left.
+-- The Ult gives no Ult back
+function HitOf(Amount: number, Last: boolean): DamageInfo {
+    const Damage = Amount * 100 / RealStat(GTGasterInfo, 1).Attack
+    return { Damage: Damage, KR: false, TrueDamage: true, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true, NoUlt: true, NonLethal: not Last }
+}
+
+-- Plays it out on Target: returns once it is over, or once either is gone
+function PlayScene(Context: SkillContext, Target: Model) {
+    const Player = Context.Player
+    const Character = Context.Character
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart") or not TargetRoot or not TargetRoot:IsA("BasePart")) return
+
+    const Hold = HoldScene(Character, Target)
+    const Cut = Hold.Scene
+    const HeldCaster = HoldBody(Character, CasterRoot)
+    const HeldTarget = HoldBody(Target, TargetRoot)
+    let ShowCharacter: (() => void) | nil = nil
+    let ShowTarget: (() => void) | nil = nil
+    let Id: number | nil = nil
+    let Struck = false
+    let Finished = false
+
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or IsDead(Character) or (not Struck and Cut.Left())
+    const TargetGone = () => Target.Parent == nil or TargetRoot.Parent == nil or IsDead(Target)
+    const Gone = () => CasterGone() or (not Struck and TargetGone())
+    const Result = pcall(() => {
+        -- Both stand-ins, a dummy's too
+        const Scale = Character:GetScale()
+        const TargetScale = Target:GetScale()
+        const StandIn = GetStandInOf(Character, Scale)
+        const TargetStandIn = GetStandInOf(Target, TargetScale)
+        if(Gone()) return
+
+        -- He where he is, on the ground, facing the target; the target ULT_DISTANCE in front of him, on
+        -- the ground there, facing him. Through walls as a teleport, but never into one
+        const From = CasterRoot.Position
+        const Forward = FlatUnit(TargetRoot.Position - From, FlatUnit(CasterRoot.CFrame.LookVector, Vector3.new(0, 0, -1)))
+        const Floor = GroundHeight(From) ?? From.Y - CasterRoot.Size.Y / 2 - 2 * Scale
+        const Ground = Vector3.new(From.X, Floor, From.Z)
+        const Origin = CFrame.lookAt(Ground, Ground + Forward)
+        const Stand = Ground + Vector3.new(0, FootDepth(Character, CasterRoot), 0)
+        CasterRoot.CFrame = CFrame.lookAt(Stand, Stand + Forward)
+
+        const Spot = Ground + Forward * ULT_DISTANCE
+        const Feet = FootDepth(Target, TargetRoot)
+        const Place = Vector3.new(Spot.X, (GroundHeight(Spot, GROUND_LIFT) ?? Floor) + Feet, Spot.Z)
+        const Goal = OpenTeleportGoal(Target, TargetRoot, CFrame.lookAt(Place, Place - Forward))
+        const Owner = Players:GetPlayerFromCharacter(Target)
+        if(Owner) AllowPush(Owner, (Goal.Position - TargetRoot.Position).Magnitude, 0)
+        TargetRoot.CFrame = Goal
+
+        const StartedAt = workspace:GetServerTimeNow()
+        -- Skipped, it is at its end from then on
+        const Elapsed = () => Cut.Skipped() ? math.huge : workspace:GetServerTimeNow() - StartedAt
+        Id = NewEffectId()
+        FireAll("GTGasterUlt", Id, StartedAt, Player.Name, Target.Name,
+            StandIn ? StandIn.Name : "", StandIn ? RootHeight(StandIn) : 0, Scale,
+            TargetStandIn ? TargetStandIn.Name : "", TargetStandIn ? RootHeight(TargetStandIn) : 0, TargetScale,
+            Origin, Goal.Position - Vector3.new(0, Feet, 0))
+        if(StandIn) ShowCharacter = HideCharacter(Character)
+        if(TargetStandIn) ShowTarget = HideCharacter(Target)
+
+        -- Waits until time At: false if either went meanwhile (the target only matters until it
+        -- is let go)
+        const WaitFor = (At: number): boolean => {
+            while(Elapsed() < At) {
+                if(Gone()) return false
+                RunService.Heartbeat:Wait()
+            }
+            return not Gone()
+        }
+
+        -- All but the last, each as it comes; skipped, what is left goes into the last
+        const Last = ULT_HITS[ULT_HITS.length]
+        let Rest = Last.Damage
+        for(i = 1, ULT_HITS.length - 1) {
+            const Hit = ULT_HITS[i]
+            if(not WaitFor(Hit.At)) return
+            if(Cut.Skipped()) {
+                Rest += Hit.Damage
+                continue
+            }
+            Damage(Character, Target, HitOf(Hit.Damage, false))
+            PlayHurtSound(Target)
+        }
+
+        -- The target itself again, let go, hit for the last time and sent flying
+        if(not WaitFor(Times.Final - SHOW_EARLY)) return
+        ShowTarget?.()
+        ShowTarget = nil
+        if(not WaitFor(Last.At)) return
+        Struck = true
+        -- The stand-ins and the cutscene's camera gone first, if it was skipped
+        if(Cut.Skipped()) CancelEffect(Id)
+        Hold.Release()
+        HeldTarget.Release()
+        Damage(Character, Target, HitOf(Rest, true))
+        PlayHurtSound(Target)
+        Knockback(Target, Forward.X, 0, Forward.Z, THROW)
+
+        -- Himself again, with his hands out
+        if(not WaitFor(Times.End - SHOW_EARLY)) return
+        ShowCharacter?.()
+        ShowCharacter = nil
+        SummonHands(Character, Player, false)
+        Context.Refill()
+        Finished = WaitFor(Times.End)
+    })
+    if(not Result.success) warn("GTGaster's Ult:", Result.error)
+
+    -- Everything back, however it ended
+    if(not Finished and Id ~= nil) CancelEffect(Id)
+    ShowCharacter?.()
+    ShowTarget?.()
+    Hold.Release()
+    HeldCaster.Release()
+    HeldTarget.Release()
+}
+
+export function Ult(Context: SkillContext) {
+    const Character = Context.Character
+    const Target = Context.Target
+    if(not Target) return
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    const Result = pcall(() => {
+        DismissHands(Character)
+        const Warning = Warn(Target, WARN_TIME)
+        const Ready = WaitUnlessInterrupted(WARN_TIME, Watch)
+        Watch.Stop()
+        if(not Ready) {
+            Warning.Cancel()
+            return
+        }
+        -- Judged only as the warning ends
+        if(IsBlocking(Target) or IsInvulnerable(Target)) return
+        if(Target.Parent == nil or IsDead(Target) or Character.Parent == nil or IsDead(Character)) return
+        PlayScene(Context, Target)
+    })
+    Watch.Stop()
+    if(not Result.success) warn("GTGaster's Ult:", Result.error)
+    -- Put on before the hold is let go, so there is no moment free between them
+    if(Character.Parent ~= nil) Stun(Character, END_STUN, true)
+    ReleaseCaster()
+}

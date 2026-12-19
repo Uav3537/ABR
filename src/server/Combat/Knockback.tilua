@@ -1,0 +1,663 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { RuntimeFolders } from "../../shared/Common/Folders"
+import { PlaySound } from "../Core/Sound"
+import { StopPush } from "../../shared/Knockback/Knockback"
+import { PlayAnimation, StopAnimations } from "../Core/Animation"
+import { GetEntity, MarkChanged } from "../Core/Entity"
+import { ClearStuns, HoldKnockbackStun, Stun } from "./Stun"
+import { MakeInvulnerable } from "./Invulnerable"
+import { IsKnockbackImmune } from "./KnockbackImmune"
+import { AllowPush, HoldByServer, OpenTeleportGoal } from "../Movement/Movement"
+import { KeepWithin, TetherClamp, TetherLimit } from "./Tether"
+import { Ratio } from "../../shared/Classes/Stats"
+import type { KnockbackInfo } from "../../shared/Classes/Stats"
+import { GROUND_NORMAL_Y, KNOCKBACK_SAMPLE_TIME, PathCFrame, PathLength, Upright } from "../../shared/Knockback/KnockbackPath"
+import { CommonFolder } from "../../shared/Common/AssetFolders"
+import { FireAll } from "../Core/ClientSend"
+import { Flat } from "../../shared/Common/Math"
+import { DismissHands } from "../Skills/GTGaster/Hands"
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+
+-- How long one knockback or hurt animation takes to fade into the next. A Hold one stays on its
+-- last pose, a Fade one fades out this long before its end (shared/Effects/Animations)
+const ANIM_FADE_TIME = 0.1
+
+-- Getting hit: one of Hurt's animations at random, the one before as likely as any other. As
+-- the original (observed 2026-11-28: its Hurt1-4, 9136238518, 9136239678, 9136243076,
+-- 9136244460, 0.333 s each): played at HURT_SPEED over ANIM_FADE_TIME, over the one before,
+-- which is left to run on unseen; the same one again starts over, its weight going on. At its
+-- end it stays on its last pose as it fades out (Linger)
+const HurtAnims = CommonFolder("Animations"):WaitForChild("Hurt")
+const Hurts: Animation[] = []
+for(const Name of ["1", "2", "3", "4"]) Hurts:push(HurtAnims:WaitForChild<Animation>(Name))
+const HURT_SPEED = 0.35
+const HurtRandom = Random.new()
+
+export function PlayHurtAnimation(Character: Model) {
+    const Anim = Hurts[HurtRandom:NextInteger(1, Hurts.length)]
+    PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, ANIM_FADE_TIME, "Linger", "Replay", HURT_SPEED)
+}
+
+-- Dodging a hit: Dodge's Left, Right, then round again (tools/ObserveDodge: the original's
+-- 9147267777 and 9147271766, 0.2 s each). Each one that dodges keeps its own count, apart from
+-- its Hurt count: a hurt in between doesn't move it, nor a dodge Hurt's. Each goes once its
+-- character is destroyed (InstanceMap)
+const DodgeAnims = CommonFolder("Animations"):WaitForChild("Dodge")
+const DodgeLeft = DodgeAnims:WaitForChild<Animation>("Left")
+const Dodges: Animation[] = [DodgeLeft, DodgeAnims:WaitForChild<Animation>("Right")]
+const DodgeCounts: { [Model]: number } = InstanceMap()
+
+-- A dodge that moves teleports this far to the side it dodges to (Left: the character's left)
+const DODGE_MOVE_DISTANCE = 25
+
+-- Character teleported DODGE_MOVE_DISTANCE to its own left (Side -1) or right (Side 1), across
+-- the ground, not turning. Through walls, as a teleport, but never into one (OpenTeleportGoal).
+-- Put there by the server, a player's too: the movement check is told to allow the jump. Not
+-- while it is flying: the knockback holds it
+function DodgeMove(Character: Model, Side: number) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    -- Nor while nothing can move it (server/Combat/KnockbackImmune)
+    if(not Root or not Root:IsA("BasePart") or IsKnockedBack(Character) or IsKnockbackImmune(Character)) return
+    const Right = Root.CFrame.RightVector
+    const Flat = Vector3.new(Right.X, 0, Right.Z)
+    if(Flat.Magnitude < 1e-3) return
+    -- Tied (Asgore's Perseverance), it goes no further than the chain lets it
+    const Wanted = TetherClamp(Character, Root.Position + Flat.Unit * (DODGE_MOVE_DISTANCE * Side))
+    const Goal = OpenTeleportGoal(Character, Root, CFrame.new(Wanted) * Root.CFrame.Rotation)
+    const Owner = Players:GetPlayerFromCharacter(Character)
+    if(Owner) AllowPush(Owner, DODGE_MOVE_DISTANCE, 0)
+    -- A push still going would carry on from the old spot
+    else StopPush(Character)
+    Root.CFrame = Goal
+}
+
+-- The next of Dodge on Character, in place of a hurt. Move, it also moves to the side the dodge is
+-- to: Left to its left, Right to its right. As the original: played over ANIM_FADE_TIME and
+-- left to run to its end (it is that short), where it stays on its last pose as it fades out
+-- (Linger): nothing is stopped for it, not even the dodge before, and the same track is played
+-- again from its start, its weight going on, as the original plays it again
+export function PlayDodgeAnimation(Character: Model, Move: boolean = false) {
+    const Count = (DodgeCounts[Character] ?? 0) + 1
+    DodgeCounts[Character] = Count
+    const Anim = Dodges[(Count - 1) % Dodges.length + 1]
+    if(Move) DodgeMove(Character, Anim == DodgeLeft ? -1 : 1)
+    PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, ANIM_FADE_TIME, "Linger", "Replay")
+}
+
+-- How long one shoved by a dodged hit (PlayDodge) is stunned
+const DODGE_SHOVE_STUN = 0.75
+
+-- What one who dodged a skill's hit (one with Dodge left, shown a miss) does, in place of a
+-- hurt: the next dodge. Shove, the skill's ShoveDodger, as Sans's Bones 3 (Bone Wall): it also
+-- moves to the side the dodge is to (DodgeMove) and is stunned DODGE_SHOVE_STUN besides, the hit
+-- still coming off its Dodge as any dodged one
+export function PlayDodge(Victim: Model, Shove: boolean) {
+    PlayDodgeAnimation(Victim, Shove)
+    if(Shove) Stun(Victim, DODGE_SHOVE_STUN)
+}
+
+-- The knockback's own: flying (spinning, when it goes up steeply), sliding, lying there, getting up. Above
+-- every other track, the hit's too
+const KnockbackAnims = CommonFolder("Animations"):WaitForChild("Knockback")
+const FlyAnim = KnockbackAnims:WaitForChild<Animation>("Fly")
+const FlySpinAnim = KnockbackAnims:WaitForChild<Animation>("FlySpin")
+const SlideAnim = KnockbackAnims:WaitForChild<Animation>("Slide")
+const GetupAnim = KnockbackAnims:WaitForChild<Animation>("Getup")
+-- Lying there, once it has stopped, until it gets up
+const LayAnim = KnockbackAnims:WaitForChild<Animation>("Lay")
+const KNOCKBACK_PRIORITY = Enum.AnimationPriority.Action2
+-- Played the first time a knockback starts to slide
+const SlideSound = CommonFolder("Sounds"):WaitForChild<Sound>("Slide")
+-- Played as it is sent flying, every launch
+const KnockbackSound = CommonFolder("Sounds"):WaitForChild<Sound>("Knockback")
+
+-- The sound of being hurt, from Victim, for everyone
+const HurtSound = CommonFolder("Sounds"):WaitForChild<Sound>("Hurt")
+export function PlayHurtSound(Victim: Model) {
+    const Root = Victim:FindFirstChild("HumanoidRootPart")
+    if(Root and Root:IsA("BasePart")) PlaySound(HurtSound, Root)
+}
+-- A launch more upward than this (its direction's Y, the direction made length 1) spins
+const FLY_SPIN_UP = 0.5
+-- Getting up, it is carried on the way it was knocked, as the original: GETUP_STEP studs at a
+-- time, every GETUP_STEP_TIME (a jump, not a glide), GETUP_PUSH in all, short of any wall. It is
+-- held only until that is over, then free to move; Getup fades out over GETUP_RELEASE_FADE then
+const GETUP_PUSH = 15
+const GETUP_STEP = 5
+const GETUP_STEP_TIME = 0.2
+const GETUP_RELEASE_FADE = 0.2
+-- Getting up, it can't be hit until GETUP_INVULNERABLE in, flashing white GETUP_FLASHES times,
+-- GETUP_FLASH_EVERY apart, and bursting as it ends. Measured on the original (live ABL, its
+-- own knockback command, 7 runs): Data.IF goes on the frame Getup starts and lasts 0.69 to
+-- 0.73 s, 0.713 on average; its flashes come at 0, 0.20 to 0.22 and 0.42 to 0.43 s, 0.107 s each
+const GETUP_INVULNERABLE = 0.71
+const GETUP_FLASH_EVERY = 0.215
+const GETUP_FLASHES = 3
+
+-- Stops whatever knockback animations Character has going, for the next one or for the end
+function StopKnockbackTracks(Character: Model, FadeTime: number = ANIM_FADE_TIME) {
+    StopAnimations(Character, [FlyAnim, FlySpinAnim, SlideAnim, LayAnim, GetupAnim], FadeTime)
+}
+
+-- A knockback animation on Character, held on its last pose or faded out at its end; one
+-- already playing goes on as it is. Anim back, as the one now playing
+function PlayKnockbackTrack(Character: Model, Anim: Animation, Mode: "Hold" | "Fade" = "Hold"): Animation {
+    PlayAnimation(Character, Anim, KNOCKBACK_PRIORITY, ANIM_FADE_TIME, Mode, "Continue")
+    return Anim
+}
+
+-- Knockback: sent flying. The server works out the whole flight at launch and holds the
+-- character to it until it gets up; every client plays the same flight smoothly
+
+-- Lying there before getting up: after a wall, this long; after a slide comes to a stop,
+-- SLIDE_GETUP_TIME * (MaxMana - Mana) / MaxMana + SLIDE_GETUP_MIN
+const WALL_GETUP_TIME = 2
+const SLIDE_GETUP_TIME = 5
+const SLIDE_GETUP_MIN = 0.1
+-- How far down a slide looks for the ground it is on before it is in the air again
+const GROUND_SNAP = 1
+-- The sphere cast at the feet: this big at most, and this clear of the ground. A cast never
+-- sees what it is already in as it starts, so one touching the floor would miss it
+const FEET_RADIUS = 0.5
+const FOOT_GAP = 0.1
+-- How far off a surface it is put after meeting it, so the next cast starts outside it
+const SKIN = 0.05
+-- As the original (KBSmooth): falling gains Gravity / 3500 studs a frame each frame at 60 a
+-- second, so a little more than Gravity. The knockback's least speed: a slide that slows to
+-- 0.15 studs a frame (9 a second) or less stops there and lies down, but never before
+-- SLIDE_MIN_TIME from where that slide began: slower than that, it creeps on until then. The
+-- original counts it from each slide's start (KBSmooth restarts it with every new state), so
+-- one that falls and lands still slides a while
+const FALL_GRAVITY_SCALE = 60 * 60 / 3500
+const SLIDE_STOP_SPEED = 0.15 * 60
+const SLIDE_MIN_TIME = 1.5
+-- Coming down onto the ground, the original slides off at about one stud a frame, whatever
+-- it had across the ground as it fell: Bones's 51 studs/s became 61.03, Telekinesis's Space's
+-- 35.3 became 60.69. Taken as a floor: a landing already faster than this (not measured)
+-- keeps its own speed
+const LAND_SLIDE_SPEED = 61
+-- Landing with less than this across the ground (studs/s) it has no way to slide, and lies there
+const LAND_NO_WAY = 1e-3
+-- A surface this upright or more (its normal's Y) is ground: landed on and slid over, flat.
+-- Less, it is a wall: met at any angle, it stops there (shared/Knockback/KnockbackPath's
+-- GROUND_NORMAL_Y)
+-- Never longer than this in all, however it goes
+const MAX_TIME = 6
+
+-- The knockback each Model is in, so a new one takes over from it
+const Active: { [Model]: number } = InstanceMap()
+-- The knockback's hold on each victim, from launch until it is let go
+const Holds: { [Model]: () => void } = InstanceMap()
+let NextId = 0
+
+export function IsKnockedBack(Model: Model): boolean {
+    return Active[Model] ~= nil
+}
+
+-- The knockback each Model has come down from: its flight over, lying there or getting up.
+-- Only while that knockback is still the one it is in, so a new one or a cancel ends it
+const Downed: { [Model]: number } = InstanceMap()
+
+-- Knocked back and down on the ground now (lying there or getting up), not flying
+export function IsKnockedDown(Model: Model): boolean {
+    const Id = Downed[Model]
+    return Id ~= nil and Active[Model] == Id
+}
+
+-- Stats.Knockbacked, which every client is sent: on from launch until it has got up
+function SetKnockbacked(Model: Model, Value: boolean) {
+    const Data = GetEntity(Model)
+    if(not Data or Data.Stats.Knockbacked == Value) return
+    Data.Stats.Knockbacked = Value
+    MarkChanged(Model)
+}
+
+-- How far below the root the feet are, standing: what the Humanoid keeps it at, whatever pose
+-- it is in. Not read off the body's parts as they are: a hit's animation (the hurt played just
+-- before) can drop them under the ground, and the flight would start that much higher
+export function FootDepth(Victim: Model, Root: BasePart): number {
+    const Humanoid = Victim:FindFirstChildOfClass("Humanoid")
+    if(Humanoid) {
+        -- R15: the root is held HipHeight clear of the ground
+        if(Humanoid.RigType == Enum.HumanoidRigType.R15 or Humanoid.HipHeight > 0) {
+            return Humanoid.HipHeight + Root.Size.Y / 2
+        }
+        -- R6: the legs hang from the bottom of the torso, which is where the root's is
+        const Leg = Victim:FindFirstChild("Left Leg") ?? Victim:FindFirstChild("Right Leg")
+        if(Leg and Leg:IsA("BasePart")) return Root.Size.Y / 2 + Leg.Size.Y
+    }
+    return Root.Size.Y / 2
+}
+
+-- What it flies into: anything solid but the entities and what is made at run time. Parts that can't be
+-- collided with (invisible zones and the like) are passed through, as a body would
+function CastParams(): RaycastParams {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = []
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Ignored:push(Entities)
+    for(const Folder of RuntimeFolders()) Ignored:push(Folder)
+    Params.FilterDescendantsInstances = Ignored
+    return Params
+}
+
+type Flight = {
+    -- Where the root is every KNOCKBACK_SAMPLE_TIME from launch, the last where it stops, and
+    -- which way is up for it there: straight up in the air; the ground's normal sliding or
+    -- lying on it, so it slides and lies along a slope; a wall's, laid against it where it
+    -- stopped against one. Where it is tilted, it is held its feet's depth off the surface,
+    -- so the lying pose lies on it rather than in it
+    Samples: Vector3[],
+    Ups: Vector3[],
+    -- Where it stands at the end, upright: where it gets up
+    Stand: Vector3,
+    -- It stopped against a wall, rather than at the end of a slide or of MAX_TIME
+    Wall: boolean,
+    -- When, from launch, it starts or stops sliding, in order
+    Changes: { At: number, Sliding: boolean }[],
+    -- When, from launch, it slams into something, in order (Impact)
+    Impacts: Impact[],
+}
+
+-- Slamming into a surface, as the original shows it: into a wall (where a flight ends, its
+-- GHIT2), or down onto the ground (each landing from the air, its GHIT). Where it met it,
+-- looking out of it along its normal, and the part, whose colour and material the debris take
+type Impact = { At: number, Wall: boolean, Where: CFrame, Part: BasePart | nil }
+
+-- What it is made of, for the casts: the root's centre is Start; the feet are FeetDepth below
+-- it, and the body reaches BodyRadius out from it to the sides
+type Body = {
+    FeetDepth: number,
+    BodyRadius: number,
+}
+
+-- What Move meets first, if anything, and how far along it. Three casts, so that a cast that
+-- starts inside what it would hit (which a cast never sees) doesn't let it through:
+--   rays from the root's centre and from the knees, the body's width further on: walls and
+--     ledges at body height, however close it starts to one, as the rays start inside the
+--     body, not the wall
+--   a small sphere at the feet, kept FOOT_GAP clear of the ground: the floor, and the foot of
+--     a wall
+-- The ground under it is not left to these: Fly checks it with a ray down from the centre.
+-- Besides how far along, what it met: the surface's normal, the point met, and the part
+type Met = { Travel: number, Normal: Vector3, Point: Vector3, Part: BasePart | nil }
+function Meet(Position: Vector3, Move: Vector3, Shape: Body, Params: RaycastParams): Met | nil {
+    const Length = Move.Magnitude
+    const Way = Move / Length
+    let Best: Met | nil = nil
+
+    for(const From of [Position, Position - Vector3.new(0, Shape.FeetDepth / 2, 0)]) {
+        const Ray = workspace:Raycast(From, Way * (Length + Shape.BodyRadius), Params)
+        if(not Ray) continue
+        const Travel = math.max((Ray.Position - From):Dot(Way) - Shape.BodyRadius, 0)
+        if(not Best or Travel < Best.Travel) Best = { Travel: Travel, Normal: Ray.Normal, Point: Ray.Position, Part: AsPart(Ray.Instance) }
+    }
+
+    const FeetRadius = math.min(FEET_RADIUS, Shape.FeetDepth / 2)
+    const FeetCentre = Position - Vector3.new(0, Shape.FeetDepth - FeetRadius - FOOT_GAP, 0)
+    const Feet = workspace:Spherecast(FeetCentre, FeetRadius, Move, Params)
+    if(Feet and (not Best or Feet.Distance < Best.Travel)) Best = { Travel: Feet.Distance, Normal: Feet.Normal, Point: Feet.Position, Part: AsPart(Feet.Instance) }
+    return Best
+}
+
+-- A cast's Instance as a part (Terrain is one too), or nil
+function AsPart(Hit: Instance): BasePart | nil {
+    return Hit:IsA("BasePart") ? Hit : nil
+}
+
+-- The whole flight from Start at Velocity, worked out at once: the map doesn't move, so it goes
+-- the same however it is played
+-- Tied (Limit: Asgore's Perseverance), it never gets further than Length from Center: put back on
+-- the edge, it keeps only what of its speed goes round it, sliding or falling on along it
+type Limit = { Center: Vector3, Length: number }
+function Fly(Start: Vector3, Velocity: Vector3, Shape: Body, Info: KnockbackInfo, Tied: Limit | nil): Flight {
+    const Params = CastParams()
+    const Delta = KNOCKBACK_SAMPLE_TIME
+    const Samples: Vector3[] = [Start]
+    const Ups: Vector3[] = [Vector3.yAxis]
+    let Position = Start
+    -- The root shown at Position: upright in the air (On nil), or tilted onto the surface On
+    -- and its feet's depth off it
+    const Push = (On: Met | nil) => {
+        if(not On) {
+            Samples:push(Position)
+            Ups:push(Vector3.yAxis)
+            return
+        }
+        const Normal = On.Normal
+        const Off = (Position - On.Point):Dot(Normal)
+        Samples:push(Position + Normal * (Shape.FeetDepth + SKIN - Off))
+        Ups:push(Normal)
+    }
+    const Done = (Wall: boolean) => ({ Samples: Samples, Ups: Ups, Stand: Position, Wall: Wall, Changes: Changes, Impacts: Impacts })
+    -- In the air, falling; or sliding along the ground under it
+    let Sliding = false
+    -- When, from launch, the slide it is in began
+    let SlideFrom = 0
+    const Changes: { At: number, Sliding: boolean }[] = []
+    const Impacts: Impact[] = []
+    -- At the time of the sample about to be pushed: call it before that push
+    const AddImpact = (Wall: boolean, Point: Vector3, Normal: Vector3, Part: BasePart | nil) => {
+        Impacts:push({ At: Samples.length * Delta, Wall: Wall, Where: CFrame.lookAt(Point, Point + Normal), Part: Part })
+    }
+    const SetSliding = (Next: boolean) => {
+        if(Sliding == Next) return
+        Sliding = Next
+        if(Next) SlideFrom = Samples.length * Delta
+        Changes:push({ At: Samples.length * Delta, Sliding: Next })
+    }
+
+    while(Samples.length * Delta < MAX_TIME) {
+        const Time = Samples.length * Delta
+        if(not Sliding) {
+            -- Straight for AirTime, then falling
+            if(Time >= Info.AirTime) Velocity = Velocity - Vector3.new(0, workspace.Gravity * FALL_GRAVITY_SCALE * Delta, 0)
+        } else {
+            -- Flat along the ground, divided by SlideDivide every 1/60 s
+            Velocity = Flat(Velocity) * math.max(Info.SlideDivide, 1) ^ (-60 * Delta)
+            if(Velocity.Magnitude <= SLIDE_STOP_SPEED and Time - SlideFrom >= SLIDE_MIN_TIME) break
+        }
+
+        const Move = Velocity * Delta
+        const Way = Move.Magnitude > 1e-4 ? Move.Unit : nil
+        const Hit = Way ? Meet(Position, Move, Shape, Params) : nil
+        if(Hit and Way) {
+            Position = Position + Way * Hit.Travel + Hit.Normal * SKIN
+        } else {
+            Position = Position + Move
+        }
+        if(Tied) {
+            const Out = Position - Tied.Center
+            if(Out.Magnitude > Tied.Length) {
+                const Normal = Out.Unit
+                Position = Tied.Center + Normal * Tied.Length
+                const Away = Velocity:Dot(Normal)
+                if(Away > 0) Velocity = Velocity - Normal * Away
+            }
+        }
+
+        -- The ground, by a ray down from the centre, which is never inside it as a cast at the
+        -- feet can be (on a slope, on terrain): the feet are never left in it. A slide keeps to
+        -- the ground a little under it, and falls again where there is none. In the air it lands
+        -- once it comes down onto it; going up or straight, only once the feet are clearly in it
+        const Reach = (Sliding or Hit) ? GROUND_SNAP : 0
+        const Ground = workspace:Raycast(Position, Vector3.new(0, -(Shape.FeetDepth + Reach), 0), Params)
+        let OnGround: Met | nil = nil
+        if(Ground) {
+            const Depth = Position.Y - Ground.Position.Y
+            const Sink = Velocity.Y < 0 ? 0 : FOOT_GAP
+            if(Sliding or Hit or Depth < Shape.FeetDepth - Sink) {
+                Position = Vector3.new(Position.X, Ground.Position.Y + Shape.FeetDepth + SKIN, Position.Z)
+                OnGround = { Travel: 0, Normal: Ground.Normal, Point: Ground.Position, Part: AsPart(Ground.Instance) }
+            }
+        }
+
+        -- Meeting a surface, as the original: a wall, however it is met, head on or glancing,
+        -- stops it there (it lies against it, then gets up); it never turns along one. The
+        -- ground is landed on, or gone over, flat
+        const Surfaces: Met[] = []
+        if(Hit) Surfaces:push(Hit)
+        if(OnGround) Surfaces:push(OnGround)
+        for(const Surface of Surfaces) {
+            const Normal = Surface.Normal
+            if(Normal.Y < GROUND_NORMAL_Y) {
+                -- Timed with this last sample, so before it is pushed: the flight ends on it,
+                -- laid against the wall
+                AddImpact(true, Surface.Point, Normal, Surface.Part)
+                Push(Surface)
+                return Done(true)
+            }
+            Velocity = Flat(Velocity)
+            -- Coming down onto the ground with no way across it at all (thrown straight down,
+            -- Telekinesis's S): driven into it, it stops there as against a wall, as the original
+            -- stops at whatever it meets while flying. Only as it lands: a slide slowing down is
+            -- still a slide
+            if(not Sliding and Velocity.Magnitude <= LAND_NO_WAY) {
+                -- Timed with this last sample, so before it is pushed: the flight ends on it
+                AddImpact(false, Surface.Point, Normal, Surface.Part)
+                Push(Surface)
+                return Done(true)
+            }
+            -- Landing, it slides off at LAND_SLIDE_SPEED at least, the way it was going: however
+            -- little of that was across the ground, as a Blaster aimed steeply down at someone
+            -- right by it, it still slides, as the original
+            if(not Sliding and Velocity.Magnitude < LAND_SLIDE_SPEED) Velocity = Velocity.Unit * LAND_SLIDE_SPEED
+        }
+        -- Down onto the ground from the air: slammed into it
+        if(OnGround and not Sliding) AddImpact(false, OnGround.Point, OnGround.Normal, OnGround.Part)
+        SetSliding(OnGround ~= nil)
+        Push(OnGround)
+    }
+    return Done(false)
+}
+
+-- Where the root is every KNOCKBACK_SAMPLE_TIME as it gets up: from Start, along Way (across
+-- the ground), GETUP_STEP further each GETUP_STEP_TIME, GETUP_PUSH in all, its feet kept on
+-- the ground. Stops short of a wall, as the flight does
+function GetupPath(Start: Vector3, Way: Vector3, Shape: Body, Tied: Limit | nil): Vector3[] {
+    const Params = CastParams()
+    let Distance: number = GETUP_PUSH
+    for(const From of [Start, Start - Vector3.new(0, Shape.FeetDepth / 2, 0)]) {
+        const Ray = workspace:Raycast(From, Way * (GETUP_PUSH + Shape.BodyRadius), Params)
+        if(Ray) Distance = math.min(Distance, (Ray.Position - From):Dot(Way) - Shape.BodyRadius - SKIN)
+    }
+    Distance = math.max(Distance, 0)
+    const Steps = math.ceil(GETUP_PUSH / GETUP_STEP)
+    const Samples: Vector3[] = [Start]
+    const Count = math.ceil(Steps * GETUP_STEP_TIME / KNOCKBACK_SAMPLE_TIME - 1e-6)
+    for(i = 1, Count) {
+        const Done = math.min(math.floor(i * KNOCKBACK_SAMPLE_TIME / GETUP_STEP_TIME + 1e-6), Steps)
+        let Position = Start + Way * math.min(Done * GETUP_STEP, Distance)
+        if(Tied) Position = KeepWithin(Tied.Center, Tied.Length, Position)
+        const Ground = workspace:Raycast(Position, Vector3.new(0, -(Shape.FeetDepth + GROUND_SNAP), 0), Params)
+        if(Ground) Position = Vector3.new(Position.X, Ground.Position.Y + Shape.FeetDepth + SKIN, Position.Z)
+        Samples:push(Position)
+    }
+    return Samples
+}
+
+-- What slamming into something sounds like, as the original, from the root: GroundHit2 and
+-- Earthcrumble into a wall, and GroundHit as well down onto the ground.
+const WALL_SOUNDS = ["GroundHit2", "Earthcrumble"]
+const GROUND_SOUNDS = ["GroundHit", "GroundHit2", "Earthcrumble"]
+
+function PlayImpact(Root: BasePart, Hit: Impact) {
+    FireAll("KnockbackImpact", Hit.Wall ? "Wall" : "Ground", Hit.Where, Hit.Part)
+    const Sounds = CommonFolder("Sounds")
+    for(const Name of Hit.Wall ? WALL_SOUNDS : GROUND_SOUNDS) {
+        const Sound = Sounds:WaitForChild(Name)
+        if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Root)
+    }
+}
+
+-- Victim flies in the world direction (X, Y, Z), as Info says (its speed, how long straight
+-- before it falls, how it slides). Meeting a surface: a wall stops it, a floor turns it into a
+-- slide along it. It is stunned from launch, and lies there before getting up (WALL_GETUP_TIME,
+-- SLIDE_GETUP_TIME and SLIDE_GETUP_MIN, the same for every knockback)
+export function Knockback(Victim: Model, X: number, Y: number, Z: number, Info: KnockbackInfo) {
+    -- Immune (server/Combat/KnockbackImmune): the hit has landed, but it stays where it is
+    if(IsKnockbackImmune(Victim)) return
+    const Found = Victim:FindFirstChild("HumanoidRootPart")
+    if(not Found or not Found:IsA("BasePart")) return
+    -- Declared narrowed, so the threads below still see a BasePart
+    const Root = Found
+    const Direction = Vector3.new(X, Y, Z)
+    if(not (Direction.Magnitude > 1e-3) or not (Info.Strength > 0)) return
+
+    NextId += 1
+    const Id = NextId
+    const Taking = Active[Victim] ~= nil
+    Active[Victim] = Id
+    SetKnockbacked(Victim, true)
+    -- GTGaster's hands go as he is sent flying (server/Skills/GTGaster/Hands)
+    DismissHands(Victim)
+
+    const Shape: Body = {
+        FeetDepth: math.max(FootDepth(Victim, Root), FEET_RADIUS + FOOT_GAP),
+        BodyRadius: math.max(Root.Size.X, Root.Size.Z) / 2,
+    }
+
+    -- Held by the server, still, and moved only by the path; a new knockback keeps the hold
+    if(not Taking) Holds[Victim] = HoldByServer(Victim, true)
+    -- The stuns it was under before end here, and none put on it until it has got up takes
+    -- (server/Combat/Stun): the knockback's own hold is all it is under, so it is free to move
+    -- as soon as it has got up
+    ClearStuns(Victim)
+    const ReleaseStun = HoldKnockbackStun(Victim)
+    -- A hit's push or turn still going (a dummy's, which the server moves) stops here
+    StopPush(Victim)
+
+    -- Tied as it is launched, the whole flight (and the getting up) stays inside the chain
+    const Tied = TetherLimit(Victim)
+    const Flight = Fly(Root.Position, Direction.Unit * Info.Strength, Shape, Info, Tied)
+    -- Stood up as it is turned: one laid against a wall by a knockback before is facing out of it
+    const Rotation = Upright(Root.CFrame).Rotation
+    const Length = PathLength(Flight.Samples)
+    const StartedAt = workspace:GetServerTimeNow()
+    -- Every client plays the same path itself, smoothly (shared/Knockback/KnockbackSmooth)
+    FireAll("KnockbackPath", Root, StartedAt, Rotation, Flight.Samples, true, Flight.Ups, Info.Color)
+    PlaySound(KnockbackSound, Root)
+
+    StopKnockbackTracks(Victim)
+    const AirAnim = Direction.Unit.Y > FLY_SPIN_UP ? FlySpinAnim : FlyAnim
+
+    task.spawn(function() {
+        let Current = PlayKnockbackTrack(Victim, AirAnim)
+        let Change = 1
+        let Impact = 1
+        -- Its first slide is heard; one after flying off an edge is not
+        let SlideHeard = false
+        -- Played here too, so the root is where every client shows it
+        while(Active[Victim] == Id and Victim.Parent ~= nil and Root.Parent ~= nil) {
+            const Time = workspace:GetServerTimeNow() - StartedAt
+            Root.CFrame = PathCFrame(Flight.Samples, Time, Rotation, Flight.Ups)
+            -- Sliding along the ground, or flying again off the end of it
+            while(Change <= Flight.Changes.length and Time >= Flight.Changes[Change].At) {
+                const Sliding = Flight.Changes[Change].Sliding
+                const Next = Sliding ? SlideAnim : AirAnim
+                if(Sliding and not SlideHeard) {
+                    SlideHeard = true
+                    PlaySound(SlideSound, Root)
+                }
+                StopAnimations(Victim, [Current], ANIM_FADE_TIME)
+                Current = PlayKnockbackTrack(Victim, Next)
+                Change += 1
+            }
+            -- Slamming into a wall or down onto the ground: seen and heard by everyone
+            while(Impact <= Flight.Impacts.length and Time >= Flight.Impacts[Impact].At) {
+                PlayImpact(Root, Flight.Impacts[Impact])
+                Impact += 1
+            }
+            if(Time >= Length) break
+            RunService.Heartbeat:Wait()
+        }
+
+        if(Active[Victim] ~= Id) {
+            ReleaseStun()
+            return
+        }
+        -- Lies there until it gets up
+        Downed[Victim] = Id
+        StopAnimations(Victim, [Current], ANIM_FADE_TIME)
+        Current = PlayKnockbackTrack(Victim, LayAnim)
+        -- A slide that came to a stop, or ran out of time: lies longer the less Mana is left
+        let GetUp: number = WALL_GETUP_TIME
+        if(not Flight.Wall) {
+            const Stats = GetEntity(Victim)?.Stats
+            GetUp = (Stats ? (1 - Ratio(Stats.Mana, Stats.MaxMana)) * SLIDE_GETUP_TIME : 0) + SLIDE_GETUP_MIN
+        }
+        -- Lying there, and getting up after, it stays under the knockback's own stun: pulled out
+        -- of it (CancelKnockback, or a new knockback) it is let go there and then, with none of
+        -- the lying left over
+        const LyingFrom = os.clock()
+        while(Active[Victim] == Id and os.clock() - LyingFrom < GetUp) RunService.Heartbeat:Wait()
+        if(Active[Victim] ~= Id) {
+            ReleaseStun()
+            return
+        }
+
+        -- Getting up: still stunned and held until the push below is over, then let go at once
+        StopAnimations(Victim, [Current], ANIM_FADE_TIME)
+        PlayKnockbackTrack(Victim, GetupAnim, "Fade")
+        -- Untouchable for a moment as it gets up, flashing, which runs on after it is let go
+        -- and can move. Pulled out of it before that (a new knockback or CancelKnockback), or
+        -- knocked back again after, the flashes stop; what is left of the invulnerability runs on
+        MakeInvulnerable(Victim, GETUP_INVULNERABLE)
+        let LetGo = false
+        task.spawn(function() {
+            const From = os.clock()
+            let Flashes = 0
+            while(Victim.Parent ~= nil and (Active[Victim] == Id or (LetGo and Active[Victim] == nil))) {
+                const Time = os.clock() - From
+                if(Time >= GETUP_INVULNERABLE) {
+                    FireAll("Getup", Victim, "End")
+                    break
+                }
+                if(Flashes < GETUP_FLASHES and Time >= Flashes * GETUP_FLASH_EVERY) {
+                    Flashes += 1
+                    FireAll("Getup", Victim, "Flash")
+                }
+                RunService.Heartbeat:Wait()
+            }
+        })
+        -- Carried on the way it was knocked as it gets up, played on every client as the flight
+        -- is. From where it stands, upright, facing back the way it was knocked: lying tilted (on
+        -- a slope, against a wall) it is stood up first, every client easing it there
+        const Way = Info.GetupWay ?? Direction
+        const Push = Vector3.new(Way.X, 0, Way.Z)
+        const SlideRotation = Push.Magnitude > 1e-3 ? CFrame.lookAt(Vector3.zero, -Push) : Upright(Root.CFrame).Rotation
+        const Slide = Push.Magnitude > 1e-3 ? GetupPath(Flight.Stand, Push.Unit, Shape, Tied) : [Flight.Stand]
+        const SlideAt = workspace:GetServerTimeNow()
+        const SlideLength = PathLength(Slide)
+        FireAll("KnockbackPath", Root, SlideAt, SlideRotation, Slide, false)
+        while(Active[Victim] == Id and Root.Parent ~= nil) {
+            const Time = workspace:GetServerTimeNow() - SlideAt
+            Root.CFrame = PathCFrame(Slide, Time, SlideRotation)
+            if(Time >= SlideLength) break
+            RunService.Heartbeat:Wait()
+        }
+        -- The push over, it is let go there and then, free to move: the rest of Getup is not
+        -- waited out, but faded so it doesn't hold the pose as it walks
+        ReleaseStun()
+        if(Active[Victim] ~= Id) return
+        Active[Victim] = nil
+        LetGo = true
+        StopAnimations(Victim, [GetupAnim], GETUP_RELEASE_FADE)
+        SetKnockbacked(Victim, false)
+        Release(Victim)
+    })
+}
+
+-- Back to whoever moves it, unless something else still holds it (HoldByServer): the player's
+-- own client, or the server for a dummy
+function Release(Victim: Model) {
+    const Let = Holds[Victim]
+    Holds[Victim] = nil
+    Let?.()
+}
+
+-- Ends Victim's knockback where it is, flying, lying or getting up: it stands, let go, there
+-- and then. Its stuns other than the knockback's own run on
+export function CancelKnockback(Victim: Model) {
+    if(Active[Victim] == nil) return
+    Active[Victim] = nil
+    -- Stood up at once: its animations are cut, not faded
+    StopKnockbackTracks(Victim, 0)
+    SetKnockbacked(Victim, false)
+    const Root = Victim:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) {
+        Release(Victim)
+        return
+    }
+    -- Stood up where it is (one laid against a wall or on a slope is tilted), the clients stop
+    -- playing its path and leave it where the server has it
+    Root.CFrame = Upright(Root.CFrame)
+    FireAll("KnockbackStop", Root)
+    Release(Victim)
+}
+

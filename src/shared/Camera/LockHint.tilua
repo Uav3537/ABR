@@ -1,0 +1,67 @@
+const Players = game:GetService("Players")
+
+const HINT_COLOR = Color3.fromRGB(255, 213, 0)
+const MARKER_SIZE = 28
+
+type Hint = {
+    Marker: BillboardGui,
+    Highlight: Highlight
+}
+
+let Current: Hint | nil = nil
+
+function Create(): Hint {
+    const PlayerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+
+    const Marker = Instance.new("BillboardGui")
+    Marker.Name = "LockHint"
+    Marker.AlwaysOnTop = true
+    Marker.ResetOnSpawn = false
+    Marker.Size = UDim2.fromOffset(MARKER_SIZE * 2, MARKER_SIZE * 2)
+    Marker.Enabled = false
+
+    const Diamond = Instance.new("Frame")
+    Diamond.AnchorPoint = Vector2.new(0.5, 0.5)
+    Diamond.Position = UDim2.fromScale(0.5, 0.5)
+    Diamond.Size = UDim2.fromOffset(MARKER_SIZE, MARKER_SIZE)
+    Diamond.Rotation = 45
+    Diamond.BackgroundTransparency = 1
+    Diamond.Parent = Marker
+
+    const Stroke = Instance.new("UIStroke")
+    Stroke.Color = HINT_COLOR
+    Stroke.Thickness = 2
+    Stroke.Parent = Diamond
+
+    const Highlight = Instance.new("Highlight")
+    Highlight.Name = "LockHighlight"
+    Highlight.FillColor = HINT_COLOR
+    Highlight.FillTransparency = 0.8
+    Highlight.OutlineColor = HINT_COLOR
+    Highlight.Enabled = false
+
+    Marker.Parent = PlayerGui
+    Highlight.Parent = PlayerGui
+    return { Marker: Marker, Highlight: Highlight }
+}
+
+-- Marks the character a lock would land on; nil clears it
+export function ShowHint(Character: Model | nil) {
+    const Root = Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(not Root and not Current) return
+
+    const Hint = Current ?? Create()
+    Current = Hint
+    if(Hint.Marker.Adornee == Root) return
+
+    Hint.Marker.Adornee = Root as any
+    Hint.Marker.Enabled = Root ~= nil
+    Hint.Highlight.Adornee = Root and Character
+    Hint.Highlight.Enabled = Root ~= nil
+}
+
+export function DestroyHint() {
+    Current?.Marker:Destroy()
+    Current?.Highlight:Destroy()
+    Current = nil
+}

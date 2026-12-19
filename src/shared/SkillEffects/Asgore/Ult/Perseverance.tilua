@@ -1,0 +1,197 @@
+import { HAMMER_FLY, HammerHit, NAIL_SPOTS, NAIL_STUCK, PERSEVERANCE_TIMES } from "../UltTimeline"
+import { EffectsFolder } from "../../../Common/Folders"
+import { CHAIN_COLOR } from "../PerseveranceTether"
+import { ImpaleBurst, MapParams, Now, PartOf, Shake } from "./Common"
+import type { PerseveranceState, Playing } from "./Common"
+
+-- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Perseverance's
+-- part. The nails standing in the ground are the server's (server/Skills/Asgore/UltPerseverance) and
+-- its chains are drawn by every client from what the server makes (shared/SkillEffects/Asgore/
+-- PerseveranceTether's bound chains). Here: the nails flying out of the caster's left hand to where
+-- they stick, the hammers hurled down at them from the top of the leap, each a burst as it drives
+-- its nail in; and, for its two, the camera's shakes
+
+-- The nails' flight bulges up this high
+const NAIL_ARC = 4
+-- The flying nails are left where they stuck this long after, until the server's show there
+const NAIL_LINGER = 0.3
+-- The look of a nail (as the server's) and of a hammer: a wooden handle and an iron head
+const NAIL_LENGTH = 2.6
+const NAIL_WIDTH = 0.3
+const NAIL_HEAD = 0.75
+const NAIL_HEAD_THICK = 0.18
+const NAIL_COLOR = Color3.fromRGB(70, 66, 74)
+const HANDLE_LENGTH = 2.4
+const HANDLE_WIDTH = 0.25
+const HANDLE_COLOR = Color3.fromRGB(110, 72, 40)
+const HAMMER_HEAD = Vector3.new(1.3, 0.7, 0.7)
+-- A hammer turns end over end this many times on its way down
+const HAMMER_TURNS = 1.5
+-- The burst as a hammer drives its nail in
+const HAMMER_BURST = 3
+
+function Piece(Name: string, Size: Vector3, Color: Color3, Parent: Instance, Shape?: Enum.PartType): Part {
+    const Part = Instance.new("Part")
+    Part.Name = Name
+    if(Shape) Part.Shape = Shape
+    Part.Size = Size
+    Part.Color = Color
+    Part.Material = Enum.Material.Metal
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Parent = Parent
+    return Part
+}
+
+-- A nail, its point at the pivot's -Y end, its head at +Y
+function MakeNail(): Model {
+    const Model = Instance.new("Model")
+    Model.Name = "PerseveranceNail"
+    const Shaft = Piece("Shaft", Vector3.new(NAIL_LENGTH, NAIL_WIDTH, NAIL_WIDTH), NAIL_COLOR, Model, Enum.PartType.Cylinder)
+    Shaft.CFrame = CFrame.Angles(0, 0, math.pi / 2)
+    const Head = Piece("Head", Vector3.new(NAIL_HEAD_THICK, NAIL_HEAD, NAIL_HEAD), NAIL_COLOR, Model, Enum.PartType.Cylinder)
+    Head.CFrame = CFrame.new(0, NAIL_LENGTH / 2, 0) * CFrame.Angles(0, 0, math.pi / 2)
+    Model.WorldPivot = CFrame.identity
+    Model.Parent = EffectsFolder
+    return Model
+}
+
+-- A hammer, its handle along the pivot's Y, its head at +Y
+function MakeHammer(): Model {
+    const Model = Instance.new("Model")
+    Model.Name = "PerseveranceHammer"
+    const Handle = Piece("Handle", Vector3.new(HANDLE_LENGTH, HANDLE_WIDTH, HANDLE_WIDTH), HANDLE_COLOR, Model, Enum.PartType.Cylinder)
+    Handle.Material = Enum.Material.Wood
+    Handle.CFrame = CFrame.Angles(0, 0, math.pi / 2)
+    const Head = Piece("Head", HAMMER_HEAD, NAIL_COLOR, Model)
+    Head.CFrame = CFrame.new(0, HANDLE_LENGTH / 2, 0)
+    Model.WorldPivot = CFrame.identity
+    Model.Parent = EffectsFolder
+    return Model
+}
+
+-- The far end of one of the caster's arms
+function HandOf(Model: Model | nil, Arm: string): Vector3 | nil {
+    const Part = PartOf(Model, Arm)
+    return Part ? (Part.CFrame * Vector3.new(0, -Part.Size.Y / 2, 0)) : nil
+}
+
+-- Where each nail goes into the ground, on this client's ground
+function FloorsOf(Perseverance: PerseveranceState): Vector3[] {
+    const Known = Perseverance.Floors
+    if(Known) return Known
+    const Params = MapParams()
+    const Floors: Vector3[] = []
+    for(const Spot of NAIL_SPOTS) {
+        const Where = (Perseverance.Laid * CFrame.new(Spot)).Position
+        const Hit = workspace:Raycast(Where + Vector3.new(0, 3, 0), Vector3.new(0, -12, 0), Params)
+        Floors:push(Hit ? Hit.Position : Where - Vector3.new(0, 3, 0))
+    }
+    Perseverance.Floors = Floors
+    return Floors
+}
+
+-- An end of the CFrame pointing the pivot's +Y along Way, at At
+function Pointing(At: Vector3, Way: Vector3): CFrame {
+    const Up = Way.Magnitude > 1e-3 ? Way.Unit : Vector3.yAxis
+    const Side = math.abs(Up.Y) > 0.99 ? Vector3.xAxis : Vector3.yAxis
+    const Right = Up:Cross(Side).Unit
+    return CFrame.fromMatrix(At, Right, Up)
+}
+
+-- Perseverance as everyone sees it, by how long since it started
+export function StepPerseverance(Play: Playing) {
+    const Perseverance = Play.Perseverance
+    if(not Perseverance) return
+    const Since = Now() - (Play.StageAt["Perseverance"] ?? Now())
+    const Caster = Play.Find(Play.Caster)
+    const Floors = FloorsOf(Perseverance)
+    const Times = PERSEVERANCE_TIMES
+
+    -- The nails, out of the left hand and flying out to where they stick, point first
+    if(Since >= Times.NailOut and Since < Times.NailLand + NAIL_LINGER) {
+        const From = Perseverance.NailFrom ?? HandOf(Caster, "Left Arm") ?? Perseverance.Laid.Position
+        Perseverance.NailFrom = From
+        const Alpha = math.clamp((Since - Times.NailOut) / (Times.NailLand - Times.NailOut), 0, 1)
+        for(const [Index, Floor] of ipairs(Floors)) {
+            const Stuck = Floor + Vector3.new(0, NAIL_STUCK - NAIL_LENGTH / 2, 0)
+            const Arc = (A: number) => From:Lerp(Stuck, A) + Vector3.new(0, NAIL_ARC * 4 * A * (1 - A), 0)
+            const At = Arc(Alpha)
+            const Way = Alpha < 1 ? At - Arc(math.min(Alpha + 0.05, 1)) : Vector3.yAxis
+            let Nail = Perseverance.Nails[Index]
+            if(not Nail) {
+                Nail = MakeNail()
+                Perseverance.Nails[Index] = Nail
+            }
+            Nail:PivotTo(Pointing(At, Alpha < 1 ? Way : Vector3.yAxis))
+        }
+    } else if(Since >= Times.NailLand + NAIL_LINGER) {
+        DropNails(Perseverance)
+    }
+
+    -- The hammers, out of the hands in turn (right, left, ...), turning end over end down at the
+    -- nails, gone with a burst as each drives its nail in
+    for(const [Index, Floor] of ipairs(Floors)) {
+        const Out = Times.Hammers[Index]
+        const Hit = HammerHit(Index)
+        if(Since < Out) continue
+        if(Since >= Hit) {
+            const Hammer = Perseverance.Hammers[Index]
+            if(Hammer) {
+                Hammer:Destroy()
+                Perseverance.Hammers[Index] = nil
+                ImpaleBurst(Floor + Vector3.new(0, 0.5, 0), Vector3.yAxis, CHAIN_COLOR, HAMMER_BURST)
+            }
+            continue
+        }
+        const From = Perseverance.HammerFrom[Index] ?? HandOf(Caster, Index % 2 == 1 ? "Right Arm" : "Left Arm") ?? Floor + Vector3.new(0, 12, 0)
+        Perseverance.HammerFrom[Index] = From
+        let Hammer = Perseverance.Hammers[Index]
+        if(not Hammer) {
+            Hammer = MakeHammer()
+            Perseverance.Hammers[Index] = Hammer
+        }
+        const Alpha = math.clamp((Since - Out) / HAMMER_FLY, 0, 1)
+        const Head = Floor + Vector3.new(0, NAIL_STUCK + HAMMER_HEAD.Y / 2, 0)
+        const At = From:Lerp(Head, Alpha)
+        const Way = Head - From
+        -- Its head (At) leads at the end: turned about its side until it points the way it flew
+        const Turn = -math.pi / 2 - HAMMER_TURNS * math.pi * 2 * (1 - Alpha)
+        Hammer:PivotTo(CFrame.new(At) * CFrame.lookAt(Vector3.zero, Way) * CFrame.Angles(Turn, 0, 0) * CFrame.new(0, -HANDLE_LENGTH / 2, 0))
+    }
+}
+
+-- What only its two get: the camera's shakes, as the chains bind, as the nails stick and as each
+-- hammer drives its nail in
+export function StepPerseveranceView(Play: Playing) {
+    const Since = Now() - (Play.StageAt["Perseverance"] ?? Now())
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    const Times = PERSEVERANCE_TIMES
+    if(Once("ViewBind", Times.Bind)) Shake(1.5, 0.3)
+    if(Once("ViewLay", Times.Lay)) Shake(2, 0.3)
+    if(Once("ViewNails", Times.NailLand)) Shake(2, 0.25)
+    const Count = Times.Hammers.length
+    for(i = 1, Count) {
+        if(Once(`ViewHammer${i}`, HammerHit(i))) Shake(i == Count ? 5 : 2.5, i == Count ? 0.5 : 0.25)
+    }
+    if(Once("ViewLand", Times.Land)) Shake(2, 0.3)
+}
+
+function DropNails(Perseverance: PerseveranceState) {
+    for(const Nail of Perseverance.Nails) Nail?:Destroy()
+    Perseverance.Nails = []
+}
+
+-- Its flying nails and hammers gone
+export function EndPerseverance(Perseverance: PerseveranceState) {
+    DropNails(Perseverance)
+    for(const Hammer of Perseverance.Hammers) Hammer?:Destroy()
+    Perseverance.Hammers = []
+}

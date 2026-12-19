@@ -1,0 +1,34 @@
+-- A table keyed by Instances, in place of a weak-keyed one. An Instance in a weak table can be
+-- dropped while it still exists, once Lua holds it nowhere else, and whatever was kept for it
+-- (a stun, a knockback, a loaded track) would be lost with it. Here each key is held strongly,
+-- and its entry goes once the Instance is destroyed, or leaves the game after being in it.
+-- Used as any table: indexing, assigning, nil to remove, pairs
+
+export function InstanceMap(): any {
+    -- Keys whose clean-up is set up, with the connections that do it
+    const Hooked: { [Instance]: RBXScriptConnection[] } = {}
+    const Map: any = {}
+
+    const Drop = (Key: Instance) => {
+        rawset(Map, Key, nil)
+        const Connections = Hooked[Key]
+        Hooked[Key] = nil
+        if(Connections) for(const Connection of Connections) Connection:Disconnect()
+    }
+
+    -- Only a key not in the table yet comes here: it is stored, and its clean-up set up once
+    setmetatable(Map, {
+        __newindex: (_Self: any, Key: Instance, Value: any) => {
+            rawset(Map, Key, Value)
+            if(Value == nil or Hooked[Key] ~= nil) return
+            const Connections: RBXScriptConnection[] = [Key.Destroying:Connect(() => Drop(Key))]
+            if(Key:IsDescendantOf(game)) {
+                Connections:push(Key.AncestryChanged:Connect(() => {
+                    if(not Key:IsDescendantOf(game)) Drop(Key)
+                }))
+            }
+            Hooked[Key] = Connections
+        },
+    })
+    return Map
+}

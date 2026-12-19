@@ -1,0 +1,61 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { GetEntity, MarkChanged } from "../Core/Entity"
+
+-- Heavy: the blue soul's gravity (Asgore's Integrity), on the server alone. While it lasts the
+-- entity can't jump, dash, run or teleport: it only walks. The result goes out as Stats.Heavy,
+-- which the owner's client goes by (client/Controller); the server refuses a dash or a
+-- teleport and holds a run to a walk meanwhile (server/Handler). A blue Highlight shows it to
+-- everyone. A longer one is never cut short by a shorter one
+
+const HIGHLIGHT_NAME = "HeavyHighlight"
+const HIGHLIGHT_COLOR = Color3.fromRGB(0, 60, 255)
+
+-- When each entity's runs out, in os.clock. Each goes once its Model is destroyed (InstanceMap)
+const Untils: { [Model]: number } = InstanceMap()
+
+export function IsHeavy(Model: Model | nil): boolean {
+    if(not Model) return false
+    const Until = Untils[Model]
+    return Until ~= nil and Until > os.clock()
+}
+
+function SetHighlight(Model: Model, On: boolean) {
+    const Found = Model:FindFirstChild(HIGHLIGHT_NAME)
+    if(not On) {
+        Found?:Destroy()
+        return
+    }
+    if(Found) return
+    const Made = Instance.new("Highlight")
+    Made.Name = HIGHLIGHT_NAME
+    Made.FillColor = HIGHLIGHT_COLOR
+    Made.FillTransparency = 0.6
+    Made.OutlineColor = HIGHLIGHT_COLOR
+    Made.OutlineTransparency = 0.2
+    Made.DepthMode = Enum.HighlightDepthMode.Occluded
+    Made.Parent = Model
+}
+
+-- Brings Stats.Heavy and the Highlight in line, sending Stats only when it changes
+function Refresh(Model: Model) {
+    const On = IsHeavy(Model)
+    if(not On) Untils[Model] = nil
+    if(Model.Parent ~= nil) SetHighlight(Model, On)
+    const Data = GetEntity(Model)
+    if(not Data or Data.Stats.Heavy == On) return
+    Data.Stats.Heavy = On
+    MarkChanged(Model)
+}
+
+-- Makes Model heavy for Time seconds from now
+export function MakeHeavy(Model: Model, Time: number) {
+    if(Time <= 0) return
+    const Until = os.clock() + Time
+    if((Untils[Model] ?? 0) >= Until) return
+    Untils[Model] = Until
+    Refresh(Model)
+    task.delay(Time, () => {
+        -- A longer one since keeps it on
+        if(Untils[Model] == Until) Refresh(Model)
+    })
+}

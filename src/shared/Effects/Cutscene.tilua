@@ -1,0 +1,315 @@
+import { GetTarget, SuspendCamera } from "../Camera/Camera"
+import { BASE_FOV } from "../Camera/Fov"
+import { UseMotors } from "./PoseSequence"
+import { CommonFolder, Assets } from "../Common/AssetFolders"
+
+-- What every cutscene does the same way on a client (Sans's Blaster4 and Telekinesis counter,
+-- Asgore's Soul Ult: shared/SkillEffects/Sans/Blaster4Cutscene, TeleCounterEffect, SkillEffects/Asgore/UltCutscene):
+-- who its viewers are, the camera taken and given back, the screen its viewers get (the black,
+-- the letterbox bars, the iris, the subtitle and a flash), the R15 stand-ins cloned from
+-- ReplicatedStorage.StandIns (server/Core/StandIn), and the easing and sounds they share.
+-- The server's side is server/Core/Cutscene
+
+const Players = game:GetService("Players")
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+const SoundService = game:GetService("SoundService")
+
+-- How long to wait for what is put in Studio (the screen's template, Encounter, a stand-in)
+const ASSET_WAIT = 5
+-- A cutscene's camera binds just before CameraShaker's, which shakes whatever it is left at
+const CAMERA_PRIORITY = Enum.RenderPriority.Camera.Value - 1
+-- The screen: made from this template (tools/Blaster4Setup), named SCREEN_NAME in PlayerGui (left
+-- shown by shared/UIs/CutsceneUI)
+const SCREEN_TEMPLATE = "Blaster4"
+export const SCREEN_NAME = "Cutscene"
+-- With no template: the bars' height (a share of the screen) and the gui's DisplayOrder
+const BAR_HEIGHT = 0.12
+const SCREEN_ORDER = 100
+-- The bars slide in (when not under the black) and out over this
+const BAR_TIME = 0.4
+const FLASH_Z = 10
+
+-- Sounds ---------------------------------------------------------------------------------------
+
+-- A sound heard the same wherever the camera is. Gives back the one playing, gone once it ends
+export function PlayFlat(Template: Sound): Sound {
+    const Clone = Template:Clone()
+    Clone.Parent = SoundService
+    Clone.Ended:Connect(() => Clone:Destroy())
+    Clone:Play()
+    return Clone
+}
+
+let Encounter: Sound | nil = nil
+-- Undertale's encounter sound, heard as the black comes and goes (nothing if Studio has none)
+export function PlayEncounter() {
+    if(not Encounter) Encounter = CommonFolder("Sounds"):WaitForChild("Encounter", ASSET_WAIT) as Sound | nil
+    if(Encounter) PlayFlat(Encounter)
+}
+
+-- A cutscene's own music, if it may play on past the cutscene: the class's theme stays out until it
+-- is destroyed (shared/UIs/CutsceneUI)
+let CutsceneMusic: Sound | nil = nil
+export function SetCutsceneMusic(Music: Sound) {
+    CutsceneMusic = Music
+}
+export function CutsceneMusicPlaying(): boolean {
+    return CutsceneMusic ~= nil and CutsceneMusic.Parent ~= nil and CutsceneMusic.IsPlaying
+}
+
+-- Viewers and the camera -----------------------------------------------------------------------
+
+-- The caster and the one the cutscene is on (by their names, as the server sends them) are its
+-- viewers: they alone get the screen and the camera. Everyone else sees only what is in the world
+export function IsViewer(Caster: string, Target: string): boolean {
+    const Name = Players.LocalPlayer.Name
+    return Name == Caster or Name == Target
+}
+
+-- Takes the camera: Step runs every frame (at Bind) and places it. Gives back what returns it
+-- (once only): the field of view as it is outside cutscenes, and the camera to the lock if it is
+-- still on (Scriptable then), else to the default camera, whatever it was as the cutscene began:
+-- the lock can have let go meanwhile, and the Scriptable it left would hold the camera there
+export function TakeCamera(Bind: string, Step: (Delta: number) => void): () => void {
+    SuspendCamera(true)
+    RunService:BindToRenderStep(Bind, CAMERA_PRIORITY, Step)
+    let Released = false
+    return () => {
+        if(Released) return
+        Released = true
+        RunService:UnbindFromRenderStep(Bind)
+        SuspendCamera(false)
+        const Camera = workspace.CurrentCamera
+        -- Not the camera's own: that is wider while the viewer moves fast (Fov)
+        Camera.FieldOfView = BASE_FOV
+        if(GetTarget() ~= nil) {
+            Camera.CameraType = Enum.CameraType.Scriptable
+        } else {
+            Camera.CameraType = Enum.CameraType.Custom
+            const Humanoid = Players.LocalPlayer.Character?:FindFirstChildOfClass("Humanoid")
+            if(Humanoid) Camera.CameraSubject = Humanoid
+        }
+    }
+}
+
+-- The screen -----------------------------------------------------------------------------------
+
+export type CutsceneScreen = {
+    Gui: ScreenGui,
+    -- Over the whole screen, under the bars' subtitle: shown at 0, clear at 1
+    Blackout: Frame | nil,
+    -- Blaster4's closing dark, hidden until it is used
+    Iris: Frame | nil,
+    -- In the bottom bar, empty until it is used
+    Subtitle: TextLabel | nil,
+    -- The letterbox bars, each with its full size
+    Bars: { Bar: Frame, Size: UDim2 }[],
+    Flash: Frame | nil,
+    Closed: boolean,
+}
+
+function Bar(Gui: ScreenGui, Name: string, Top: boolean): Frame {
+    const Made = Instance.new("Frame")
+    Made.Name = Name
+    Made.BackgroundColor3 = Color3.new(0, 0, 0)
+    Made.BorderSizePixel = 0
+    Made.AnchorPoint = Vector2.new(0, Top ? 0 : 1)
+    Made.Position = UDim2.fromScale(0, Top ? 0 : 1)
+    Made.Size = UDim2.fromScale(1, BAR_HEIGHT)
+    Made.ZIndex = 2
+    Made.Parent = Gui
+    return Made
+}
+
+-- The screen as the template is, or made here should Studio not have it
+function MakeGui(): ScreenGui {
+    const Template = Assets:WaitForChild("UIs"):WaitForChild(SCREEN_TEMPLATE, ASSET_WAIT)
+    if(Template and Template:IsA("ScreenGui")) return Template:Clone()
+    const Gui = Instance.new("ScreenGui")
+    Gui.IgnoreGuiInset = true
+    Gui.DisplayOrder = SCREEN_ORDER
+    const Blackout = Instance.new("Frame")
+    Blackout.Name = "Blackout"
+    Blackout.BackgroundColor3 = Color3.new(0, 0, 0)
+    Blackout.BorderSizePixel = 0
+    Blackout.Size = UDim2.fromScale(1, 1)
+    Blackout.ZIndex = 3
+    Blackout.Parent = Gui
+    Bar(Gui, "LetterboxTop", true)
+    Bar(Gui, "LetterboxBottom", false)
+    return Gui
+}
+
+-- The viewer's screen: the letterbox bars, and the black over everything if Black (the bars put
+-- up under it at once; without it, they slide in). Yields a moment the first time (the template)
+export function OpenScreen(Black: boolean): CutsceneScreen | nil {
+    const PlayerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if(not PlayerGui) return nil
+    const Gui = MakeGui()
+    Gui.Name = SCREEN_NAME
+    Gui.ResetOnSpawn = false
+    -- Edge to edge on phones too: the device's safe insets (notch, rounded corners) would leave
+    -- the sides of the black and the bars uncovered
+    Gui.ScreenInsets = Enum.ScreenInsets.None
+    Gui.Enabled = true
+
+    const Blackout = Gui:FindFirstChild("Blackout") as Frame | nil
+    if(Blackout) {
+        Blackout.Visible = true
+        Blackout.BackgroundTransparency = Black ? 0 : 1
+    }
+    const Iris = Gui:FindFirstChild("Iris") as Frame | nil
+    if(Iris) Iris.Visible = false
+    const Bars: { Bar: Frame, Size: UDim2 }[] = []
+    for(const Name of ["LetterboxTop", "LetterboxBottom"]) {
+        const Found = Gui:FindFirstChild(Name)
+        if(not Found or not Found:IsA("Frame")) continue
+        const Size = Found.Size
+        Found.Visible = true
+        Bars:push({ Bar: Found, Size: Size })
+        if(not Black) {
+            Found.Size = UDim2.new(Size.X.Scale, Size.X.Offset, 0, 0)
+            TweenService:Create(Found, TweenInfo.new(BAR_TIME, Enum.EasingStyle.Quad), { Size: Size }):Play()
+        }
+    }
+    const Subtitle = Gui:FindFirstChild("LetterboxBottom")?:FindFirstChild("Subtitle") as TextLabel | nil
+    if(Subtitle) Subtitle.Text = ""
+    Gui.Parent = PlayerGui
+    return { Gui: Gui, Blackout: Blackout, Iris: Iris, Subtitle: Subtitle, Bars: Bars, Flash: nil, Closed: false }
+}
+
+-- The black over everything (true), or cleared (false)
+export function SetBlack(Screen: CutsceneScreen | nil, Black: boolean) {
+    const Blackout = Screen?.Blackout
+    if(Blackout) Blackout.BackgroundTransparency = Black ? 0 : 1
+}
+
+-- A flash of Color over everything (over the black too), From see-through, fading over Time
+export function FlashScreen(Screen: CutsceneScreen | nil, Color: Color3, From: number, Time: number) {
+    if(not Screen or Screen.Closed) return
+    let Flash = Screen.Flash
+    if(not Flash) {
+        const Made = Instance.new("Frame")
+        Made.Name = "Flash"
+        Made.Size = UDim2.fromScale(1, 1)
+        Made.BorderSizePixel = 0
+        Made.BackgroundTransparency = 1
+        Made.ZIndex = FLASH_Z
+        Made.Parent = Screen.Gui
+        Screen.Flash = Made
+        Flash = Made
+    }
+    Flash.BackgroundColor3 = Color
+    Flash.BackgroundTransparency = From
+    TweenService:Create(Flash, TweenInfo.new(Time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency: 1 }):Play()
+}
+
+-- The screen taken away (once only): at once under the black, else the bars sliding out
+export function CloseScreen(Screen: CutsceneScreen | nil) {
+    if(not Screen or Screen.Closed) return
+    Screen.Closed = true
+    const Gui = Screen.Gui
+    const Blackout = Screen.Blackout
+    if(Blackout and Blackout.Visible and Blackout.BackgroundTransparency < 1) {
+        Gui:Destroy()
+        return
+    }
+    for(const Item of Screen.Bars) {
+        const Size = Item.Size
+        TweenService:Create(Item.Bar, TweenInfo.new(BAR_TIME, Enum.EasingStyle.Quad), { Size: UDim2.new(Size.X.Scale, Size.X.Offset, 0, 0) }):Play()
+    }
+    task.delay(BAR_TIME, () => Gui:Destroy())
+}
+
+-- Stand-ins ------------------------------------------------------------------------------------
+
+-- server/Core/Entity's ENTITY_GROUP, which doesn't collide with itself
+const STAND_IN_GROUP = "Entities"
+
+-- The parts whose guis follow a stand-in: what the server puts there (shared/Common/NameTag's
+-- Display and Speech on the head, the damage numbers' gui on the root) and leaves showing while
+-- it hides the character (server/Core/StandIn's HideCharacter)
+const GUI_PARTS = ["Head", "HumanoidRootPart"]
+
+-- Character's guis on its head and root drawn over Model's instead (on this client alone), so its
+-- health bar and the damage it takes show where it is seen during the cutscene; back on Character
+-- once Model is destroyed. Only once Model is in the world: a gui whose Adornee is set while that is
+-- out of it is never drawn, even after it comes in (seen in Studio, 2026-12-19)
+function FollowGuis(Character: Model, Model: Model) {
+    const Moved: { [BillboardGui]: BasePart } = {}
+    const Follow = () => {
+        for(const Name of GUI_PARTS) {
+            const From = Character:FindFirstChild(Name)
+            const To = Model:FindFirstChild(Name)
+            if(not From or not To or not To:IsA("BasePart")) continue
+            for(const [_, Gui] of ipairs(From:GetChildren())) {
+                if(not Gui:IsA("BillboardGui")) continue
+                Gui.Adornee = To
+                Moved[Gui] = To
+            }
+        }
+    }
+    if(Model:IsDescendantOf(workspace)) {
+        Follow()
+    } else {
+        let Entering: RBXScriptConnection | nil = nil
+        Entering = Model.AncestryChanged:Connect(() => {
+            if(not Model:IsDescendantOf(workspace)) return
+            Entering?:Disconnect()
+            Follow()
+        })
+    }
+    Model.Destroying:Connect(() => {
+        for(const [Gui, To] of pairs(Moved)) {
+            -- Not if another stand-in has taken it since
+            if(Gui.Adornee == To) Gui.Adornee = nil as any
+        }
+    })
+}
+
+-- The stand-in Name ("" for none) cloned from ReplicatedStorage.StandIns, at Scale, its root
+-- anchored at At, driven by Motor6Ds (PoseSequence's UseMotors), not yet in the world. Yields
+-- until it is there, up to Timeout; nil if it never comes, or IsGone says it is no longer wanted.
+-- Of: the character it stands in for, whose name tag and damage numbers it then carries (FollowGuis)
+export function CloneStandIn(Name: string, Scale: number, At: CFrame, Timeout?: number, IsGone?: () => boolean, Of?: Model): Model | nil {
+    if(Name == "") return nil
+    const Wait = Timeout ?? ASSET_WAIT
+    const Folder = ReplicatedStorage:WaitForChild("StandIns", Wait)
+    const Template = Folder?:WaitForChild(Name, Wait) as Model | nil
+    if(not Template or (IsGone and IsGone())) return nil
+    const Model = Template:Clone()
+    if(math.abs(Model:GetScale() - Scale) > 1e-3) Model:ScaleTo(Scale)
+    const Root = (Model.PrimaryPart ?? Model:FindFirstChild("HumanoidRootPart")) as BasePart | nil
+    if(not Root) {
+        Model:Destroy()
+        return nil
+    }
+    Model.PrimaryPart = Root
+    Root.Anchored = true
+    -- Never pushing a character: an R6 Humanoid makes its Torso collide again whatever it was set
+    -- to, and one put on a character (Overwrite1's friend) would push it about. In the entities'
+    -- collision group (server/Core/Entity), which characters go through
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(not Item:IsA("BasePart")) continue
+        Item.CanCollide = false
+        Item.CollisionGroup = STAND_IN_GROUP
+    }
+    UseMotors(Model)
+    Root.CFrame = At
+    if(Of) FollowGuis(Of, Model)
+    return Model
+}
+
+-- Its Humanoid's Animator, made if it has none (nil with no Humanoid)
+export function AnimatorOf(Model: Model): Animator | nil {
+    const Humanoid = Model:FindFirstChildOfClass("Humanoid")
+    if(not Humanoid) return nil
+    let Animator = Humanoid:FindFirstChildOfClass("Animator")
+    if(not Animator) {
+        Animator = Instance.new("Animator")
+        Animator.Parent = Humanoid
+    }
+    return Animator
+}

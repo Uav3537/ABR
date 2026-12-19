@@ -1,0 +1,387 @@
+import type { AsgoreUltStage } from "../UltTimeline"
+import type { Shake as CameraShake } from "../../../Camera/CameraShaker"
+import { SOULS } from "../UltTimeline"
+import type { CutsceneScreen } from "../../../Effects/Cutscene"
+import { StartShake, StopShake } from "../../../Camera/CameraShaker"
+import { EffectsFolder } from "../../../Common/Folders"
+import { FindClassFolder } from "../../../Common/AssetFolders"
+
+-- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): what the souls'
+-- parts share, the state of a cutscene being played and the helpers they all use
+
+const TweenService = game:GetService("TweenService")
+
+const DUST_LIFE = 0.6
+
+export const LAND_PUFFS = 10
+
+const GLOVE_FADE = 0.4
+
+-- How grey and yellow the screen gets as time slows (its two's)
+export const SLOW_SATURATION = -0.8
+
+export const SLOW_CONTRAST = 0.15
+
+-- The spear going in: a ball and a ring of the soul's colour thrown out from it, this big, over
+-- this long
+const IMPALE_BURST = 8
+
+const IMPALE_BURST_TIME = 0.35
+
+export const CHAIN_SEEN = 0.35
+
+export function FindSound(Path: string[]): Sound | nil {
+    let At: Instance | nil = FindClassFolder("Sounds", "Asgore")
+    for(const Name of Path) At = At?:FindFirstChild(Name)
+    return At and At:IsA("Sound") ? At : nil
+}
+
+export type Shard = { Part: BasePart, Velocity: Vector3, Spin: CFrame, Born: number }
+
+export type Jar = {
+    Index: number,
+    Body: Model,
+    Soul: Model,
+    -- From the jar's cylinder to the soul's middle, as the model has it
+    SoulOffset: CFrame,
+    -- Its cylinder's middle, all the way up
+    Up: CFrame,
+    Glass: BasePart[],
+    Emitters: ParticleEmitter[],
+    -- Local clock: when it started up, and down
+    RiseAt: number,
+    SinkAt: number | nil,
+}
+
+type SoulFlight = { Soul: Model, From: CFrame, At: number, AbsorbAt: number | nil }
+
+export type Blind = {
+    -- The box's six walls, and where each sits from the face
+    Walls: BasePart[],
+    WallOffsets: Vector3[],
+    Fog: { Start: number, End: number, Color: Color3 },
+    Atmospheres: Atmosphere[],
+    Eyes: BillboardGui | nil,
+    EyesAnchor: BasePart | nil,
+    -- Per shockwave, the two eyes' images of it
+    EyeWaves: ImageLabel[][],
+    -- The eyes' images, in order (none: the stand-in), shown one by one as they flash
+    EyeImages: string[],
+    -- Over the whole screen, before the slash
+    Black: Frame | nil,
+}
+
+-- Dragged along the ground: when the last puff came, and where the groove got to
+type Drag = { PuffAt: number, Last: Vector3 | nil }
+
+-- What was hidden, each put back by one of these
+export type Concealed = (() => void)[]
+
+-- A copy of the caster drawn round the one up there for one hit (Bravery)
+export type CloneBody = {
+    Model: Model,
+    Root: BasePart,
+    -- Its own parts and its gloves'
+    Parts: BasePart[],
+    Gloves: Model | nil,
+    -- Ult.PunchL, Ult.PunchR (either nil if Studio doesn't have it)
+    Tracks: (AnimationTrack | nil)[],
+    -- The time (local clock) of the hit it is drawn for, or nil while it is free
+    HitAt: number | nil,
+}
+
+export type BraveryState = {
+    -- Where the one thrown lands (facing the way the caster does), and how high it goes from there
+    Floor: CFrame,
+    Height: number,
+    Gloves: Model | nil,
+    Spear: BasePart | nil,
+    Clones: CloneBody[],
+    HeldSpear: Concealed | nil,
+    Caster: Concealed | nil,
+    Shake: CameraShake | nil,
+}
+
+export type JusticeState = {
+    Gun: Model | nil,
+    HeldSpear: Concealed | nil,
+    -- The caster's parts where they were last frame, for an afterimage of a blink
+    Last: { Part: BasePart, At: CFrame }[],
+    LastRoot: Vector3 | nil,
+    Grade: ColorCorrectionEffect | nil,
+}
+
+export type PatienceState = {
+    -- The rope: in the caster's left hand, to its thrown end (Tip, until it catches) or the one
+    -- caught's torso
+    Rope: Beam | nil,
+    Hand: Attachment | nil,
+    Tip: BasePart | nil,
+    Caught: Attachment | nil,
+    Rings: BasePart[],
+    Grade: ColorCorrectionEffect | nil,
+}
+
+export type KindnessState = {
+    -- Where the wave goes out from (the ground under the caster)
+    Center: Vector3,
+    Motes: number,
+    Glow: Highlight | nil,
+    Light: PointLight | nil,
+}
+
+export type IntegrityState = {
+    -- The way the caster flips (toward the one thrown), and the ground's height where it started
+    FlipWay: Vector3,
+    Floor: number,
+    -- Every bar of every link, CHAIN_LINKS links of four
+    Bars: BasePart[],
+    -- The way the caster's right arm pointed, by the local clock, oldest first
+    History: { At: number, Way: Vector3 }[],
+    HeldSpear: Concealed | nil,
+    -- The caster, hidden while it is gone (between Vanish and Appear)
+    Caster: Concealed | nil,
+    -- The bars' transparency now
+    Seen: number,
+}
+
+export type PerseveranceState = {
+    -- Where the one laid down lies (its root), facing the caster: Perseverance's stage's CFrame
+    Laid: CFrame,
+    -- Where each nail goes into the ground (NAIL_SPOTS', on this client's ground), once looked for
+    Floors: Vector3[] | nil,
+    -- The nails flying out, and the hammers flying down at them, by NAIL_SPOTS' order, while they fly
+    Nails: (Model | nil)[],
+    Hammers: (Model | nil)[],
+    -- Where each was let go of (a hand), as it left it
+    NailFrom: Vector3 | nil,
+    HammerFrom: (Vector3 | nil)[],
+}
+
+export type Playing = {
+    Id: number,
+    Caster: string,
+    Target: string,
+    Find: (Name: string) => Model | nil,
+    Viewer: boolean,
+    Forward: Vector3,
+    Stage: AsgoreUltStage,
+    -- The server's time each stage started
+    StageAt: { [string]: number },
+    Picked: number,
+    LastHeard: number,
+    Jars: Jar[],
+    Shards: Shard[],
+    Flight: SoulFlight | nil,
+    -- The viewers' screen (shared/Effects/Cutscene: the letterbox bars) and its gui
+    Screen: CutsceneScreen | nil,
+    Gui: ScreenGui | nil,
+    ReleaseCamera: (() => void) | nil,
+    Fov: number,
+    CameraAt: CFrame | nil,
+    LastShot: string,
+    Shoulder: number,
+    Blind: Blind | nil,
+    Drag: Drag,
+    Bravery: BraveryState | nil,
+    Justice: JusticeState | nil,
+    Patience: PatienceState | nil,
+    Kindness: KindnessState | nil,
+    Integrity: IntegrityState | nil,
+    Perseverance: PerseveranceState | nil,
+    -- The one caught's head, eased (StepCamera)
+    FaceAt: Vector3 | nil,
+    -- One-off things done (by name), so each happens once
+    Done: { [string]: boolean },
+    Connections: RBXScriptConnection[],
+    Ended: boolean,
+}
+
+-- The ids told End (skipped ones too, ahead of their last stages)
+export const Over: { [number]: boolean } = {}
+
+export function Now(): number {
+    return workspace:GetServerTimeNow()
+}
+
+export function RootOf(Model: Model | nil): BasePart | nil {
+    const Root = Model?:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}
+
+export function PartOf(Model: Model | nil, Name: string): BasePart | nil {
+    const Part = Model?:FindFirstChild(Name)
+    return Part and Part:IsA("BasePart") ? Part : nil
+}
+
+-- Dragged along the ground (Determination) ----------------------------------------------------
+
+-- What dust and grooves go on: the map, not anyone on it or what is made at run time
+export function MapParams(): RaycastParams {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = [EffectsFolder]
+    for(const Name of ["Entities", "Sounds", "Moves"]) {
+        const Folder = workspace:FindFirstChild(Name)
+        if(Folder) Ignored:push(Folder)
+    }
+    Params.FilterDescendantsInstances = Ignored
+    return Params
+}
+
+export function Puff(At: Vector3, Color: Color3, Size: number, Away: Vector3) {
+    const Part = Instance.new("Part")
+    Part.Name = "Dust"
+    Part.Shape = Enum.PartType.Ball
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.SmoothPlastic
+    Part.Color = Color
+    Part.Transparency = 0.35
+    Part.Size = Vector3.one * Size * 0.4
+    Part.CFrame = CFrame.new(At)
+    Part.Parent = EffectsFolder
+    TweenService:Create(Part, TweenInfo.new(DUST_LIFE, Enum.EasingStyle.Quad), {
+        Size: Vector3.one * Size,
+        Transparency: 1,
+        CFrame: CFrame.new(At + Away + Vector3.new(0, Size * 0.4, 0)),
+    }):Play()
+    task.delay(DUST_LIFE, () => Part:Destroy())
+}
+
+-- Hides everything of Root (its parts, faces, sparks, lights, name over its head) until Reveal
+export function Conceal(Root: Instance): Concealed {
+    const Undo: Concealed = []
+    for(const [_, Item] of ipairs(Root:GetDescendants())) {
+        if(Item:IsA("BasePart")) {
+            const Was = Item.Transparency
+            Item.Transparency = 1
+            Undo:push(() => {
+                Item.Transparency = Was
+            })
+        } else if(Item:IsA("Decal")) {
+            const Was = Item.Transparency
+            Item.Transparency = 1
+            Undo:push(() => {
+                Item.Transparency = Was
+            })
+        } else if(Item:IsA("ParticleEmitter") or Item:IsA("Trail") or Item:IsA("Beam") or Item:IsA("Light") or Item:IsA("BillboardGui")) {
+            const Effect = Item as ParticleEmitter
+            if(Effect.Enabled) {
+                Effect.Enabled = false
+                Undo:push(() => {
+                    Effect.Enabled = true
+                })
+            }
+        }
+    }
+    return Undo
+}
+
+export function Reveal(Undo: Concealed) {
+    for(const Put of Undo) Put()
+}
+
+-- The gloves going out, then gone
+export function FadeGloves(Gloves: Model) {
+    if(Gloves.Parent == nil) {
+        Gloves:Destroy()
+        return
+    }
+    const Info = TweenInfo.new(GLOVE_FADE)
+    for(const [_, Item] of ipairs(Gloves:GetDescendants())) {
+        if(Item:IsA("BasePart")) {
+            TweenService:Create(Item, Info, { Transparency: 1 }):Play()
+        } else if(Item:IsA("PointLight")) {
+            TweenService:Create(Item, Info, { Brightness: 0 }):Play()
+        }
+    }
+    task.delay(GLOVE_FADE, () => Gloves:Destroy())
+}
+
+-- Dust thrown out of the ground all round Center
+export function DustRing(Center: Vector3, Count: number, Spread: number) {
+    const Ground = workspace:Raycast(Center + Vector3.new(0, 2, 0), Vector3.new(0, -8, 0), MapParams())
+    if(not Ground) return
+    const Floor = Ground.Position + Vector3.new(0, 0.03, 0)
+    const Color = Ground.Instance.Color:Lerp(Color3.fromRGB(200, 190, 170), 0.4)
+    const Random_ = Random.new()
+    for(i = 1, Count) {
+        const Angle = (i / Count) * math.pi * 2 + Random_:NextNumber(-0.2, 0.2)
+        const Out = Vector3.new(math.cos(Angle), 0, math.sin(Angle))
+        Puff(Floor + Out * Random_:NextNumber(0.5, 1.5), Color, Random_:NextNumber(2.5, 4.5), Out * Spread + Vector3.new(0, Random_:NextNumber(0.5, 2.5), 0))
+    }
+}
+
+-- A part of the rope's: its colour, glowing, touching nothing
+export function RopePart(Name: string, Size: Vector3): Part {
+    const Part = Instance.new("Part")
+    Part.Name = Name
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.Neon
+    Part.Color = SOULS[4].Color
+    Part.Size = Size
+    return Part
+}
+
+-- The spear going in: a ball and a ring of the soul's colour thrown out from At, facing Way
+export function ImpaleBurst(At: Vector3, Way: Vector3, Color?: Color3, Size?: number) {
+    const Burst = Size ?? IMPALE_BURST
+    const Info = TweenInfo.new(IMPALE_BURST_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    const Ball = RopePart("PatienceBurst", Vector3.one)
+    Ball.Shape = Enum.PartType.Ball
+    Ball.Transparency = 0.3
+    Ball.CFrame = CFrame.new(At)
+    Ball.Parent = EffectsFolder
+    TweenService:Create(Ball, Info, { Size: Vector3.one * Burst * 0.6, Transparency: 1 }):Play()
+    const Ring = RopePart("PatienceBurst", Vector3.new(0.2, 1, 1))
+    Ring.Shape = Enum.PartType.Cylinder
+    Ring.Transparency = 0.2
+    -- The cylinder's length (its X) along the spear
+    Ring.CFrame = CFrame.lookAt(At, At + Way) * CFrame.Angles(0, math.pi / 2, 0)
+    Ring.Parent = EffectsFolder
+    if(Color) {
+        Ball.Color = Color
+        Ring.Color = Color
+    }
+    TweenService:Create(Ring, Info, { Size: Vector3.new(0.05, Burst, Burst), Transparency: 1 }):Play()
+    task.delay(IMPALE_BURST_TIME, () => {
+        Ball:Destroy()
+        Ring:Destroy()
+    })
+}
+
+-- A glowing ball of the soul's light, touching nothing
+export function LightBall(Name: string, Color: Color3, Size: number, At: Vector3): Part {
+    const Part = Instance.new("Part")
+    Part.Name = Name
+    Part.Shape = Enum.PartType.Ball
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.Neon
+    Part.Color = Color
+    Part.Size = Vector3.one * Size
+    Part.CFrame = CFrame.new(At)
+    Part.Parent = EffectsFolder
+    return Part
+}
+
+-- The shot this moment: its name, where the camera goes, its field of view, and how fast it eases
+-- there (0: it is put there, cutting to it from whatever was before)
+export type Shot = { Name: string, At: CFrame, Fov: number, Rate: number }
+
+export function Shake(Strength: number, Time: number) {
+    const Item = StartShake(Strength, 15, 0, Vector3.new(0.25, 0.25, 0.25), Vector3.new(4, 1, 4))
+    task.delay(0.1, () => StopShake(Item, Time))
+}

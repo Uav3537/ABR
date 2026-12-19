@@ -1,0 +1,70 @@
+import type { BaseStats } from "../Classes/Stats"
+import type { DisplayGui } from "../Common/NameTag"
+import { DrawDisplay } from "../Common/NameTag"
+import { GetEntity } from "../State/EntityState"
+import { HasHealth } from "../State/Health"
+import { InstanceMap } from "../Common/InstanceMap"
+
+-- Every entity's name tag (the Display the server puts on its head, shared/Common/NameTag), drawn
+-- by each client itself every frame from the stats the server sends (shared/State/EntityState).
+-- The server only sends the numbers; here the bars ease toward them, so a hit or KR draining
+-- away slides the bar down smoothly, rather than jumping a step at each update
+
+const RunService = game:GetService("RunService")
+
+if(RunService:IsServer()) throw "This Module Is For Client"
+
+-- How fast a bar closes on where it should be: the share of the gap closed each second is
+-- 1 - e^-EASE_RATE (about 90% in 0.19 s)
+const EASE_RATE = 12
+
+-- What each entity's bars show now, eased toward its stats
+type Shown = { Health: number, Total: number, Mana: number, Dodge: number }
+const Showing: { [Model]: Shown } = InstanceMap()
+
+function Ease(From: number, To: number, Alpha: number): number {
+    const Next = From + (To - From) * Alpha
+    return math.abs(To - Next) < 1e-3 ? To : Next
+}
+
+function DrawEntity(Model: Model, Alpha: number) {
+    const Data = GetEntity(Model)
+    if(not Data) return
+    const Display = Model:FindFirstChild("Head")?:FindFirstChild("Display") as DisplayGui | nil
+    if(not Display) return
+    const Stats = Data.Stats
+    const Total = Stats.Health + Stats.KR
+    let Now = Showing[Model]
+    -- A dead one's health is shown gone at once, as the original sets it to 0, not eased down
+    const Dead = not HasHealth(Stats)
+    if(not Now) {
+        -- First seen: drawn where it is, not eased in from nothing
+        Now = { Health: Stats.Health, Total: Total, Mana: Stats.Mana, Dodge: Stats.Dodge }
+        Showing[Model] = Now
+    } else {
+        Now.Health = Dead ? Stats.Health : Ease(Now.Health, Stats.Health, Alpha)
+        Now.Total = Dead ? Total : Ease(Now.Total, Total, Alpha)
+        Now.Mana = Ease(Now.Mana, Stats.Mana, Alpha)
+        Now.Dodge = Ease(Now.Dodge, Stats.Dodge, Alpha)
+    }
+    -- The stats as shown: the maxima as they are, what moves as eased
+    const Drawn = table.clone(Stats) as BaseStats
+    Drawn.Health = Now.Health
+    Drawn.KR = math.max(Now.Total - Now.Health, 0)
+    Drawn.Mana = Now.Mana
+    Drawn.Dodge = Now.Dodge
+    DrawDisplay(Display, Drawn)
+}
+
+export function StartDisplayBars() {
+    RunService.RenderStepped:Connect(function(Delta: number) {
+        const Entities = workspace:FindFirstChild("Entities")
+        if(not Entities) return
+        const Alpha = 1 - math.exp(-EASE_RATE * Delta)
+        for(const [_, Folder] of ipairs(Entities:GetChildren())) {
+            for(const [_, Model] of ipairs(Folder:GetChildren())) {
+                if(Model:IsA("Model")) DrawEntity(Model, Alpha)
+            }
+        }
+    })
+}

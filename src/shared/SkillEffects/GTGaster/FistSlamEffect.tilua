@@ -1,0 +1,124 @@
+import { InRange, ShakeNear, Tween } from "../../Effects/EffectParts"
+import { EffectsFolder } from "../../Common/Folders"
+import { Chunks, Rubble } from "../../Effects/ImpactEffect"
+import { PunchFov } from "../../Camera/Fov"
+import { Puff } from "../Asgore/Ult/Common"
+import { MakeCracks, ShowPart, Swell, WaveRing } from "./UltProps"
+
+-- What GTGaster's FistDown has over Fist, on each client (the user's, 2026-12-18; the original has
+-- neither): its hand drawn up a little before it comes down, leaving black afterimages and streaks
+-- of wind as it does (FistEffect calls these), and its slam on the ground: a white flash, a black
+-- shell, rings, smoke rolling outward, a ring of broken ground and loose chunks, over the ground
+-- hit every knockback's landing has (shared/Effects/ImpactEffect)
+
+const BLACK = Color3.new(0, 0, 0)
+const WHITE = Color3.new(1, 1, 1)
+const RED = Color3.fromRGB(255, 40, 40)
+
+-- The hand drawn up this far at most as it waits, back where it came out as it punches: what it
+-- hits is from there on
+const DRAW_UP = 5
+export function DrawUp(Share: number, Scale: number): number {
+    if(Share <= 0 or Share >= 1) return 0
+    return math.sin(math.pi * Share * Share) * DRAW_UP * Scale
+}
+
+-- A black copy of every part of Hand, left where it is and fading
+const GHOST_TIME = 0.3
+export function Afterimage(Hand: Model) {
+    const Root = Hand.PrimaryPart
+    if(not Root or not InRange(Root.Position)) return
+    for(const [_, Part] of ipairs(Hand:GetDescendants())) {
+        if(not Part:IsA("BasePart") or Part.Transparency >= 1) continue
+        const Copy = Part:Clone()
+        for(const [_, Child] of ipairs(Copy:GetChildren())) {
+            if(not Child:IsA("SpecialMesh")) Child:Destroy()
+        }
+        Copy.Anchored = true
+        Copy.CanCollide = false
+        Copy.CanQuery = false
+        Copy.CanTouch = false
+        Copy.CastShadow = false
+        Copy.Material = Enum.Material.ForceField
+        Copy.Color = BLACK
+        Copy.Transparency = 0.1
+        Copy.Parent = EffectsFolder
+        Tween(Copy, GHOST_TIME, { Transparency: 1 })
+        task.delay(GHOST_TIME, () => Copy:Destroy())
+    }
+}
+
+-- Streaks of wind along the way the hand comes down, from From (facing that way) over Distance
+const STREAKS = 14
+export function FallStreaks(From: CFrame, Distance: number, Scale: number) {
+    if(not InRange(From.Position)) return
+    const Rng = Random.new()
+    for(i = 1, STREAKS) {
+        const Angle = i / STREAKS * math.pi * 2
+        const Out = Rng:NextNumber(4, 7) * Scale
+        const Long = Distance * Rng:NextNumber(0.35, 0.7)
+        const Start = From * CFrame.new(math.cos(Angle) * Out, math.sin(Angle) * Out, 0)
+        const Streak = ShowPart("FistStreak", i % 3 == 0 ? RED : WHITE, Vector3.new(0.25, 0.25, 1) * Scale)
+        Streak.Transparency = 0.25
+        Streak.CFrame = Start
+        Streak.Parent = EffectsFolder
+        Tween(Streak, 0.28, {
+            CFrame: Start * CFrame.new(0, 0, -(Distance - Long / 2)),
+            Size: Vector3.new(0.05, 0.05, Long),
+            Transparency: 1,
+        })
+        task.delay(0.28, () => Streak:Destroy())
+    }
+}
+
+-- The slam at Where (on the ground, looking out of it), Part what it landed on, Scale as big as him
+const CRACKS_ACROSS = 34
+const CRACKS_TIME = 8
+const SMOKE = 18
+const ROCKS = 14
+export function PlayFistSlam(Where: CFrame, Scale: number, Part: BasePart | nil) {
+    const At = Where.Position
+    if(not InRange(At)) return
+    const Up = Where.LookVector
+    const Rng = Random.new()
+
+    Swell(At + Up, 26 * Scale, 0.22, WHITE, 0.05, Enum.Material.Neon)
+    Swell(At + Up, 40 * Scale, 0.5, BLACK, 0, Enum.Material.ForceField)
+    WaveRing(At, 60 * Scale, 10 * Scale, 0.55, WHITE, 0.15)
+    task.delay(0.07, () => {
+        WaveRing(At, 78 * Scale, 7 * Scale, 0.75, BLACK, 0.1)
+        Swell(At + Up, 52 * Scale, 0.6, RED, 0.35, Enum.Material.ForceField)
+    })
+    task.delay(0.16, () => WaveRing(At, 92 * Scale, 4 * Scale, 0.9, RED, 0.4))
+
+    const Flash = ShowPart("FistFlash", WHITE, Vector3.one * 0.1)
+    Flash.Transparency = 1
+    Flash.CFrame = CFrame.new(At + Up * 4 * Scale)
+    const Light = Instance.new("PointLight")
+    Light.Color = Color3.fromRGB(255, 190, 190)
+    Light.Range = 45
+    Light.Brightness = 8
+    Light.Parent = Flash
+    Flash.Parent = EffectsFolder
+    Tween(Light, 0.4, { Brightness: 0 })
+    task.delay(0.4, () => Flash:Destroy())
+
+    for(i = 1, SMOKE) {
+        const Angle = i / SMOKE * math.pi * 2
+        const Out = Vector3.new(math.cos(Angle), 0, math.sin(Angle))
+        const Grey = Rng:NextNumber(0.35, 0.6)
+        Puff(At + Out * 6 * Scale + Vector3.new(0, 1, 0), Color3.new(Grey, Grey, Grey), Rng:NextNumber(5, 9) * Scale, (Out * Rng:NextNumber(12, 22) + Vector3.new(0, Rng:NextNumber(1, 4), 0)) * Scale)
+    }
+
+    -- The ground broken in a wider ring than a landing's, and chunks thrown up and outward
+    const RemoveCracks = MakeCracks(At + Up * 0.06, CRACKS_ACROSS * Scale)
+    task.delay(CRACKS_TIME, RemoveCracks)
+    Chunks(CFrame.lookAt(At, At - Up), 4 * Scale, 11 * Scale, 3, 1)
+    for(i = 1, ROCKS) {
+        const Angle = i / ROCKS * math.pi * 2
+        const Out = Vector3.new(math.cos(Angle), 0, math.sin(Angle))
+        Rubble(At + (Out * 6 + Up) * Scale, Out * Rng:NextNumber(0.4, 0.9) + Up * Rng:NextNumber(0.9, 1.6), Part, Rng, [1, 2.8])
+    }
+    ShakeNear(At, 90, 22, 12, 0.05, 0.55, Vector3.new(0.3, 0.45, 0.3), Vector3.new(0.6, 0.3, 1.2))
+    if(InRange(At, 90)) PunchFov(8, 0.35)
+}

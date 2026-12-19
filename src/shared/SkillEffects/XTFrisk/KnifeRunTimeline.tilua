@@ -1,0 +1,58 @@
+-- XTFrisk's KnifeRun, what both sides go by: server/Skills/XTFrisk/KnifeRun for its hits,
+-- KnifeRunEffect for its look. Times are seconds from the dash setting off, lengths studs at his own
+-- size (Catch's OWN_SCALE), all from where his root was then, facing the way he dashed. The
+-- original's, seen live (observed/XTFrisk/KnifeRun_Contact and its others)
+
+-- The dash looks for those it touches in balls, one BALL_STEP further on than the one before, the
+-- first BALL_STEP ahead, each BALL_EVERY after the one before
+export const BALLS = 11
+export const BALL_STEP = 5
+export const BALL_EVERY = 1 / 15
+-- With each ball come this many knives: somewhere up to KNIFE_DEPTH on from KNIFE_BEHIND behind the
+-- ball, to KNIFE_SIDE either side and between KNIFE_LOW and KNIFE_HIGH up, pointing the way he dashed
+const KNIVES_A_BALL = 8
+const KNIFE_BEHIND = 15
+const KNIFE_DEPTH = 5
+const KNIFE_SIDE = 8
+const KNIFE_LOW = -4
+const KNIFE_HIGH = 7
+-- All of them are thrown in no order, each some time within THROW_FOR from THROW_AT
+export const THROW_AT = 1.35
+export const THROW_FOR = 0.5
+-- Studs a second and seconds it flies, through everyone and the map (the original's 4 studs a frame)
+export const KNIFE_SPEED = 240
+export const KNIFE_LIFE = 0.5
+
+-- One knife: when it comes, where from the start (X to the right, Y up, Z back), and when it is thrown
+export type KnifeSpot = { ShownAt: number, Place: Vector3, ThrownAt: number }
+
+-- One use's knives, the same on both sides for the same Seed
+export function KnifeSpots(Seed: number): KnifeSpot[] {
+    const Rng = Random.new(Seed)
+    const Spots: KnifeSpot[] = []
+    for(Ball = 0, BALLS - 1) {
+        for(_ = 1, KNIVES_A_BALL) {
+            const Ahead = (Ball + 1) * BALL_STEP - KNIFE_BEHIND + Rng:NextNumber(0, KNIFE_DEPTH)
+            const Side = Rng:NextNumber(-KNIFE_SIDE, KNIFE_SIDE)
+            const Up = Rng:NextNumber(KNIFE_LOW, KNIFE_HIGH)
+            Spots:push({
+                ShownAt: Ball * BALL_EVERY,
+                Place: Vector3.new(Side, Up, -Ahead),
+                ThrownAt: THROW_AT + Rng:NextNumber(0, THROW_FOR),
+            })
+        }
+    }
+    return Spots
+}
+
+-- Where Spot's knife waits, the dash having set off from Start, at Size
+export function SpotCFrame(Start: CFrame, Size: number, Spot: KnifeSpot): CFrame {
+    return Start * CFrame.new(Spot.Place * Size)
+}
+
+-- Where it sets off from once thrown at Aim: the same place, turned to it
+export function ThrownCFrame(Start: CFrame, Size: number, Spot: KnifeSpot, Aim: Vector3): CFrame {
+    const Waiting = SpotCFrame(Start, Size, Spot)
+    if((Aim - Waiting.Position).Magnitude < 1e-3) return Waiting
+    return CFrame.lookAt(Waiting.Position, Aim)
+}

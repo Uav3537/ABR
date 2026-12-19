@@ -1,0 +1,15 @@
+import type { ClassInfo } from "../ClassConfig"
+
+-- FunGang: shown in the menu, not made yet, so it has no Config: only what the menu says of it
+-- (shared/Classes/ClassConfig's ClassInfos), from the original game's ReplicatedStorage.CharacterInfo
+export const FunGangInfo = {
+    Name: "FunGang",
+    Image: 18756332430,
+    Theme: 13007393556,
+    Desc: "The Human, The Monster, and The Prince from the Dark all fight together to take down their opponent. Throughout Kris’ journey he was meant new friends, fought his way through the dark world and with this rag tag group of heroes they were capable of taking down any threat that came its way! Kris and Ralsei are the glue that holds to team together and Susie is the hard hitter of the group.",
+    Shown: [
+        { Attack: 75, Defense: 240, Health: 70, Mana: 200, Stamina: 200, Dodge: 0 }, -- Kris
+        { Attack: 100, Defense: 240, Health: 90, Mana: 200, Stamina: 200, Dodge: 0 }, -- Susie
+        { Attack: 60, Defense: 240, Health: 60, Mana: 200, Stamina: 200, Dodge: 0 }, -- Ralsei
+    ],
+} as const satisfies ClassInfo

@@ -1,0 +1,320 @@
+import { JUSTICE_SHOTS, JUSTICE_TIMES, JusticeRate, JusticeShotAt, SOULS } from "../UltTimeline"
+import { EffectsFolder } from "../../../Common/Folders"
+import { PlaySound } from "../../../Common/Sound"
+import { Assets } from "../../../Common/AssetFolders"
+import { SLOW_SATURATION, SLOW_CONTRAST, FindSound, Now, RootOf, PartOf, Conceal, Reveal, FadeGloves, Shake } from "./Common"
+import type { JusticeState, Playing, Shot } from "./Common"
+
+-- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Justice's part
+
+const TweenService = game:GetService("TweenService")
+
+-- Justice: the gun (Assets.Models.Asgore.Gun) in the right hand, its Gun part this far from the
+-- arm (the barrel, the part's +Z, along the arm out of the hand, its top the arm's front), and
+-- its grip in the hand
+const GUN_GRIP = CFrame.fromMatrix(Vector3.new(0, -1.93, -0.24), Vector3.new(-1, 0, 0), Vector3.new(0, 0, -1))
+
+-- A blink of the dash (the caster's root moved this far in one frame) leaves an afterimage where
+-- it was: yellow, see-through, fading out over AFTERIMAGE_FADE
+const BLINK_DISTANCE = 1.8
+
+const AFTERIMAGE_COLOR = Color3.fromRGB(255, 240, 60)
+
+const AFTERIMAGE_SEEN = 0.45
+
+const AFTERIMAGE_FADE = 0.3
+
+-- Each shot's line from the muzzle to the one shot, there this long
+-- The gun's sound has it loaded first: the shot itself is this far into it (its TimePosition). Slowed with time, it is pitched down to this much its speed at the lowest
+const GUN_SOUND_SHOT = 0.7
+
+const GUN_SOUND_SLOWEST = 0.4
+
+const TRACER_WIDTH = 0.12
+
+const TRACER_TIME = 0.08
+
+const SLOW_TINT = Color3.fromRGB(255, 250, 215)
+
+-- Assets.Models.Asgore.Gun in Body's right hand, out of the way of anything
+function HoldGun(Body: Model): Model | nil {
+    const Template = Assets:FindFirstChild("Models")?:FindFirstChild("Asgore")?:FindFirstChild("Gun")
+    const Arm = PartOf(Body, "Right Arm")
+    if(not Template or not Template:IsA("Model") or not Arm) return nil
+    const Gun = Template:Clone()
+    const Holder = Gun:FindFirstChild("Gun")
+    if(not Holder or not Holder:IsA("BasePart")) {
+        Gun:Destroy()
+        return nil
+    }
+    for(const [_, Item] of ipairs(Gun:GetDescendants())) {
+        if(Item:IsA("BasePart")) {
+            Item.Anchored = false
+            Item.CanCollide = false
+            Item.CanQuery = false
+            Item.CanTouch = false
+            Item.CastShadow = false
+            Item.Massless = true
+        }
+    }
+    Holder.CFrame = Arm.CFrame * GUN_GRIP
+    const Grip = Instance.new("Weld")
+    Grip.Name = "Grip"
+    Grip.Part0 = Arm
+    Grip.Part1 = Holder
+    Grip.C0 = GUN_GRIP
+    Grip.Parent = Holder
+    Gun.Parent = EffectsFolder
+    return Gun
+}
+
+-- The gun's muzzle (its Fire attachment), if it has one
+function MuzzleOf(Gun: Model | nil): Attachment | nil {
+    const Fire = Gun?:FindFirstChild("Main")?:FindFirstChild("Fire")
+    return Fire and Fire:IsA("Attachment") ? Fire : nil
+}
+
+-- Each of the muzzle's sparks by name, Count of each, its time running at Rate
+function EmitMuzzle(Muzzle: Attachment, Counts: { [string]: number }, Rate: number) {
+    for(const [_, Item] of ipairs(Muzzle:GetChildren())) {
+        if(not Item:IsA("ParticleEmitter")) continue
+        const Count = Counts[Item.Name]
+        if(Count == nil) continue
+        Item.TimeScale = Rate
+        Item:Emit(Count)
+    }
+}
+
+-- The muzzle's sparks thrown out at At (on the one shot), Count of each by name, at Rate
+function BurstAt(Muzzle: Attachment, At: Vector3, Counts: { [string]: number }, Rate: number) {
+    const Holder = Instance.new("Part")
+    Holder.Name = "JusticeHit"
+    Holder.Anchored = true
+    Holder.CanCollide = false
+    Holder.CanQuery = false
+    Holder.CanTouch = false
+    Holder.Transparency = 1
+    Holder.Size = Vector3.one * 0.1
+    Holder.CFrame = CFrame.new(At)
+    const Point = Instance.new("Attachment")
+    Point.Parent = Holder
+    let Longest = 0
+    for(const [_, Item] of ipairs(Muzzle:GetChildren())) {
+        if(not Item:IsA("ParticleEmitter") or Counts[Item.Name] == nil) continue
+        const Copy = Item:Clone()
+        Copy.Enabled = false
+        Copy.TimeScale = Rate
+        Copy.Parent = Point
+        Longest = math.max(Longest, Copy.Lifetime.Max / math.max(Rate, 0.05))
+    }
+    Holder.Parent = EffectsFolder
+    for(const [_, Item] of ipairs(Point:GetChildren())) {
+        if(Item:IsA("ParticleEmitter")) Item:Emit(Counts[Item.Name] as number)
+    }
+    task.delay(Longest + 0.5, () => Holder:Destroy())
+}
+
+-- The line a shot leaves from the muzzle to the one shot, gone at once
+function Tracer(From: Vector3, To: Vector3) {
+    const Length = (To - From).Magnitude
+    if(Length < 0.1) return
+    const Part = Instance.new("Part")
+    Part.Name = "JusticeTracer"
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.Neon
+    Part.Color = SOULS[3].Color
+    Part.Transparency = 0.1
+    Part.Size = Vector3.new(TRACER_WIDTH, TRACER_WIDTH, Length)
+    Part.CFrame = CFrame.lookAt((From + To) / 2, To)
+    Part.Parent = EffectsFolder
+    TweenService:Create(Part, TweenInfo.new(TRACER_TIME), { Transparency: 1, Size: Vector3.new(0, 0, Length) }):Play()
+    task.delay(TRACER_TIME, () => Part:Destroy())
+}
+
+-- Where each of Body's parts that shows is now (not its root or hitbox)
+function Snapshot(Body: Model): { Part: BasePart, At: CFrame }[] {
+    const Parts: { Part: BasePart, At: CFrame }[] = []
+    for(const [_, Item] of ipairs(Body:GetDescendants())) {
+        if(not Item:IsA("BasePart") or Item.Name == "HumanoidRootPart") continue
+        if(Item.Transparency >= 1 or Item.LocalTransparencyModifier >= 1) continue
+        Parts:push({ Part: Item, At: Item.CFrame })
+    }
+    return Parts
+}
+
+-- A yellow see-through copy of the parts where they were, fading out
+function Afterimage(Parts: { Part: BasePart, At: CFrame }[]) {
+    const Info = TweenInfo.new(AFTERIMAGE_FADE, Enum.EasingStyle.Quad)
+    for(const Each of Parts) {
+        if(Each.Part.Parent == nil) continue
+        const Was = Each.Part.Archivable
+        Each.Part.Archivable = true
+        const Copy = Each.Part:Clone() as BasePart | nil
+        Each.Part.Archivable = Was
+        if(not Copy) continue
+        for(const [_, Item] of ipairs(Copy:GetChildren())) {
+            if(Item:IsA("SpecialMesh")) {
+                Item.TextureId = ""
+            } else if(not Item:IsA("DataModelMesh")) {
+                Item:Destroy()
+            }
+        }
+        if(Copy:IsA("MeshPart")) Copy.TextureID = ""
+        Copy.Anchored = true
+        Copy.CanCollide = false
+        Copy.CanQuery = false
+        Copy.CanTouch = false
+        Copy.CastShadow = false
+        Copy.Material = Enum.Material.Neon
+        Copy.Color = AFTERIMAGE_COLOR
+        Copy.Transparency = AFTERIMAGE_SEEN
+        Copy.LocalTransparencyModifier = 0
+        Copy.CFrame = Each.At
+        Copy.Parent = EffectsFolder
+        TweenService:Create(Copy, Info, { Transparency: 1 }):Play()
+        task.delay(AFTERIMAGE_FADE, () => Copy:Destroy())
+    }
+}
+
+-- Justice as everyone sees it, by how long since it started
+export function StepJustice(Play: Playing) {
+    const Justice = Play.Justice
+    if(not Justice) return
+    const Since = Now() - (Play.StageAt["Justice"] ?? Now())
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    const Caster = Play.Find(Play.Caster)
+    const Target = Play.Find(Play.Target)
+    const CasterRoot = RootOf(Caster)
+    const TargetRoot = RootOf(Target)
+
+    -- The dash: each blink leaves where it was behind
+    if(Caster and CasterRoot) {
+        const Dashing = Since >= JUSTICE_TIMES.Dash and Since <= JUSTICE_TIMES.Arrive + 0.1
+        const LastRoot = Justice.LastRoot
+        if(Dashing and LastRoot and (CasterRoot.Position - LastRoot).Magnitude >= BLINK_DISTANCE) Afterimage(Justice.Last)
+        Justice.Last = Dashing ? Snapshot(Caster) : []
+        Justice.LastRoot = CasterRoot.Position
+    }
+
+    -- The gun out in place of the spear
+    let Gun: Model | nil = Justice.Gun
+    if(Once("GunOut", JUSTICE_TIMES.Arrive) and Caster) {
+        Gun = HoldGun(Caster)
+        Justice.Gun = Gun
+        const Held = Caster:FindFirstChild("Spear")
+        if(Held) Justice.HeldSpear = Conceal(Held)
+        const Out = MuzzleOf(Gun)
+        if(Out) EmitMuzzle(Out, { Stars: 10 }, 1)
+    }
+
+    -- The shots, slower and slower
+    const Muzzle = MuzzleOf(Gun)
+    const Into = Since - JUSTICE_TIMES.Shoot
+    for(i = 1, JUSTICE_SHOTS) {
+        const ShotAt = JusticeShotAt(i)
+        if(Into < ShotAt) break
+        const Key = `Shot${i}`
+        if(Play.Done[Key]) continue
+        Play.Done[Key] = true
+        -- Too late for it (come in partway)
+        if(Into > ShotAt + 0.3) continue
+        const Rate = math.max(JusticeRate(ShotAt), 0.05)
+        if(Muzzle) {
+            EmitMuzzle(Muzzle, { Stars: 6, ShockWave: 1 }, Rate)
+            if(TargetRoot) {
+                Tracer(Muzzle.WorldPosition, TargetRoot.Position)
+                BurstAt(Muzzle, TargetRoot.Position, { ImpactStar: 1, Stars: 5 }, Rate)
+            }
+        }
+    }
+
+    -- Each shot's sound, started ahead of it: it is loaded first and goes off GUN_SOUND_SHOT into
+    -- it, which takes longer the lower it is pitched (slowed with time)
+    const Sound = FindSound(["Fire", "Ult", "GunShot"])
+    if(Sound and CasterRoot) {
+        for(i = 1, JUSTICE_SHOTS) {
+            const ShotAt = JusticeShotAt(i)
+            const Speed = math.max(JusticeRate(ShotAt), GUN_SOUND_SLOWEST)
+            const Lead = GUN_SOUND_SHOT / (Sound.PlaybackSpeed * Speed)
+            if(Into < ShotAt - Lead) break
+            const Key = `ShotSound${i}`
+            if(Play.Done[Key]) continue
+            Play.Done[Key] = true
+            -- Come in past the shot itself: not heard
+            const Late = Into - (ShotAt - Lead)
+            if(Late > Lead) continue
+            PlaySound(Sound, CasterRoot, Late, Sound.PlaybackSpeed * Speed)
+        }
+    }
+
+    -- Time back: all of it bursts out of it, the gun gone, the spear back in the hand
+    if(Once("Burst", JUSTICE_TIMES.Burst)) {
+        if(Muzzle and TargetRoot) BurstAt(Muzzle, TargetRoot.Position, { ImpactStar: 3, Stars: 30, ShockWave: 3 }, 1)
+        RemoveGun(Justice)
+    }
+}
+
+-- The gun gone (fading out with a burst of sparks), the held spear shown again
+function RemoveGun(Justice: JusticeState) {
+    const Gun = Justice.Gun
+    if(Gun) {
+        Justice.Gun = nil
+        const Muzzle = MuzzleOf(Gun)
+        if(Muzzle) EmitMuzzle(Muzzle, { Stars: 10 }, 1)
+        FadeGloves(Gun)
+    }
+    const Held = Justice.HeldSpear
+    if(Held) Reveal(Held)
+    Justice.HeldSpear = nil
+}
+
+-- What only its two get: time greyed as it slows, and the camera's shakes
+export function StepJusticeView(Play: Playing) {
+    const Justice = Play.Justice
+    if(not Justice) return
+    const Since = Now() - (Play.StageAt["Justice"] ?? Now())
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    if(Once("ViewKick", JUSTICE_TIMES.Kick)) Shake(2, 0.3)
+    const Into = Since - JUSTICE_TIMES.Shoot
+    if(Into >= 0 and Since < JUSTICE_TIMES.Burst) {
+        let Grade = Justice.Grade
+        if(not Grade) {
+            Grade = Instance.new("ColorCorrectionEffect")
+            Grade.Name = "AsgoreUltSlow"
+            Grade.Parent = workspace.CurrentCamera
+            Justice.Grade = Grade
+        }
+        const Slow = 1 - JusticeRate(Into)
+        Grade.Saturation = SLOW_SATURATION * Slow
+        Grade.Contrast = SLOW_CONTRAST * Slow
+        Grade.TintColor = Color3.new(1, 1, 1):Lerp(SLOW_TINT, Slow)
+    } else if(Justice.Grade) {
+        Justice.Grade:Destroy()
+        Justice.Grade = nil
+    }
+    for(i = 1, JUSTICE_SHOTS) {
+        if(Once(`ViewShot${i}`, JUSTICE_TIMES.Shoot + JusticeShotAt(i))) Shake(0.8, 0.15)
+    }
+    if(Once("ViewBurst", JUSTICE_TIMES.Burst)) Shake(5, 0.6)
+    if(Once("ViewSpear", JUSTICE_TIMES.Throw + JUSTICE_TIMES.ThrowOut + 0.06)) Shake(4, 0.5)
+}
+
+-- Everything of Justice put back or taken away, however it ended
+export function EndJustice(Justice: JusticeState) {
+    RemoveGun(Justice)
+    Justice.Grade?:Destroy()
+    Justice.Grade = nil
+    Justice.Last = []
+}

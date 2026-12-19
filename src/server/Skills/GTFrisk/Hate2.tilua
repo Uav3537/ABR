@@ -1,0 +1,154 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, IsKnockedBack, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, IsHitStunned, IsStunned, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { InCutscene } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { LiveAim } from "../Sans/Aim"
+import { ShowHeldWeapon, ThrowSpear } from "../Asgore/Spear"
+import type { SpearSettings } from "../Asgore/Spear"
+import { GTFriskAnimation, GTFriskSound } from "./Animations"
+
+-- GTFrisk's Hate2 (Hate, the second skill of phase 2), a thrown sword. The caster, held where it
+-- stands, raises the sword in the right hand and THROW_AT after the press throws it overhand at
+-- the aim (the locked target, else the cursor, followed until then: its Config's AimTime)
+-- (animations/GTFriskHate2Setup). It flies as Asgore's spear does (server/Skills/Asgore/
+-- Spear), and the first one it reaches:
+--   blocks it: "Blocked", and the sword is gone;
+--   or not: HIT (off Dodge while they have it, as any hit, but it lands all the same), and the sword is gone. Knocked
+--   back at the time, they are stood up where they are; stunned VICTIM_STUN, and the caster is put
+--   BEHIND them, facing their back, the sword back in hand, held for its landing (Hate2Tele) and let
+--   go as it ends, to go on with its swings. Should the caster be busy by then (hit, knocked back,
+--   in another skill), it stays where it is.
+-- Unless it struck first, a new sword comes into the hand SUMMON_AFTER the throw, with its sound,
+-- and the caster is let go then. Hit while it throws, the caster lets go of it all; a sword
+-- already thrown flies on. Cooldown and Mana are its Config's. An original skill, not the
+-- original game's: by the user (2026-12-09); the summon's sound is theirs to add
+-- (Assets.Sounds.Classes.GTFrisk.Default.Phase2.Hate.Hate2Summon)
+
+-- From the press: the sword leaves the hand (the animation's THROW_AT)
+const THROW_AT = 0.5
+-- A new sword in hand this long after the throw, faded in over SHOW_TIME; the throw's animation
+-- ends then too (its END)
+const SUMMON_AFTER = 0.5
+const SHOW_TIME = 0.15
+-- The landing behind the one struck (the animation's TELE_END): let go as it ends
+const TELE_TIME = 0.35
+-- Asgore's plain throw's: 209 studs a second for 3 s. The sword is 5.9 long
+const SWORD: SpearSettings = {
+    Speed: 209,
+    Lifetime: 3,
+    Size: Vector3.new(2, 2, 6),
+    -- Gone at once from whoever it reached
+    StuckTime: 0,
+    StuckFadeTime: 0.1,
+    Look: "GTSword",
+}
+-- By the caster's Attack and their Defense
+const HIT: DamageInfo = { Damage: 5, KR: false, BreakBlock: false }
+-- How long the one struck is stunned, from then
+const VICTIM_STUN = 1
+-- How far behind them the caster is put, from root to root
+const BEHIND = 3
+
+export function Hate2(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Anim = GTFriskAnimation(Phase, "Hate", "Hate2")
+    const TeleAnim = GTFriskAnimation(Phase, "Hate", "Hate2Tele")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while it casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    -- Whether the throw still holds the caster: until then, its own hold doesn't make it busy
+    let Holding = true
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const Finish = () => {
+        Holding = false
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.05, "None", "Restart")
+    if(not WaitUnlessInterrupted(THROW_AT, Watch) or Gone()) {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        Finish()
+        return
+    }
+
+    -- Whether it has struck someone: no sword is summoned then, the one put behind them has it
+    let Struck = false
+
+    -- Struck Victim: stood up, stunned, and the caster put behind them
+    const OnStruck = (Victim: Model) => {
+        const VictimRoot = Victim:FindFirstChild("HumanoidRootPart")
+        if(not VictimRoot or not VictimRoot:IsA("BasePart") or IsDead(Victim) or InCutscene(Victim)) {
+            ShowHeldWeapon(Character, SHOW_TIME)
+            return
+        }
+        if(IsKnockedBack(Victim)) CancelKnockback(Victim)
+        Stun(Victim, VICTIM_STUN)
+        PlayHurtAnimation(Victim)
+        PlayHurtSound(Victim)
+        const HitSound = GTFriskSound(Phase, "Hate", "SwordHit")
+        if(HitSound) PlaySound(HitSound, VictimRoot)
+
+        -- Busy: hit or knocked back, or held by another skill of its own (not this throw's hold)
+        const Busy = IsHitStunned(Character) or IsKnockedBack(Character) or InCutscene(Character) or (not Holding and IsStunned(Character))
+        if(Gone() or Busy) {
+            ShowHeldWeapon(Character, SHOW_TIME)
+            return
+        }
+
+        -- Behind them, at their height, facing the way they face
+        const ReleaseTele = HoldStun(Character, true)
+        const TeleWatch = WatchInterrupt(Character)
+        TeleWatch.OnInterrupt(ReleaseTele)
+        const Look = VictimRoot.CFrame.LookVector
+        const Flat = Vector3.new(Look.X, 0, Look.Z)
+        const Way = Flat.Magnitude > 1e-3 ? Flat.Unit : Vector3.new(0, 0, -1)
+        const Place = VictimRoot.Position - Way * BEHIND * Victim:GetScale()
+        const Goal = OpenTeleportGoal(Character, Root, CFrame.lookAt(Place, Place + Way))
+        Context.MoveTo(Goal)
+        Root.AssemblyLinearVelocity = Vector3.zero
+        ShowHeldWeapon(Character, 0)
+        if(Anim) StopAnimations(Character, [Anim], 0)
+        if(TeleAnim) PlayAnimation(Character, TeleAnim, Enum.AnimationPriority.Action2, 0, "None", "Restart")
+
+        WaitUnlessInterrupted(TELE_TIME, TeleWatch)
+        ReleaseTele()
+        TeleWatch.Stop()
+    }
+
+    -- From the right hand, at the aim as it is now
+    const From = (Root.CFrame * CFrame.new(1, 1.5, -1)).Position
+    const Toward = LiveAim(Context)
+    ThrowSpear(Character, From, Toward - From, SWORD, (Victim) => {
+        if(Struck) return true
+        const Result = Damage(Character, Victim, HIT)
+        -- Blocked (or not to be hurt), it is gone and does nothing more
+        if(Result.Blocked) return true
+        Struck = true
+        task.spawn(OnStruck, Victim)
+        return true
+    }, { HideFor: SUMMON_AFTER, ShowTime: SHOW_TIME })
+    const Swing = GTFriskSound(Phase, "Hate", "Lmb")
+    if(Swing) PlaySound(Swing, Root)
+
+    -- The next sword, summoned with its sound unless it struck first, whatever the caster is doing
+    task.delay(SUMMON_AFTER, () => {
+        if(Struck or Gone()) return
+        const Summon = GTFriskSound(Phase, "Hate", "Hate2Summon")
+        if(Summon) PlaySound(Summon, Root)
+    })
+
+    WaitUnlessInterrupted(SUMMON_AFTER, Watch)
+    Finish()
+}

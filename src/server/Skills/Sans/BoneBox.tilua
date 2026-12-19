@@ -1,0 +1,107 @@
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { Damage } from "../../Combat/Damage"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { Interruption, Stun, WaitUnlessInterrupted } from "../../Combat/Stun"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FireAll } from "../../Core/ClientSend"
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- A Bone Box, for any skill that raises one: a box shows on the ground as a warning, then bones
+-- shoot up out of the ground all at once,
+-- standing up, inside a box on the ground, stay a while and sink back. Whoever is in the
+-- box while they are up is hit, again every Interval while they stay. Every client draws the bones from what is sent here
+-- (shared/SkillEffects/Sans/BoneBoxEffect); the hits are the server's. Measured on the original
+-- (decompiled/SansBo4)
+
+const RunService = game:GetService("RunService")
+
+-- Everything a box is: none has a default, so each skill says all of it
+export type BoneBoxSettings = {
+    -- How long the box shows as a warning before its bones shoot up: nothing is hit until then
+    WarnTime: number,
+    -- How long from the bones shooting up until they start to sink: the box hits until then
+    HoldTime: number,
+    -- How often whoever stays in it is hit again, what each hit deals, and how long it stuns
+    Interval: number,
+    Damage: DamageInfo,
+    Stun: number,
+    -- One who dodges a hit (shown a miss) is shoved: moved to the side and stunned, as Sans's
+    -- Bones 3 (server/Combat/Knockback's PlayDodge)
+    ShoveDodger: boolean,
+    -- Not shoved, how long a hit stuns one who dodged it, where it stands: it still comes off
+    -- their Dodge as any dodged hit. 0 for none
+    DodgedStun: number,
+}
+
+-- The box's model: a Model whose Box part is its hitbox, the bones under Bones.
+function GetTemplate(): Model | nil {
+    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("Bonebox")
+    if(Found and Found:IsA("Model") and Found:FindFirstChild("Box")?:IsA("BasePart")) return Found
+    return nil
+}
+
+-- Raises a box for Attacker, whose hits it deals and who it never hits, on the ground at At,
+-- turned the way Facing looks across it. Returns once it stops hitting, the warning and all.
+-- Its caster interrupted (Watch), it hits no more and every client takes it away there and then
+export function RaiseBoneBox(Attacker: Model, At: Vector3, Facing: Vector3, Settings: BoneBoxSettings, Watch?: Interruption) {
+    const Template = GetTemplate()
+    if(not Template) return
+    const BoxPart = Template:FindFirstChild("Box") as BasePart
+    const Size = BoxPart.Size
+
+    -- Its Box stands on the ground where it is aimed, as the template has it over its bottom
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    const Excluded: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Excluded:push(Entities)
+    Params.FilterDescendantsInstances = Excluded
+    const Ground = workspace:Raycast(At + Vector3.new(0, 3, 0), Vector3.new(0, -50, 0), Params)
+    const Floor = Ground ? Ground.Position : At
+    let Way = Vector3.new(Facing.X, 0, Facing.Z)
+    if(Way.Magnitude < 1e-3) Way = Vector3.new(0, 0, -1)
+    const Center = CFrame.lookAt(Floor, Floor + Way.Unit) * CFrame.new(0, Size.Y / 2, 0)
+
+    const Id = NewEffectId()
+    FireAll("BoneBox", Id, Center, workspace:GetServerTimeNow(), Settings.WarnTime, Settings.HoldTime, math.random(1, 2 ^ 30))
+    if(not WaitUnlessInterrupted(Settings.WarnTime, Watch)) {
+        CancelEffect(Id)
+        return
+    }
+
+    -- When each was last hit (os.clock())
+    const LastHit: { [Model]: number } = {}
+    const HitParams = OverlapParams.new()
+    HitParams.FilterType = Enum.RaycastFilterType.Include
+    const StartedAt = os.clock()
+    while(os.clock() - StartedAt < Settings.HoldTime) {
+        if(Attacker.Parent == nil) break
+        if(Watch?.Interrupted()) {
+            CancelEffect(Id)
+            return
+        }
+        const Targets = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner) and os.clock() - (LastHit[Owner] ?? -math.huge) >= Settings.Interval)
+        if(Targets.length > 0) {
+            HitParams.FilterDescendantsInstances = Targets
+            for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Center, Size, HitParams))) {
+                const Victim = GetEntityOf(Part)
+                if(not Victim or os.clock() - (LastHit[Victim] ?? -math.huge) < Settings.Interval) continue
+                LastHit[Victim] = os.clock()
+                const Result = Damage(Attacker, Victim, Settings.Damage)
+                if(Result.Blocked) continue
+                if(Result.Dodged) {
+                    PlayDodge(Victim, Settings.ShoveDodger)
+                    if(not Settings.ShoveDodger and Settings.DodgedStun > 0) Stun(Victim, Settings.DodgedStun)
+                    continue
+                }
+                PlayHurtAnimation(Victim)
+                PlayHurtSound(Victim)
+                if(Settings.Stun > 0) Stun(Victim, Settings.Stun)
+            }
+        }
+        RunService.Heartbeat:Wait()
+    }
+}

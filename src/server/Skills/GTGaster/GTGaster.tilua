@@ -1,0 +1,21 @@
+import type { GTGasterConfig } from "../../../shared/Classes/Configs/GTGaster"
+import type { ClassSkillHandlers } from "../Skills"
+import { BigBlast, Fist, FistDown, SmallBlast } from "./Normal"
+import { Counter } from "./Counter"
+import { Ult } from "./Ult"
+import { Bravery, Determination, IntegritySaw, IntegritySaws, Justice, Kindness, Patience, Perseverance } from "./Souls"
+
+-- GTGaster's skills on the server: each page of GTGasterConfig by its name, holding one handler
+-- per skill in the order the page lists them. Normal is the original's Determination page
+-- (Normal), its last two ABR's own (Counter, Ult); then one page a soul, as the original's:
+-- Determination, ABR's own spike, and the rest each holding the original's skills of that page (Souls)
+export const GTGasterSkills = {
+    Normal: [SmallBlast, BigBlast, Fist, FistDown, Counter, Ult],
+    Determination: [Determination],
+    Bravery: [Bravery],
+    Justice: [Justice],
+    Integrity: [IntegritySaw, IntegritySaws],
+    Kindness: [Kindness],
+    Patience: [Patience],
+    Perseverance: [Perseverance],
+} as const satisfies ClassSkillHandlers<typeof GTGasterConfig>

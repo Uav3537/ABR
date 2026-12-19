@@ -1,0 +1,725 @@
+import type { OnRelease, SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, IsKnockedBack, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { GetEntityOf, GetTargets, PickOne } from "../../../shared/Common/Hitbox"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { Burn } from "../../Combat/Burn"
+import { IgniteByAction, IsSpearLit, LightSpear, SPEAR_FIRE } from "./FireCharge"
+import { IsInvulnerable, MakeInvulnerable } from "../../Combat/Invulnerable"
+import { PlayAnimation, PlaySkillAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { LiveAim } from "../Sans/Aim"
+import { ThrowSpear } from "./Spear"
+import type { SpearSettings } from "./Spear"
+import { AsgoreAnimation, AsgoreSound } from "./Animations"
+import { Warn } from "../../Combat/Warn"
+import { AllowPush, HoldByServer, OpenTeleportGoal } from "../../Movement/Movement"
+import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { Face, Knockback as Push } from "../../../shared/Knockback/Knockback"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+
+const Players = game:GetService("Players")
+
+-- Asgore's Tridents page, on the server: one handler per skill, in the page's order (Asgore)
+
+-- A spear thrown at the aim, held to charge it (its Config's HoldMax is when it throws by
+-- itself). Let go before CHARGE_TIME, it is the plain throw; held that long, the charged one,
+-- which deals more and sets whoever it hits on fire. Either way the thrower is stunned from
+-- the press until a while after the throw, so a charged throw holds it longer only by the
+-- time it was held. Measured on the original (2026-11-28, ABL, a GTFrisk dummy: Defense 200)
+function SpearThrow(Context: SkillContext, OnRelease: OnRelease) {
+    -- Held this long (or past HoldMax, 1 s), it is charged: the original's let go at 0.86 s
+    -- was plain and at 0.88 s charged
+    const CHARGE_TIME = 0.87
+    -- Its Config's HoldMax: held this long, it throws by itself
+    const HOLD_MAX = 1
+    -- The throw's animation (Assets.Animations.Classes.Asgore.Default.Tridents.SpearThrow) by its named
+    -- keyframes: at GetMouse it waits on the charge, at Throw the spear leaves the hand. Up to
+    -- GetMouse it plays as it is; held past it, it is slowed to reach Throw at HOLD_MAX, and
+    -- let go, it goes on as it is from where it got to, so the spear always leaves at Throw. As
+    -- the original's: let go at once, it flew 0.31 s in; held 0.6 s, about 0.65 s; held to the
+    -- end, 1 s
+    const GET_MOUSE = 0.183
+    const THROW_AT = 0.333
+    const CHARGE_SPEED = (THROW_AT - GET_MOUSE) / (HOLD_MAX - GET_MOUSE)
+    -- After the throw: the thrower is shown summoning its next spear from SUMMON_AT, which comes
+    -- into the hand at the summon's Spawn keyframe (SPAWN_KEY in), fading in over SHOW_TIME
+    -- (the original's Spawn effect), and is let go at RECOVER_TIME
+    const SUMMON_AT = 0.78
+    const SPAWN_KEY = 0.383
+    const SHOW_TIME = 0.75
+    const RECOVER_TIME = 1.18
+    -- The plain throw's: 209 studs a second for 3 s (tools/MeasureProjectile on the original,
+    -- 2026-12-05: 209.25, gone at 3.0 s, 627 studs on). Its mesh is 1.8 x 8.4 x 0.38
+    const SPEAR: SpearSettings = {
+        Speed: 209,
+        Lifetime: 3,
+        Size: Vector3.new(2, 2, 8),
+        -- It stays in whoever it hit for about 2.9 s, fading out over its last part
+        StuckTime: 1.1,
+        StuckFadeTime: 1.8,
+    }
+    -- The original showed 0.756 plain and 4.533 charged, against Defense 200 from Attack 60
+    -- (server/Combat/Damage: Damage * 0.6 / 2)
+    const PLAIN_DAMAGE: DamageInfo = { Damage: 2.52, KR: false, BreakBlock: true }
+    const CHARGED_DAMAGE: DamageInfo = { Damage: 15.11, KR: false, BreakBlock: true }
+    -- Either throws them back about 67 studs: 0.33 s in the air at about 62 studs a second,
+    -- then the slide
+    const THROW: KnockbackInfo = { Strength: 62, AirTime: 0.33, SlideDivide: 1.03 }
+    -- Charged, they burn (FireCharge's SPEAR_FIRE)
+    -- Charged, it flies twice as fast, as long: 418 studs a second (measured as the plain one:
+    -- 417.99 held to the end, 418.86 lit). With the spear lit (SpearFireCharge), it is thrown
+    -- at once, charged. The original's (2026-12-05, ABL, a 150 Defense dummy): let go of at
+    -- once, it dealt, threw, flew and burned as charged
+    const CHARGED_SPEED = 418
+
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const StartedAt = os.clock()
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while it holds or recovers, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseHold)
+
+    const ThrowAnim = AsgoreAnimation("Tridents", "SpearThrow")
+    const SummonAnim = AsgoreAnimation("Tridents", "SpearSummon")
+    if(ThrowAnim) PlayAnimation(Character, ThrowAnim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+
+    const Lit = IsSpearLit(Character)
+    let HeldFor: number | nil = Lit ? 0 : nil
+    OnRelease((Held) => {
+        if(not Lit) HeldFor = Held
+    })
+    const Gone = () => Watch.Interrupted() or Character.Parent == nil
+    -- Up to GetMouse as it is, unless let go sooner
+    while(HeldFor == nil and not Gone() and os.clock() - StartedAt < GET_MOUSE) task.wait()
+    -- When the spear leaves, seconds from the press
+    let ThrowAt = THROW_AT
+    if(HeldFor == nil and not Gone()) {
+        -- Still held at GetMouse: slowed to the charge, until let go (by HOLD_MAX at most)
+        if(ThrowAnim) SetAnimationSpeed(Character, ThrowAnim, CHARGE_SPEED, GET_MOUSE)
+        while(HeldFor == nil and not Gone()) task.wait()
+        const LetGo = math.clamp(HeldFor ?? HOLD_MAX, GET_MOUSE, HOLD_MAX)
+        const Reached = GET_MOUSE + CHARGE_SPEED * (LetGo - GET_MOUSE)
+        if(ThrowAnim) SetAnimationSpeed(Character, ThrowAnim, 1, Reached)
+        ThrowAt = LetGo + (THROW_AT - Reached)
+    }
+    const Charged = Lit or (HeldFor ?? 0) >= CHARGE_TIME
+    if(Gone() or not WaitUnlessInterrupted(math.max(StartedAt + ThrowAt - os.clock(), 0), Watch) or Character.Parent == nil) {
+        if(ThrowAnim) StopAnimations(Character, [ThrowAnim], 0.1)
+        ReleaseHold()
+        Watch.Stop()
+        return
+    }
+
+    -- From the right hand's side, toward the locked target where it is now, else the aim
+    const From = (Root.CFrame * CFrame.new(1.5, 0.5, -1)).Position
+    const Toward = LiveAim(Context)
+    const Damages = Charged ? CHARGED_DAMAGE : PLAIN_DAMAGE
+    const Settings: SpearSettings = Charged ? {
+        Speed: CHARGED_SPEED,
+        Lifetime: SPEAR.Lifetime,
+        Size: SPEAR.Size,
+        StuckTime: SPEAR.StuckTime,
+        StuckFadeTime: SPEAR.StuckFadeTime,
+    } : SPEAR
+    ThrowSpear(Character, From, Toward - From, Settings, (Victim, Way) => {
+        const Result = Damage(Character, Victim, Damages)
+        -- Blocked, it stops in the block and does nothing more
+        if(Result.Blocked) return true
+        -- Thrown back the way it flies, up or down included
+        const Push = Way.Unit
+        -- Its fire is set dodged or not (its burns come off Dodge as any hit)
+        if(Charged) Burn(Character, Victim, SPEAR_FIRE)
+        if(Lit) IgniteByAction(Character, Victim, "SpearThrow")
+        -- Dodged, it is shown a miss but they are thrown all the same (as BoneStomp's Strike),
+        -- with no hurt, and it flies on through
+        if(Result.Dodged) {
+            Knockback(Victim, Push.X, Push.Y, Push.Z, THROW)
+            return false
+        }
+        PlayHurtAnimation(Victim)
+        PlayHurtSound(Victim)
+        Knockback(Victim, Push.X, Push.Y, Push.Z, THROW)
+        return true
+    }, { HideFor: SUMMON_AT + SPAWN_KEY, ShowTime: SHOW_TIME })
+
+    if(WaitUnlessInterrupted(SUMMON_AT, Watch) and SummonAnim) PlaySkillAnimation(Character, SummonAnim)
+    if(WaitUnlessInterrupted(SPAWN_KEY, Watch)) {
+        const Summoned = AsgoreSound("Tridents", "SpearSummon")
+        if(Summoned) PlaySound(Summoned, Root)
+    }
+    WaitUnlessInterrupted(math.max(RECOVER_TIME - SUMMON_AT - SPAWN_KEY, 0), Watch)
+    ReleaseHold()
+    Watch.Stop()
+}
+
+-- A flurry of spear swings in front of the caster after a short wind-up, every one hitting
+-- whoever is in reach. One knocked back (sliding, lying on the ground, getting up) is stood up by
+-- any swing that reaches them, the first or a later one (knocked down meanwhile), cutting their knockback
+-- short with no getup, and takes the rest standing.
+-- Measured on the original (2026-11-28, ABL, a 400 Defense dummy, standing and slammed into a
+-- wall by SpearCharge)
+function SpearHits(Context: SkillContext) {
+    -- The wind-up: SwingPrep looped, a Bling every BLING_EVERY, for WINDUP, then SWINGS swings
+    -- one every SWING_EVERY (4 frames), SwingLeft and SwingRight in turn. The caster is held
+    -- from the press until RECOVER_TIME after the last
+    const WINDUP = 0.67
+    const BLING_EVERY = 0.066
+    const SWINGS = 16
+    const SWING_EVERY = 4 / 60
+    const RECOVER_TIME = 0.07
+    -- Each swing: a ball of radius 4.5 centred 4.75 studs in front (its 9 stud HitboxVisual,
+    -- about 4.5 to 5 studs out), hitting each one in it once
+    const REACH = 4.75
+    const RADIUS = 4.5
+    -- The original showed 0.3 a swing against Defense 400 from Attack 60 (server/Combat/Damage:
+    -- Damage * 0.6 / 4); 16 of them, 4.8 in all
+    const HIT: DamageInfo = { Damage: 2, KR: false, BreakBlock: false }
+    -- Each swing stuns whoever it hits this long, held from one swing to the next
+    const HIT_STUN = 0.6
+    -- Each swing's slash round him (shared/SkillEffects/Common/SlashEffect), as the original's: tilted
+    -- 80 degrees to the side it swings, at speed 2, orange swinging left and cyan right
+    const SLASHES = [
+        { Rotation: CFrame.Angles(0, 0, math.rad(-80)), Color: Color3.fromRGB(255, 122, 0) },
+        { Rotation: CFrame.Angles(0, 0, math.rad(80)), Color: Color3.fromRGB(0, 255, 255) },
+    ]
+    const SLASH_SPEED = 2
+
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    Watch.OnInterrupt(ReleaseHold)
+    const Finish = () => {
+        ReleaseHold()
+        Watch.Stop()
+    }
+
+    const Prep = AsgoreAnimation("Tridents", "SwingPrep")
+    const Swings = [AsgoreAnimation("Tridents", "SwingLeft"), AsgoreAnimation("Tridents", "SwingRight")]
+    const Bling = AsgoreSound("Tridents", "Bling")
+    -- The original's AsgoreSpear, heard with every swing: the same sound as SpearSummon's
+    const SwingSound = AsgoreSound("Tridents", "SpearSwing") ?? AsgoreSound("Tridents", "SpearSummon")
+
+    if(Prep) PlayAnimation(Character, Prep, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    const PrepFrom = os.clock()
+    while(os.clock() - PrepFrom < WINDUP) {
+        if(Bling) PlaySound(Bling, Root)
+        if(not WaitUnlessInterrupted(math.min(BLING_EVERY, WINDUP - (os.clock() - PrepFrom)), Watch) or Character.Parent == nil) {
+            if(Prep) StopAnimations(Character, [Prep], 0.1)
+            Finish()
+            return
+        }
+    }
+    if(Prep) StopAnimations(Character, [Prep], 0.05)
+
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    const SwingsFrom = os.clock()
+    for(i = 1, SWINGS) {
+        if(Watch.Interrupted() or Character.Parent == nil or IsDead(Character)) break
+        const Anim = Swings[(i - 1) % 2 + 1]
+        if(Anim) PlaySkillAnimation(Character, Anim)
+        const Slash = SLASHES[(i - 1) % 2 + 1]
+        FireAll("Slash", Character, Slash.Rotation, SLASH_SPEED, Slash.Color)
+        if(SwingSound) PlaySound(SwingSound, Root)
+
+        const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner))
+        if(Targets.length > 0) {
+            Params.FilterDescendantsInstances = Targets
+            const Center = (Root.CFrame * CFrame.new(0, 0, -REACH)).Position
+            const Struck: { [Model]: boolean } = {}
+            for(const [_, Part] of ipairs(workspace:GetPartBoundsInRadius(Center, RADIUS, Params))) {
+                const Victim = GetEntityOf(Part)
+                if(not Victim or Struck[Victim]) continue
+                Struck[Victim] = true
+                -- Knocked back, at any point of it (sliding along the ground, lying there, getting
+                -- up): stood up where it is, its knockback over, no getup. The original's first
+                -- swing cleared its KB, Floor and Wall together. Not one still untouchable from
+                -- getting up: the swing doesn't land on it either
+                if(IsKnockedBack(Victim) and not IsInvulnerable(Victim)) CancelKnockback(Victim)
+                const Result = Damage(Character, Victim, HIT)
+                if(Result.Blocked) continue
+                -- Its fire is set dodged or not (its burns come off Dodge as any hit)
+                IgniteByAction(Character, Victim, "SpearHits")
+                -- Dodged, it dodges rather than being hurt, but is stunned all the same (as a
+                -- melee swing's), so a miss character can't walk out of the flurry
+                if(Result.Dodged) {
+                    PlayDodgeAnimation(Victim, false)
+                    Stun(Victim, HIT_STUN)
+                    continue
+                }
+                PlayHurtAnimation(Victim)
+                PlayHurtSound(Victim)
+                Stun(Victim, HIT_STUN)
+            }
+        }
+        if(i < SWINGS and not WaitUnlessInterrupted(math.max(SwingsFrom + i * SWING_EVERY - os.clock(), 0), Watch)) break
+    }
+    WaitUnlessInterrupted(RECOVER_TIME, Watch)
+    Finish()
+}
+
+-- A charge straight ahead, the way the caster faces (not the aim), after a warning over its own
+-- head. The first one it reaches is caught, whatever its Dodge (the hit itself still comes off
+-- Dodge, shown a miss): put in front of the caster,
+-- lifted overhead (the animations) and slammed down into the ground. Reaching no one, it runs
+-- its whole length and stops. Measured on the original (2026-12-05, ABL, dummies of 150 and
+-- 250 Defense, caught and missed)
+function SpearCharge(Context: SkillContext) {
+    -- The wind-up: held still from the press, warned over its head, until the charge sets off
+    const WINDUP = 0.6
+    const PREP_SPEED = 0.45
+    -- The charge: a step of STEP studs every STEP_EVERY, STEPS of them (80 studs, 75 a second),
+    -- and a STEP_EVERY more before it stops. Each step, from where it is put, a ball of radius
+    -- RADIUS REACH studs ahead is looked through: the original's 10 stud HitboxVisual, 5 ahead
+    const STEP = 2.5
+    const STEP_EVERY = 1 / 30
+    const STEPS = 32
+    const REACH = 5
+    const RADIUS = 5
+    -- Missed: let go this long after it stops
+    const MISS_RECOVER = 0.66
+    -- Caught: put this far in front of the caster, at the height of its root, facing it, and held
+    -- there until SLAM_AT, when the caster is let go and it is slammed down
+    const HOLD_DISTANCE = 3.31
+    const SLAM_AT = 1
+    const SLAM_SPEED = 0.5
+    -- The original showed 1.943 against Defense 150 and 1.236 against 250, from Attack 60
+    -- (server/Combat/Damage: Damage * 0.6 / (Defense / 100)): 4.86 and 5.15
+    const HIT: DamageInfo = { Damage: 5, KR: false, BreakBlock: false, IgnoreBlock: true }
+    -- Straight down, the original's Vel (0, -10, 0) as State "Linear": it meets the ground at
+    -- once. AirTime and SlideDivide are placeholders (Telekinesis's S throw)
+    const SLAM: KnockbackInfo = { Strength: 600, AirTime: 0.276, SlideDivide: 1.03 }
+
+    const Player = Context.Player
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+
+    const PrepAnim = AsgoreAnimation("Tridents", "ChargePrep")
+    const RunAnim = AsgoreAnimation("Tridents", "ChargeRun")
+    const SlamAnim = AsgoreAnimation("Tridents", "ChargeSlam")
+    const HeldAnim = AsgoreAnimation("Tridents", "ChargeHeld")
+
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- The caster back to its own client, should the server have held it
+    let ReleaseCaster: (() => void) | nil = nil
+    const LetGo = () => {
+        ReleaseCaster?.()
+        ReleaseCaster = nil
+    }
+    const Finish = () => {
+        LetGo()
+        ReleaseHold()
+        Watch.Stop()
+    }
+
+    -- The wind-up
+    if(PrepAnim) PlayAnimation(Character, PrepAnim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", PREP_SPEED)
+    const Warning = Warn(Character, WINDUP)
+    if(not WaitUnlessInterrupted(WINDUP, Watch) or Gone()) {
+        Warning.Cancel()
+        if(PrepAnim) StopAnimations(Character, [PrepAnim], 0.1)
+        Finish()
+        return
+    }
+
+    -- The charge, the way it faces now, across the ground
+    const Look = Root.CFrame.LookVector
+    let Forward = Vector3.new(Look.X, 0, Look.Z)
+    Forward = Forward.Magnitude > 1e-3 ? Forward.Unit : Vector3.new(0, 0, -1)
+    const Start = Root.Position
+    const Facing = CFrame.lookAt(Vector3.zero, Forward)
+    if(RunAnim) PlayAnimation(Character, RunAnim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    -- Its own client moves it (a player's character is simulated there), at one speed, as far
+    -- as the steps go; the steps here are where it is taken to be
+    AllowPush(Player, STEP * STEPS, STEP_EVERY * STEPS)
+    FireClient(Player, "Knockback", Start + Forward * 1000, Forward * (STEP * STEPS), STEP_EVERY * STEPS, false, true)
+
+    const WallParams = RaycastParams.new()
+    WallParams.FilterType = Enum.RaycastFilterType.Exclude
+    WallParams.RespectCanCollide = true
+    const Ignored: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Ignored:push(Entities)
+    WallParams.FilterDescendantsInstances = Ignored
+    const BodyRadius = math.max(Root.Size.X, Root.Size.Z) / 2
+
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    -- The one in the ball around Center that can be caught there: the caster's lock if it is
+    -- in it, else the one nearest Center (Hitbox's PickOne)
+    const Find = (Center: Vector3): Model | nil => {
+        const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner) and not IsInvulnerable(Owner))
+        if(Targets.length == 0) return nil
+        Params.FilterDescendantsInstances = Targets
+        return PickOne(workspace:GetPartBoundsInRadius(Center, RADIUS, Params), Center, Context.Target)?.Victim
+    }
+
+    let At = Start
+    let Caught: Model | nil = nil
+    let CaughtDodged = false
+    const ChargeFrom = os.clock()
+    for(i = 0, STEPS) {
+        if(i > 0) {
+            if(not WaitUnlessInterrupted(math.max(ChargeFrom + i * STEP_EVERY - os.clock(), 0), Watch) or Gone()) break
+            -- A wall ends it, as it does the client's push
+            const Next = Start + Forward * (STEP * i)
+            if(workspace:Raycast(At, Next - At + Forward * BodyRadius, WallParams)) break
+            At = Next
+        }
+        const Victim = Find(At + Forward * REACH)
+        if(not Victim) continue
+        -- Past a block (as Fire's Counter): whoever it reaches is caught. Not past Dodge: one
+        -- with Dodge left takes it as a miss, off its Dodge, and is caught all the same
+        const Result = Damage(Character, Victim, HIT)
+        -- Only an unbreakable block (SpearBlock) takes it: it ends there, as a miss
+        if(Result.Blocked) break
+        CaughtDodged = Result.Dodged
+        IgniteByAction(Character, Victim, "SpearCharge")
+        Caught = Victim
+        break
+    }
+    if(RunAnim) StopAnimations(Character, [RunAnim], 0.1)
+
+    const Target = Caught
+    if(not Target or Watch.Interrupted() or Gone()) {
+        FireClient(Player, "PushStop")
+        if(not Target) WaitUnlessInterrupted(math.max(ChargeFrom + (STEPS + 1) * STEP_EVERY - os.clock(), 0), Watch)
+        if(not Watch.Interrupted()) WaitUnlessInterrupted(MISS_RECOVER, Watch)
+        Finish()
+        return
+    }
+
+    -- Caught: the caster is held by the server where the step put it
+    FireClient(Player, "PushStop")
+    ReleaseCaster = HoldByServer(Character, true)
+    Root.CFrame = CFrame.new(At) * Facing
+    if(SlamAnim) PlayAnimation(Character, SlamAnim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", SLAM_SPEED)
+
+    -- The one caught, out of any knockback it was in, put in front of the caster facing it and
+    -- held there by the server
+    if(IsKnockedBack(Target)) CancelKnockback(Target)
+    const ReleaseTarget = HoldStun(Target)
+    const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+    let ReleaseTargetBody: (() => void) | nil = nil
+    const LetTargetGo = () => {
+        ReleaseTarget()
+        ReleaseTargetBody?.()
+        ReleaseTargetBody = nil
+    }
+    if(TargetRoot and TargetRoot:IsA("BasePart")) {
+        ReleaseTargetBody = HoldByServer(Target, true)
+        const Place = At + Forward * HOLD_DISTANCE
+        TargetRoot.CFrame = OpenTeleportGoal(Target, TargetRoot, CFrame.lookAt(Place, Place - Forward))
+        TargetRoot.AssemblyLinearVelocity = Vector3.zero
+    }
+    -- A miss is not heard as a hurt
+    if(not CaughtDodged) PlayHurtSound(Target)
+    if(HeldAnim) PlayAnimation(Target, HeldAnim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", SLAM_SPEED)
+
+    const Held = WaitUnlessInterrupted(SLAM_AT, Watch)
+    if(HeldAnim) StopAnimations(Target, [HeldAnim], 0.1)
+    LetTargetGo()
+    Finish()
+    if(not Held or Gone() or Target.Parent == nil or IsDead(Target)) {
+        if(SlamAnim) StopAnimations(Character, [SlamAnim], 0.1)
+        return
+    }
+    -- Slammed down where it is held
+    Knockback(Target, 0, -1, 0, SLAM)
+}
+
+-- After a warning over its own head, the caster is gone to the aim (the locked target, else the
+-- cursor), across the ground: at its own height, however high the aim, and no farther than
+-- RANGE. It lands facing back the way it came and thrusts there, hitting one in front
+-- of it (the lock, else the nearest), standing it up if it lies knocked down. Missing is the same skill with no one hit. Measured on the original (2026-12-05, ABL,
+-- a 150 Defense dummy, locked); the range by the user, on the original
+function SpearTele(Context: SkillContext) {
+    -- Held still from the press, warned over its head, then gone
+    const WINDUP = 1.015
+    const ANIM_SPEED = 0.9
+    -- How far it may go, flat: the original went from (78, 953, 764) to (330, 953, 761) at most
+    const RANGE = 252
+    -- From the landing: the thrust hits HIT_DELAY later, a ball of radius RADIUS REACH studs in
+    -- front (the original's 9 stud HitboxVisual, a stud short of the target it landed on), and the
+    -- caster is let go RECOVER_TIME after it
+    const HIT_DELAY = 0.265
+    const REACH = 1
+    const RADIUS = 4.5
+    const RECOVER_TIME = 0.121
+    -- The original showed 0.9714 against Defense 150 from Attack 60 (server/Combat/Damage:
+    -- Damage * 0.6 / 1.5)
+    const HIT: DamageInfo = { Damage: 2.43, KR: false, BreakBlock: true }
+    -- Whoever is hit: pushed away from the caster at 3 studs a second for PUSH_TIME, facing it,
+    -- and stunned (unable to turn, on the original) for HIT_STUN
+    const PUSH_TIME = 0.69
+    const PUSH_DISTANCE = 3 * PUSH_TIME
+    const HIT_STUN = 0.81
+    const HIT_ANIM_SPEED = 0.9
+
+    const Player = Context.Player
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+
+    const Anim = AsgoreAnimation("Tridents", "SpearTele")
+    const HitAnim = AsgoreAnimation("Tridents", "SpearTeleHit")
+    -- As the original's (ABL, 2026-12-05): its SansWind, Sans's teleport sound, at 1.25 speed
+    -- with distortion, pitch shift, EQ and reverb (Assets.Sounds.Classes.Asgore.Default.Tridents.SpearTele), and
+    -- on whoever the thrust hits its AsgoreSpear at volume 2 (SpearTeleHit) and Hurt2, the same
+    -- sound as Asgore's LmbHit, in place of the plain hurt
+    const Whoosh = AsgoreSound("Tridents", "SpearTele")
+    const HitSound = AsgoreSound("Tridents", "SpearTeleHit") ?? AsgoreSound("Tridents", "SpearSummon")
+    const HurtSound = AsgoreSound("Tridents", "LmbHit")
+
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    Watch.OnInterrupt(ReleaseHold)
+    const Stop = () => {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        ReleaseHold()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", ANIM_SPEED)
+    const Warning = Warn(Character, WINDUP)
+    if(not WaitUnlessInterrupted(WINDUP, Watch) or Gone()) {
+        Warning.Cancel()
+        Stop()
+        return
+    }
+
+    -- Where it goes: the aim as it is now (the locked target where it stands now, else the
+    -- cursor, followed through the windup by its AimTime), at the caster's height, pulled back
+    -- to RANGE
+    const From = Root.Position
+    const Aim = LiveAim(Context)
+    let Flat = Vector3.new(Aim.X - From.X, 0, Aim.Z - From.Z)
+    if(Flat.Magnitude > RANGE) Flat = Flat.Unit * RANGE
+    const Place = From + Flat
+    -- Facing back the way it came; not moved, the way it faced
+    const Look = Root.CFrame.LookVector
+    const Back = Flat.Magnitude > 1e-3 ? -Flat.Unit : Vector3.new(Look.X, 0, Look.Z)
+    const Facing = Back.Magnitude > 1e-3 ? CFrame.lookAt(Place, Place + Back) : CFrame.new(Place)
+    const Goal = OpenTeleportGoal(Character, Root, Facing)
+    -- Put there by the server: the movement check is told of the jump (anchored to both spots
+    -- until the client catches up, as the key's Teleport), and its client is put there too, its
+    -- push ended and its camera carried along (MovedTo)
+    Context.MoveTo(Goal)
+    Root.AssemblyLinearVelocity = Vector3.zero
+    -- Its ghost left where it was (shared/Effects's Teleport), for everyone, and the whoosh
+    FireAll("Teleport", Player.Name, "Asgore", Context.Phase, From)
+    if(Whoosh and Whoosh:IsA("Sound")) PlaySound(Whoosh, Root)
+
+    if(not WaitUnlessInterrupted(HIT_DELAY, Watch) or Gone()) {
+        Stop()
+        return
+    }
+
+    -- The thrust: one in the ball in front of where it landed, the caster's lock if it is in
+    -- it, else the one nearest its middle (Hitbox's PickOne). Part is the part of it found
+    const Thrust = Vector3.new(Goal.LookVector.X, 0, Goal.LookVector.Z)
+    const Strike = (Victim: Model, Part: BasePart) => {
+        -- Knocked back, at any point of it (flying, lying, getting up): stood up where it is,
+        -- its knockback over, no getup, and hit standing (as SpearHits). Not one still
+        -- untouchable from getting up: the thrust doesn't land on it either
+        if(IsKnockedBack(Victim) and not IsInvulnerable(Victim)) CancelKnockback(Victim)
+        const Result = Damage(Character, Victim, HIT)
+        if(Result.Blocked) return
+        -- Its fire is set dodged or not (its burns come off Dodge as any hit)
+        IgniteByAction(Character, Victim, "SpearTele")
+        -- Dodged, it dodges rather than being hurt, and isn't pushed, but is stunned all the
+        -- same (as SpearHits)
+        if(Result.Dodged) {
+            PlayDodgeAnimation(Victim, false)
+            Stun(Victim, HIT_STUN)
+            return
+        }
+        const HeardAt = Victim:FindFirstChild("HumanoidRootPart") as BasePart ?? Part
+        if(HitSound) PlaySound(HitSound, HeardAt)
+        if(HurtSound) PlaySound(HurtSound, HeardAt)
+        else PlayHurtSound(Victim)
+        if(HitAnim) PlayAnimation(Victim, HitAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart", HIT_ANIM_SPEED)
+        else PlayHurtAnimation(Victim)
+        Stun(Victim, HIT_STUN)
+        -- The way the caster faces, not away from it: it may have landed right on them.
+        -- Turned to face back along it. A player's character is pushed by its own client
+        const VictimRoot = Victim:FindFirstChild("HumanoidRootPart")
+        if(not VictimRoot or not VictimRoot:IsA("BasePart") or Thrust.Magnitude < 1e-3) return
+        const Pushed = Thrust.Unit * PUSH_DISTANCE
+        const FaceTo = VictimRoot.Position - Thrust.Unit * 1000
+        const VictimPlayer = Players:GetPlayerFromCharacter(Victim)
+        if(VictimPlayer) {
+            AllowPush(VictimPlayer, PUSH_DISTANCE, PUSH_TIME)
+            FireClient(VictimPlayer, "Knockback", FaceTo, Pushed, PUSH_TIME, false, true)
+        } else {
+            Face(Victim, FaceTo)
+            Push(Victim, Pushed, PUSH_TIME, false, true)
+        }
+    }
+    const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner))
+    if(Targets.length > 0) {
+        const Params = OverlapParams.new()
+        Params.FilterType = Enum.RaycastFilterType.Include
+        Params.FilterDescendantsInstances = Targets
+        const Center = (Goal * CFrame.new(0, 0, -REACH)).Position
+        const Picked = PickOne(workspace:GetPartBoundsInRadius(Center, RADIUS, Params), Center, Context.Target)
+        if(Picked) Strike(Picked.Victim, Picked.Part)
+    }
+
+    WaitUnlessInterrupted(RECOVER_TIME, Watch)
+    Stop()
+}
+
+-- No hit of its own: the caster lights its spear (held still, the animation), and while it is
+-- lit, its swings and spear skills set whoever they land on on fire, each once to each one
+-- (FireCharge), and SpearThrow is thrown at once, charged and faster. Measured on the original
+-- (2026-12-05, ABL); how long it stays lit, by the user
+-- A stronger block, held: SpearBlock. Up from BLOCK_AT, it blocks every hit as a plain block
+-- would, a BreakBlock one and one that goes past other blocks (IgnoreBlock, a grab) too, costing
+-- no Mana, and is never broken. It
+-- stays up MIN_BLOCK at least, then goes once the key is let go (its Config's HoldMax by the
+-- latest), and the caster can't be hit for a moment after, flashing as one getting up does.
+-- The caster can't move from the press to the end. Measured on the original (2026-12-05, ABL):
+-- let go at once, it was up 1.033 s; held 5.3 s, it went at 4.67 s by itself
+function SpearBlock(Context: SkillContext, OnRelease: OnRelease) {
+    -- The block goes up this long after the press, as the held animation starts
+    const BLOCK_AT = 0.1
+    -- Up this long at least, however soon the key was let go
+    const MIN_BLOCK = 1.033
+    -- The start's animation plays at this speed, the held one (looped) at this
+    const START_SPEED = 0.7
+    const HELD_SPEED = 1.25
+    -- After: untouchable this long, flashing white every FLASH_EVERY, and bursting as it ends
+    -- (the original's IF: 0.716 to 0.733 s, its flashes 0.216 s apart)
+    const INVULNERABLE = 0.725
+    const FLASH_EVERY = 0.215
+
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    Watch.OnInterrupt(ReleaseHold)
+
+    let LetGoAt: number | nil = nil
+    OnRelease(() => {
+        LetGoAt = os.clock()
+    })
+
+    const StartAnim = AsgoreAnimation("Tridents", "SpearBlockStart")
+    const HeldAnim = AsgoreAnimation("Tridents", "SpearBlock")
+    const Anims: Animation[] = []
+    if(StartAnim) Anims:push(StartAnim)
+    if(HeldAnim) Anims:push(HeldAnim)
+    if(StartAnim) PlayAnimation(Character, StartAnim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", START_SPEED)
+
+    const Gone = () => Watch.Interrupted() or Character.Parent == nil or IsDead(Character)
+    if(not WaitUnlessInterrupted(BLOCK_AT, Watch) or Gone()) {
+        StopAnimations(Character, Anims, 0.1)
+        ReleaseHold()
+        Watch.Stop()
+        return
+    }
+
+    const Lower = Context.RaiseBlock()
+    if(HeldAnim) PlayAnimation(Character, HeldAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart", HELD_SPEED)
+    -- The fire's roar round the caster while it is up, heard by everyone as the server's own.
+    -- Loops by its template's own Looped
+    let Loop: Sound | nil = nil
+    const LoopTemplate = AsgoreSound("Tridents", "FireLoop")
+    if(LoopTemplate) {
+        Loop = LoopTemplate:Clone()
+        Loop.Parent = Root
+        Loop:Play()
+    }
+    -- The held spear's trails (Trail1, Trail2, off in the hand) leave its afterimage as it
+    -- spins. Placeholder: the original's wasn't caught by the log, so it's a guess that these
+    -- are what it turns on
+    const Trails: Trail[] = []
+    const HeldSpear = Character:FindFirstChild("Spear")
+    const SpearParts: Instance[] = HeldSpear ? HeldSpear:GetDescendants() : []
+    for(const [_, Child] of ipairs(SpearParts)) {
+        if(Child:IsA("Trail") and not Child.Enabled) {
+            Child.Enabled = true
+            Trails:push(Child)
+        }
+    }
+    const Raised = os.clock()
+    while(not Gone() and (LetGoAt == nil or os.clock() - Raised < MIN_BLOCK)) task.wait()
+
+    Lower()
+    for(const Trail of Trails) Trail.Enabled = false
+    Loop?:Destroy()
+    StopAnimations(Character, Anims, 0.1)
+    ReleaseHold()
+    const Interrupted = Gone()
+    Watch.Stop()
+    if(Interrupted) return
+
+    MakeInvulnerable(Character, INVULNERABLE)
+    const From = os.clock()
+    let Flashes = 0
+    while(Character.Parent ~= nil) {
+        const Time = os.clock() - From
+        if(Time >= INVULNERABLE) {
+            FireAll("Getup", Character, "End")
+            break
+        }
+        if(Time >= Flashes * FLASH_EVERY) {
+            Flashes += 1
+            FireAll("Getup", Character, "Flash")
+        }
+        task.wait()
+    }
+}
+
+function SpearFireCharge(Context: SkillContext) {
+    -- The spear lights IGNITE_AT in (trident_ignite), and stays lit LIT_TIME from then. The caster
+    -- is let go at RECOVER_TIME, before the animation (2.43 s) ends
+    const IGNITE_AT = 1.093
+    const RECOVER_TIME = 1.624
+    const LIT_TIME = 15
+
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Anim = AsgoreAnimation("Tridents", "SpearFireCharge")
+    const Ignite = AsgoreSound("Tridents", "Ignite")
+
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    Watch.OnInterrupt(ReleaseHold)
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    -- Hit before it lights, it doesn't
+    if(not WaitUnlessInterrupted(IGNITE_AT, Watch) or Character.Parent == nil or IsDead(Character)) {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        ReleaseHold()
+        Watch.Stop()
+        return
+    }
+    if(Ignite) PlaySound(Ignite, Root)
+    LightSpear(Character, LIT_TIME)
+    WaitUnlessInterrupted(RECOVER_TIME - IGNITE_AT, Watch)
+    ReleaseHold()
+    Watch.Stop()
+}
+
+export const Tridents = [
+    SpearThrow,
+    SpearHits,
+    SpearBlock,
+    SpearCharge,
+    SpearTele,
+    SpearFireCharge
+] as const

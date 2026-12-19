@@ -1,0 +1,19 @@
+-- The folders in Workspace that everything made at run time goes in, kept out of the casts
+-- (the mouse's aim, a knockback's flight):
+--   Sounds: every sound being played, each in a holder part of its own
+--   Moves: what a skill brings out, such as Sans's Blasters and their hitboxes
+--   Effects: what is only for show, such as a dash's ghost and a knockback's burst
+-- They are placed in Workspace by hand, not made here: this only finds them
+
+function GetFolder(Name: string): Folder {
+    return workspace:WaitForChild<Folder>(Name)
+}
+
+export const SoundsFolder = GetFolder("Sounds")
+export const MovesFolder = GetFolder("Moves")
+export const EffectsFolder = GetFolder("Effects")
+
+-- All of them, for a cast's filter
+export function RuntimeFolders(): Instance[] {
+    return [SoundsFolder, MovesFolder, EffectsFolder]
+}

@@ -1,0 +1,20 @@
+-- Where GTGaster's Fist's hand is along its punch, for the server's hits (server/Skills/GTGaster/
+-- Normal) and every client's drawing (FistEffect) alike
+
+const TweenService = game:GetService("TweenService")
+
+export type FistTimes = {
+    -- From the server's start: the punch at Punch, over PunchTime, Distance studs on (scaled
+    -- already); the hand gone at Gone
+    Punch: number,
+    PunchTime: number,
+    Distance: number,
+    Gone: number,
+}
+
+-- Studs from where the hand came out at Time from the start, as the original's tween goes
+-- (Back Out, overshooting a little and coming back)
+export function FistReach(Time: number, Times: FistTimes): number {
+    const Alpha = math.clamp((Time - Times.Punch) / Times.PunchTime, 0, 1)
+    return Times.Distance * TweenService:GetValue(Alpha, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+}

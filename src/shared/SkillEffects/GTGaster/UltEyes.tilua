@@ -1,0 +1,183 @@
+import { EffectsFolder } from "../../Common/Folders"
+import { Clamp01, Lerp } from "../../Common/Math"
+
+-- GTGaster's eyes in his Ult (UltCutscene), after the animation's: black hollows over his own eyes,
+-- and in each a pupil, a white ring until it is lit violet, light streaming up and down from it.
+-- Seen near (Near) the pupils are scribbled rings instead, changing as they burn, with no streaks.
+--
+-- Drawn by tools/MakeUltEyes.py (images/GTGasterUltEyes), uploaded as the Decals GTGasterUlt<Name>.
+-- The hollows are a decal before the face; all that glows is beams turned to the camera, added to
+-- what is behind them (LightEmission 1), so it has no edges
+
+const RunService = game:GetService("RunService")
+const ContentProvider = game:GetService("ContentProvider")
+
+const SOCKET = "rbxassetid://72222703660873"
+const SLIT = "rbxassetid://81470341364036"
+const ORBS = ["rbxassetid://78960811512692", "rbxassetid://108323641844100", "rbxassetid://92225188435960"]
+const GLOW = "rbxassetid://79619794904116"
+const STREAK = "rbxassetid://76096169690247"
+
+const WHITE = Color3.new(1, 1, 1)
+const PUPIL_COLOR = Color3.fromRGB(235, 95, 255)
+const GLOW_COLOR = Color3.fromRGB(125, 45, 255)
+const STREAK_COLOR = Color3.fromRGB(165, 90, 255)
+
+-- All sizes are against the head's width. EYE_X, EYE_Y: a pupil from the face's middle. SOCKET_WIDE
+-- is twice as wide as high, its pupils at MakeUltEyes' SOCKET_EYE (0.209) of it from its middle
+const EYE_X = 0.18
+const EYE_Y = 0.06
+const SOCKET_WIDE = EYE_X / 0.209
+-- How far down the streak's image the pupil is (MakeUltEyes' STREAK_EYE)
+const STREAK_EYE = 0.6
+-- The beams' brightness, for the dark they are seen in (UltProps' MakeDark), and seen near, where
+-- more of it washes the rings out
+const BRIGHTNESS = 4
+const NEAR_BRIGHTNESS = 2.8
+-- The light they cast on his face, and seen near, where it is to stay dark
+const LIGHT = 0.6
+const NEAR_LIGHT = 0.06
+-- The furthest past the head they are put to be over what is worn on the face
+const WORN_MOST = 0.3
+-- How often the light flickers and the rings change, as drawn frames would
+const FRAMES = 14
+
+-- Fetched ahead, or they would show only seconds after they are first wanted
+if(RunService:IsClient()) {
+    task.spawn(() => ContentProvider:PreloadAsync([SOCKET, SLIT, GLOW, STREAK, ...ORBS]))
+}
+
+-- A picture standing up from Low to High, always turned to the camera
+type Picture = { Beam: Beam, High: Attachment, Low: Attachment }
+function MakePicture(Parent: BasePart, Texture: string, Color: Color3, Forward: number): Picture {
+    const High = Instance.new("Attachment")
+    const Low = Instance.new("Attachment")
+    const Made = Instance.new("Beam")
+    Made.Attachment0 = High
+    Made.Attachment1 = Low
+    Made.Texture = Texture
+    Made.TextureMode = Enum.TextureMode.Stretch
+    Made.TextureLength = 1
+    Made.TextureSpeed = 0
+    Made.Segments = 1
+    Made.CurveSize0 = 0
+    Made.CurveSize1 = 0
+    Made.FaceCamera = true
+    Made.LightEmission = 1
+    Made.LightInfluence = 0
+    Made.Color = ColorSequence.new(Color)
+    Made.ZOffset = Forward
+    Made.Enabled = false
+    High.Parent = Parent
+    Low.Parent = Parent
+    Made.Parent = Parent
+    return { Beam: Made, High: High, Low: Low }
+}
+-- Shown at At (its middle, Middle of its height from its top), Bright 0 to 1 (more is brighter yet),
+-- Power times as bright as it is drawn
+function ShowPicture(Item: Picture, At: Vector3, Wide: number, High: number, Bright: number, Power: number, Middle: number = 0.5) {
+    Item.Beam.Enabled = Bright > 0.01
+    if(Bright <= 0.01) return
+    Item.High.Position = At + Vector3.new(0, High * Middle, 0)
+    Item.Low.Position = At - Vector3.new(0, High * (1 - Middle), 0)
+    Item.Beam.Width0 = Wide
+    Item.Beam.Width1 = Wide
+    Item.Beam.Brightness = Power * math.max(Bright, 1)
+    Item.Beam.Transparency = NumberSequence.new(1 - Clamp01(Bright))
+}
+
+-- What Head's character wears on its face, a mask or glasses
+function WornOnFace(Head: BasePart): BasePart[] {
+    const Found: BasePart[] = []
+    const Character = Head.Parent
+    if(not Character) return Found
+    for(const [_, Item] of ipairs(Character:GetChildren())) {
+        if(not Item:IsA("Accessory") or Item.AccessoryType ~= Enum.AccessoryType.Face) continue
+        const Handle = Item:FindFirstChild("Handle")
+        if(Handle and Handle:IsA("BasePart")) Found:push(Handle)
+    }
+    return Found
+}
+-- How far before Head's middle its face is, over what is Worn on it
+function FrontOf(Head: BasePart, Worn: BasePart[]): number {
+    const Own = Head.Size.Z * 0.5
+    let Front = Own
+    for(const Item of Worn) {
+        const Local = Head.CFrame:ToObjectSpace(Item.CFrame)
+        const Half = (math.abs(Local.XVector.Z) * Item.Size.X + math.abs(Local.YVector.Z) * Item.Size.Y + math.abs(Local.ZVector.Z) * Item.Size.Z) * 0.5
+        Front = math.max(Front, Half - Local.Position.Z)
+    }
+    return math.min(Front, Own + WORN_MOST * Head.Size.X)
+}
+
+-- Step puts them on Head: Open, how far the hollows are there; Bright, how far the pupils are lit
+-- violet (past 1, flaring up); Near, whether they are seen near. Open and Bright 0 to 1
+export type Eyes = { Step: (Head: BasePart | nil, Open: number, Bright: number, Near: boolean) => void, Remove: () => void }
+export function MakeEyes(): Eyes {
+    const Face = Instance.new("Part")
+    Face.Name = "UltEyes"
+    Face.Anchored = true
+    Face.CanCollide = false
+    Face.CanQuery = false
+    Face.CanTouch = false
+    Face.CastShadow = false
+    Face.Transparency = 1
+    const Socket = Instance.new("Decal")
+    Socket.Texture = SOCKET
+    Socket.Face = Enum.NormalId.Front
+    Socket.Transparency = 1
+    Socket.Parent = Face
+    const Sides = [-1, 1]:map((Side: number) => ({
+        Side: Side,
+        Glow: MakePicture(Face, GLOW, GLOW_COLOR, 0.05),
+        Streak: MakePicture(Face, STREAK, STREAK_COLOR, 0.1),
+        Slit: MakePicture(Face, SLIT, WHITE, 0.15),
+        Orbs: ORBS:map((Texture: string) => MakePicture(Face, Texture, WHITE, 0.15)),
+    }))
+    const Before = Instance.new("Attachment")
+    Before.Parent = Face
+    const Light = Instance.new("PointLight")
+    Light.Color = GLOW_COLOR
+    Light.Brightness = 0
+    Light.Shadows = false
+    Light.Parent = Before
+    Face.Parent = EffectsFolder
+    let WornBy: BasePart | nil = nil
+    let Worn: BasePart[] = []
+    return {
+        Step: (Head: BasePart | nil, Open: number, Bright: number, Near: boolean) => {
+            const Shown = Head and Head.Parent ~= nil ? Clamp01(Open) : 0
+            const Lit = Bright * Shown
+            const Frame = math.floor(os.clock() * FRAMES)
+            -- 0.8 to 1.2, held for a frame
+            const Flicker = 1 + 0.2 * math.clamp(math.noise(Frame * 0.73, 4.7) * 2, -1, 1)
+            const Unit = Head ? Head.Size.X : 1
+            Socket.Transparency = 1 - Shown
+            const Power = Near ? NEAR_BRIGHTNESS : BRIGHTNESS
+            Light.Brightness = (Near ? NEAR_LIGHT : LIGHT) * Lit * Flicker
+            Light.Range = 3 * Unit
+            if(Head) {
+                if(WornBy ~= Head) {
+                    WornBy = Head
+                    Worn = WornOnFace(Head)
+                }
+                Face.Size = Vector3.new(SOCKET_WIDE * Unit, SOCKET_WIDE * 0.5 * Unit, 0.05)
+                Face.CFrame = Head.CFrame * CFrame.new(0, EYE_Y * Head.Size.Y, -FrontOf(Head, Worn) - 0.04)
+            }
+            Before.Position = Vector3.new(0, 0, -0.7 * Unit)
+            for(const Item of Sides) {
+                const At = Vector3.new(Item.Side * EYE_X * Unit, 0, -0.03)
+                const Halo = (Near ? 0.5 : 0.62) * Unit * Lerp(1, Flicker, 0.5)
+                ShowPicture(Item.Glow, At, Halo, Halo, Lit * 0.9, Power)
+                const Long = 1.05 * Unit * Flicker * math.max(Lit, 0.4)
+                ShowPicture(Item.Streak, At, 0.2 * Unit, Long, Near ? 0 : Lit * Flicker, Power, STREAK_EYE)
+                Item.Slit.Beam.Color = ColorSequence.new(WHITE:Lerp(PUPIL_COLOR, Clamp01(Lit)))
+                ShowPicture(Item.Slit, At, 0.06 * Unit, 0.12 * Unit, Near ? 0 : Shown, Power)
+                -- The two eyes' rings never alike
+                const Turn = (Frame + (Item.Side > 0 ? 1 : 0)) % ORBS.length + 1
+                for(const [i, Orb] of ipairs(Item.Orbs)) ShowPicture(Orb, At, 0.14 * Unit, 0.16 * Unit, Near and i == Turn ? Lit : 0, Power)
+            }
+        },
+        Remove: () => Face:Destroy(),
+    }
+}

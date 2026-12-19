@@ -1,0 +1,191 @@
+import type { SkillKeyType } from "../Classes/ClassConfig"
+import { SOULS, SOUL_KEYS, SoulOfKey } from "../SkillEffects/Asgore/UltTimeline"
+
+-- The pick of Asgore's Soul Ult, on the caster's screen alone: a circle for each soul, ringed in
+-- its colour, its number in the middle and a heart under it, and a bar of the time left. The
+-- number keys pick (Controller's AnswerKey, through Soul1 to Soul7), and so does a tap or a click
+-- on a circle. Shown over the cutscene (shared/UIs/CutsceneUI leaves it be)
+
+const Players = game:GetService("Players")
+const TweenService = game:GetService("TweenService")
+
+const GUI_NAME = "SoulChoice"
+const FADE_TIME = 0.25
+-- How long the pick stays shown once made, before it goes
+const PICKED_TIME = 0.5
+const NUMBER_FONT = Enum.Font.Arcade
+const HEART = "♥"
+
+type Button = { Key: SkillKeyType, Scale: UIScale, Stroke: UIStroke, Frame: TextButton, Labels: TextLabel[] }
+
+let Current: { Gui: ScreenGui, Group: CanvasGroup, Buttons: Button[], Closing: boolean } | nil = nil
+
+function Tween(Item: Instance, Time: number, Goal: { [string]: unknown }, Style: Enum.EasingStyle = Enum.EasingStyle.Quad) {
+    TweenService:Create(Item, TweenInfo.new(Time, Style, Enum.EasingDirection.Out), Goal as any):Play()
+}
+
+-- Takes it away (fading), if it is up
+export function CloseSoulChoice() {
+    const Open = Current
+    if(not Open or Open.Closing) return
+    Open.Closing = true
+    Tween(Open.Group, FADE_TIME, { GroupTransparency: 1 })
+    task.delay(FADE_TIME, () => {
+        Open.Gui:Destroy()
+        if(Current == Open) Current = nil
+    })
+}
+
+-- Key was picked: its circle grows, the others shrink and dim, and it goes a moment later
+export function SoulPicked(Key: SkillKeyType) {
+    const Open = Current
+    if(not Open or Open.Closing) return
+    for(const Button of Open.Buttons) {
+        const Chosen = Button.Key == Key
+        Tween(Button.Scale, 0.2, { Scale: Chosen ? 1.25 : 0.8 }, Enum.EasingStyle.Back)
+        if(not Chosen) {
+            Tween(Button.Stroke, 0.2, { Transparency: 0.7 })
+            for(const Label of Button.Labels) Tween(Label, 0.2, { TextTransparency: 0.7 })
+        }
+    }
+    task.delay(PICKED_TIME, () => {
+        if(Current == Open) CloseSoulChoice()
+    })
+}
+
+-- Shows the pick for Duration seconds. Answer sends a key, as a key press would: what a circle
+-- pressed calls
+export function OpenSoulChoice(Duration: number, Answer: (Key: SkillKeyType) => boolean) {
+    const Old = Current
+    if(Old) {
+        Old.Gui:Destroy()
+        Current = nil
+    }
+    const PlayerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if(not PlayerGui) return
+
+    const Gui = Instance.new("ScreenGui")
+    Gui.Name = GUI_NAME
+    Gui.ResetOnSpawn = false
+    Gui.IgnoreGuiInset = true
+    Gui.DisplayOrder = 60
+    Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    -- Over the cutscene's bottom bar
+    const Group = Instance.new("CanvasGroup")
+    Group.Name = "Group"
+    Group.AnchorPoint = Vector2.new(0.5, 1)
+    Group.Position = UDim2.fromScale(0.5, 0.86)
+    Group.Size = UDim2.fromScale(0.9, 0.2)
+    Group.BackgroundTransparency = 1
+    Group.GroupTransparency = 1
+    Group.Parent = Gui
+
+    const Title = Instance.new("TextLabel")
+    Title.Name = "Title"
+    Title.BackgroundTransparency = 1
+    Title.Size = UDim2.fromScale(1, 0.2)
+    Title.Font = NUMBER_FONT
+    Title.Text = "CHOOSE A SOUL"
+    Title.TextColor3 = Color3.new(1, 1, 1)
+    Title.TextScaled = true
+    Title.Parent = Group
+
+    const Row = Instance.new("Frame")
+    Row.Name = "Row"
+    Row.BackgroundTransparency = 1
+    Row.Position = UDim2.fromScale(0, 0.25)
+    Row.Size = UDim2.fromScale(1, 0.6)
+    Row.Parent = Group
+    const Layout = Instance.new("UIListLayout")
+    Layout.FillDirection = Enum.FillDirection.Horizontal
+    Layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    Layout.VerticalAlignment = Enum.VerticalAlignment.Center
+    Layout.SortOrder = Enum.SortOrder.LayoutOrder
+    Layout.Padding = UDim.new(0.015, 0)
+    Layout.Parent = Row
+
+    const Buttons: Button[] = []
+    for(const [Index, Soul] of ipairs(SOULS)) {
+        const Key = SOUL_KEYS[Index]
+        const Frame = Instance.new("TextButton")
+        Frame.Name = Soul.Name
+        Frame.LayoutOrder = Index
+        Frame.AutoButtonColor = false
+        Frame.Text = ""
+        Frame.SizeConstraint = Enum.SizeConstraint.RelativeYY
+        Frame.Size = UDim2.fromScale(1, 1)
+        Frame.BackgroundColor3 = Color3.new(0, 0, 0)
+        Frame.BackgroundTransparency = 0.25
+        Frame.Parent = Row
+        const Corner = Instance.new("UICorner")
+        Corner.CornerRadius = UDim.new(1, 0)
+        Corner.Parent = Frame
+        const Stroke = Instance.new("UIStroke")
+        Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        Stroke.Color = Soul.Color
+        Stroke.Thickness = 4
+        Stroke.Parent = Frame
+        const Scale = Instance.new("UIScale")
+        Scale.Parent = Frame
+
+        const Number = Instance.new("TextLabel")
+        Number.Name = "Number"
+        Number.BackgroundTransparency = 1
+        Number.AnchorPoint = Vector2.new(0.5, 0)
+        Number.Position = UDim2.fromScale(0.5, 0.12)
+        Number.Size = UDim2.fromScale(0.6, 0.42)
+        Number.Font = NUMBER_FONT
+        Number.Text = tostring(Index)
+        Number.TextColor3 = Color3.new(1, 1, 1)
+        Number.TextScaled = true
+        Number.Parent = Frame
+
+        const Heart = Instance.new("TextLabel")
+        Heart.Name = "Heart"
+        Heart.BackgroundTransparency = 1
+        Heart.AnchorPoint = Vector2.new(0.5, 0)
+        Heart.Position = UDim2.fromScale(0.5, 0.52)
+        Heart.Size = UDim2.fromScale(0.45, 0.34)
+        Heart.Font = Enum.Font.GothamBlack
+        Heart.Text = HEART
+        Heart.TextColor3 = Soul.Color
+        Heart.TextScaled = true
+        Heart.Parent = Frame
+
+        Frame.Activated:Connect(() => {
+            Answer(Key)
+        })
+        Buttons:push({ Key: Key, Scale: Scale, Stroke: Stroke, Frame: Frame, Labels: [Number, Heart] })
+    }
+
+    -- The time left, running down
+    const Track = Instance.new("Frame")
+    Track.Name = "Timer"
+    Track.AnchorPoint = Vector2.new(0.5, 1)
+    Track.Position = UDim2.fromScale(0.5, 1)
+    Track.Size = UDim2.fromScale(0.45, 0.05)
+    Track.BackgroundColor3 = Color3.new(0.15, 0.15, 0.15)
+    Track.BorderSizePixel = 0
+    Track.Parent = Group
+    const Bar = Instance.new("Frame")
+    Bar.Name = "Bar"
+    Bar.Size = UDim2.fromScale(1, 1)
+    Bar.BackgroundColor3 = Color3.new(1, 1, 1)
+    Bar.BorderSizePixel = 0
+    Bar.Parent = Track
+
+    Gui.Parent = PlayerGui
+    const Open = { Gui: Gui, Group: Group, Buttons: Buttons, Closing: false }
+    Current = Open
+    Tween(Group, FADE_TIME, { GroupTransparency: 0 })
+    TweenService:Create(Bar, TweenInfo.new(Duration, Enum.EasingStyle.Linear), { Size: UDim2.fromScale(0, 1) }):Play()
+    task.delay(Duration, () => {
+        if(Current == Open) CloseSoulChoice()
+    })
+}
+
+-- Whether Key is one of the pick's
+export function IsSoulKey(Key: SkillKeyType): boolean {
+    return SoulOfKey(Key) ~= nil
+}

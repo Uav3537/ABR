@@ -1,0 +1,38 @@
+-- GTFrisk's counter (Determination's fifth skill), shared by the server (server/Skills/
+-- GTFrisk/Counter), which moves and hits, and every client (shared/SkillEffects/
+-- GTFrisk/CounterEffect), which shows it. Its animations are animations/GTFriskCounterSetup's:
+-- the times and places here are that file's too, and change with it. Places are in the caster's
+-- root's space as the swing is caught (X right, Y up, Z back, at scale 1). Placeholders all, to
+-- be tuned by eye
+
+-- CounterDodge: stepped DODGE_SIDE studs right, seen there while its root stays put, until the
+-- counter's window is over (its DODGE_END)
+export const DODGE_SIDE = 3
+
+-- Where the swinger is put, facing the caster's root, under the black: its back just where the
+-- kick lands (the kicking foot, at the hit, is 0.35, -0.47, -3.54)
+export const SWINGER_AT = Vector3.new(-0.4, 0, -3)
+-- Where the caster ends, standing, turned half round to face back the way it came (its END_AT)
+export const END_AT = Vector3.new(1.9, 0, -5.4)
+-- Where the kick lands, for its burst
+export const KICK_POINT = Vector3.new(0.35, -0.47, -3.54)
+-- The way the one kicked is thrown: away from its back, back toward where the caster stood
+export const THROW_WAY = Vector3.new(-0.3, 0, 1).Unit
+
+-- CounterKick's own times (its PLANT_AT, KICK_HIT, KICK_END)
+const KICK_PLANT = 0.14
+const KICK_HIT = 0.95
+const KICK_END = 1.7
+
+-- Seconds from the catch: black until Swap (blinking clear for a moment, as Sans's), the kick
+-- played from Swap, the hit, the kick over (the caster moved to where it is seen) at KickEnd,
+-- and the camera given back at End
+const Swap = 0.5
+export const GTFriskCounterTimes = {
+    Swap: Swap,
+    -- The hand planted: the spin (slowed, as the camera closes in) from here to the hit
+    Plant: Swap + KICK_PLANT,
+    Hit: Swap + KICK_HIT,
+    KickEnd: Swap + KICK_END,
+    End: Swap + KICK_END + 0.3,
+}

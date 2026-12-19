@@ -1,0 +1,174 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { BlockUnbreakable } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { FootDepth, Knockback } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Warn } from "../../Combat/Warn"
+import { IsDead } from "../../Core/Entity"
+import { GroundHeight, HoldBody } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+import { AllowPush } from "../../Movement/Movement"
+import { MapParams } from "../GTGaster/Normal"
+import { XTFriskAnimation, XTFriskSound } from "./Animations"
+import { FindInBall, FlatFacing, HoldBefore, OWN_SCALE } from "./Catch"
+
+-- XTFrisk's Run (Normal, his third skill). Warned of over his head, he stands WINDUP, his knives
+-- lit, then runs straight ahead, the way he faces as he sets off (a lock turns him until then,
+-- nothing after), until he reaches someone, a wall, or the end of his STEPS:
+--   reached no one, he stops there and is let go MISS_RECOVER after;
+--   or the one reached, one only, is held before him for HOLD_TIME, then hit and sent flying the
+--   way he ran, and he is let go HIT_RECOVER after.
+-- It goes past a block as if there were none (an unbreakable one alone stops him, as reaching no
+-- one), and one with Dodge left is caught and sent flying too, as by DownSlam. Hit meanwhile, it is
+-- all called off. Times, places, damage and throw are the original's, seen live
+-- (observed/XTFrisk/Run and Run_Near); one only and past a block, the user's word on it too
+
+const WINDUP = 0.75
+-- The run: a step of STEP studs every STEP_EVERY (150 a second), STEPS of them (135 studs). Each
+-- step, from where it has got to, the ball of radius RADIUS REACH ahead is looked through
+const STEP = 5
+const STEP_EVERY = 1 / 30
+const STEPS = 27
+const REACH = 5
+const RADIUS = 5
+
+const MISS_RECOVER = 0.72
+-- The one reached is put this far before him, facing him
+const HOLD_AT = 4
+const HOLD_TIME = 0.22
+const HIT_RECOVER = 0.21
+-- The strike's animation, its speed: slower into someone
+const HIT_SPEED = 0.75
+const MISS_SPEED = 1
+
+-- 6 against Defense 150, where a swing deals 1.6. Its Defense counts (3.818 against 250)
+const HIT: DamageInfo = { Damage: 3.75, KR: false, BreakBlock: false, IgnoreBlock: true }
+-- The original's Vel 1.5 studs a frame, "Linear" for 0.25 to 0.31 s, then State 1.03
+const THROW: KnockbackInfo = { Strength: 90, AirTime: 0.29, SlideDivide: 1.03 }
+
+export function Run(Context: SkillContext) {
+    const Player = Context.Player
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = XTFriskAnimation(Phase, "Normal", "Run")
+    const DashAnim = XTFriskAnimation(Phase, "Normal", "RunDash")
+    const HitAnim = XTFriskAnimation(Phase, "Normal", "RunHit")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const Finish = () => {
+        -- Called off, whatever of it still plays goes; whole, it plays on to its own end
+        if(Watch.Interrupted()) {
+            const Playing: Animation[] = []
+            if(Anim) Playing:push(Anim)
+            if(DashAnim) Playing:push(DashAnim)
+            if(HitAnim) Playing:push(HitAnim)
+            StopAnimations(Character, Playing, 0.1)
+        }
+        if(Character.Parent ~= nil) FireAll("XTFriskKnivesGlow", Character, false)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+    -- What he ends it with, into someone or into nothing: the run's animation into the strike's
+    const Strike = (Speed: number) => {
+        if(DashAnim) StopAnimations(Character, [DashAnim], 0.1)
+        if(HitAnim) PlayAnimation(Character, HitAnim, Enum.AnimationPriority.Action2, 0.1, "Fade", "Restart", Speed)
+    }
+    const Slash = () => {
+        const Sound = XTFriskSound(Phase, "Normal", "Run")
+        if(Sound) PlaySound(Sound, Root)
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    FireAll("XTFriskKnivesGlow", Character, true)
+    const Warning = Warn(Character, WINDUP)
+    if(not WaitUnlessInterrupted(WINDUP, Watch) or Gone()) {
+        Warning.Cancel()
+        Finish()
+        return
+    }
+
+    -- His own client moves him (a player's character is simulated there), at one speed, as far as
+    -- the steps go; the steps here are where he is taken to be, at the height he is seen at
+    const Way = FlatFacing(Root)
+    const Start = Root.Position
+    const Length = STEP * Size
+    if(DashAnim) PlayAnimation(Character, DashAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    AllowPush(Player, Length * STEPS, STEP_EVERY * STEPS)
+    FireClient(Player, "Knockback", Start + Way * 1000, Way * (Length * STEPS), STEP_EVERY * STEPS, false, true)
+
+    const Walls = MapParams()
+    const BodyRadius = math.max(Root.Size.X, Root.Size.Z) / 2
+
+    let At = Start
+    let Reached: Model | nil = nil
+    const RanFrom = os.clock()
+    for(i = 0, STEPS) {
+        if(i > 0) {
+            if(not WaitUnlessInterrupted(math.max(RanFrom + i * STEP_EVERY - os.clock(), 0), Watch) or Gone()) break
+            -- A wall ends it, as it does the client's push
+            const Along = Start + Way * (Length * i)
+            const From = Vector3.new(At.X, Root.Position.Y, At.Z)
+            const Next = Vector3.new(Along.X, From.Y, Along.Z)
+            if(workspace:Raycast(From, Next - From + Way * BodyRadius, Walls)) break
+            At = Next
+        }
+        -- The last step only brings him to his end
+        if(i == STEPS) break
+        Reached = FindInBall(Character, CFrame.lookAt(At, At + Way), REACH * Size, RADIUS * Size, Context.Target)
+        if(Reached) break
+    }
+    FireClient(Player, "PushStop")
+    if(Watch.Interrupted() or Gone()) {
+        Finish()
+        return
+    }
+
+    const Victim = Reached
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or BlockUnbreakable(Victim)) {
+        Strike(MISS_SPEED)
+        Slash()
+        WaitUnlessInterrupted(MISS_RECOVER, Watch)
+        Finish()
+        return
+    }
+
+    -- Reached: he is held where the step put him, on the ground there rather than in it
+    const HeldCaster = HoldBody(Character, Root)
+    Watch.OnInterrupt(HeldCaster.Release)
+    const Ground = GroundHeight(At)
+    if(Ground ~= nil) At = Vector3.new(At.X, math.max(At.Y, Ground + FootDepth(Character, Root)), At.Z)
+    Root.CFrame = CFrame.lookAt(At, At + Way)
+    const ReleaseVictim = HoldBefore(Root, Way, HOLD_AT * Size, Victim, VictimRoot)
+    Strike(HIT_SPEED)
+
+    const Whole = WaitUnlessInterrupted(HOLD_TIME, Watch)
+    ReleaseVictim()
+    HeldCaster.Release()
+    if(not Whole or Gone()) {
+        Finish()
+        return
+    }
+    Slash()
+    if(Victim.Parent ~= nil and not IsDead(Victim)) {
+        const Result = Damage(Character, Victim, HIT)
+        if(not Result.Blocked) {
+            const HitSound = XTFriskSound(Phase, "Normal", "RunHit")
+            -- A miss is not heard as a hit
+            if(HitSound and not Result.Dodged) PlaySound(HitSound, VictimRoot)
+            Knockback(Victim, Way.X, 0, Way.Z, THROW)
+        }
+    }
+    WaitUnlessInterrupted(HIT_RECOVER, Watch)
+    Finish()
+}

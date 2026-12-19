@@ -1,0 +1,185 @@
+import { EffectsFolder } from "../../Common/Folders"
+import { InRange, Overlay, ShakeNear, Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { Lerp } from "../../Common/Math"
+
+-- GTFrisk's Hate1 as each client sees it (server/Skills/GTFrisk/Hate1): once the blade is
+-- in, a red light charging where it went in, swelling and brightening, red sparks drawn into it
+-- and the one stabbed glowing red, until it bursts: a flash of red light, a ball and a ring of
+-- it thrown out, and a shake. Its hits are the server's alone
+
+const RunService = game:GetService("RunService")
+const Debris = game:GetService("Debris")
+
+const RED = Color3.fromRGB(255, 0, 0)
+const DARK_RED = Color3.fromRGB(120, 0, 0)
+-- The charging light's core, from CORE_FROM to CORE_TO across, and its glow round it
+const CORE_FROM = 0.3
+const CORE_TO = 2.2
+const GLOW_SCALE = 2
+-- Its PointLight, brightening and reaching further as it charges
+const LIGHT_RANGE = [4, 16]
+const LIGHT_BRIGHTNESS = [1, 8]
+-- Sparks drawn into it: one every SPARK_EVERY, from SPARK_FROM away, over SPARK_TIME
+const SPARK_EVERY = 0.03
+const SPARK_FROM = 3.5
+const SPARK_TIME = 0.18
+-- The burst: its ball out to BURST_SIZE across and its ring to RING_SIZE, over BURST_TIME
+const BURST_SIZE = 12
+const RING_SIZE = 18
+const BURST_TIME = 0.35
+
+function Ball(Size: number, Color: Color3, Transparency: number, Material: Enum.Material = Enum.Material.Neon): Part {
+    const Part = Instance.new("Part")
+    Part.Shape = Enum.PartType.Ball
+    Part.Size = Vector3.one * Size
+    Part.Color = Color
+    Part.Material = Material
+    Part.Transparency = Transparency
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    return Part
+}
+
+-- A spark drawn from a random way round At into it, thinning as it goes
+function Spark(At: Vector3, Rng: Random) {
+    const Way = Vector3.new(Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1))
+    if(Way.Magnitude < 1e-3) return
+    const From = At + Way.Unit * SPARK_FROM * Rng:NextNumber(0.7, 1.2)
+    const Part = Instance.new("Part")
+    Part.Size = Vector3.new(0.12, 0.12, 1.2)
+    Part.Color = RED
+    Part.Material = Enum.Material.Neon
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.CFrame = CFrame.lookAt(From, At)
+    Part.Parent = EffectsFolder
+    Tween(Part, SPARK_TIME, { CFrame: CFrame.lookAt(At, At + (At - From)), Size: Vector3.new(0.04, 0.04, 0.4), Transparency: 0.5 }, Enum.EasingStyle.Quad)
+    Debris:AddItem(Part, SPARK_TIME)
+}
+
+-- The red light charging at At (in the one stabbed, Victim) from StartedAt (GetServerTimeNow: a
+-- late packet only shortens it) for ChargeTime. Id is what the server calls it off by (the
+-- caster interrupted): it goes out at once. The burst is the server's to send (PlayHate1Burst)
+export function PlayHate1Charge(Id: number, Victim: Model, At: Vector3, StartedAt: number, ChargeTime: number) {
+    if(not InRange(At)) return
+    const Left = ChargeTime - (workspace:GetServerTimeNow() - StartedAt)
+    if(Left <= 0) return
+    Overlay(Victim, Left, 0.6, RED, "Hate1Glow", 0.1)
+
+    const Core = Ball(CORE_FROM, RED, 0.5)
+    Core.CFrame = CFrame.new(At)
+    const Glow = Ball(CORE_FROM * GLOW_SCALE, DARK_RED, 0.85, Enum.Material.ForceField)
+    Glow.CFrame = CFrame.new(At)
+    const Light = Instance.new("PointLight")
+    Light.Color = RED
+    Light.Range = LIGHT_RANGE[1]
+    Light.Brightness = LIGHT_BRIGHTNESS[1]
+    Light.Parent = Core
+    Core.Parent = EffectsFolder
+    Glow.Parent = EffectsFolder
+
+    const Rng = Random.new()
+    let SinceSpark = 0
+    let Done = false
+    let Step: RBXScriptConnection | nil = nil
+    const Stop = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        Step?:Disconnect()
+        Core:Destroy()
+        Glow:Destroy()
+        Victim:FindFirstChild("Hate1Glow")?:Destroy()
+    }
+    OnCancel(Id, Stop)
+    Step = RunService.Heartbeat:Connect((Delta) => {
+        const Alpha = math.clamp(1 - (ChargeTime - (workspace:GetServerTimeNow() - StartedAt)) / ChargeTime, 0, 1)
+        if(Alpha >= 1) {
+            Stop()
+            return
+        }
+        -- Swelling faster toward the end, with a throb
+        const Eased = Alpha * Alpha
+        const Throb = 1 + 0.12 * math.sin(Alpha * 40)
+        const Size = Lerp(CORE_FROM, CORE_TO, Eased) * Throb
+        Core.Size = Vector3.one * Size
+        Core.Transparency = Lerp(0.5, 0, Alpha)
+        Glow.Size = Vector3.one * Size * GLOW_SCALE
+        Glow.Transparency = Lerp(0.85, 0.4, Alpha)
+        Light.Range = Lerp(LIGHT_RANGE[1], LIGHT_RANGE[2], Eased)
+        Light.Brightness = Lerp(LIGHT_BRIGHTNESS[1], LIGHT_BRIGHTNESS[2], Eased)
+        SinceSpark += Delta
+        while(SinceSpark >= SPARK_EVERY) {
+            SinceSpark -= SPARK_EVERY
+            Spark(At, Rng)
+        }
+    })
+}
+
+-- The red light bursting at At: a flash, a ball and a ring of it thrown out, and a shake
+export function PlayHate1Burst(At: Vector3) {
+    if(not InRange(At)) return
+    const Core = Ball(CORE_TO, RED, 0)
+    Core.CFrame = CFrame.new(At)
+    const Light = Instance.new("PointLight")
+    Light.Color = RED
+    Light.Range = 24
+    Light.Brightness = 12
+    Light.Parent = Core
+    Core.Parent = EffectsFolder
+    Tween(Core, BURST_TIME, { Size: Vector3.one * BURST_SIZE, Transparency: 1 }, Enum.EasingStyle.Quart)
+    Tween(Light, BURST_TIME, { Brightness: 0, Range: 8 }, Enum.EasingStyle.Quad)
+    Debris:AddItem(Core, BURST_TIME)
+
+    const Shell = Ball(CORE_TO * 1.5, DARK_RED, 0.3, Enum.Material.ForceField)
+    Shell.CFrame = CFrame.new(At)
+    Shell.Parent = EffectsFolder
+    Tween(Shell, BURST_TIME * 1.3, { Size: Vector3.one * BURST_SIZE * 1.4, Transparency: 1 }, Enum.EasingStyle.Quart)
+    Debris:AddItem(Shell, BURST_TIME * 1.3)
+
+    const Ring = Instance.new("Part")
+    Ring.Shape = Enum.PartType.Cylinder
+    Ring.Size = Vector3.new(0.2, CORE_TO, CORE_TO)
+    Ring.Color = RED
+    Ring.Material = Enum.Material.Neon
+    Ring.Transparency = 0.2
+    Ring.Anchored = true
+    Ring.CanCollide = false
+    Ring.CanQuery = false
+    Ring.CanTouch = false
+    Ring.CastShadow = false
+    -- Lying flat: a cylinder's axis is its X
+    Ring.CFrame = CFrame.new(At) * CFrame.Angles(0, 0, math.pi / 2)
+    Ring.Parent = EffectsFolder
+    Tween(Ring, BURST_TIME, { Size: Vector3.new(0.05, RING_SIZE, RING_SIZE), Transparency: 1 }, Enum.EasingStyle.Quart)
+    Debris:AddItem(Ring, BURST_TIME)
+
+    const Rng = Random.new()
+    for(_ = 1, 14) {
+        const Way = Vector3.new(Rng:NextNumber(-1, 1), Rng:NextNumber(-0.4, 1), Rng:NextNumber(-1, 1))
+        if(Way.Magnitude < 1e-3) continue
+        const Shard = Instance.new("Part")
+        Shard.Size = Vector3.new(0.2, 0.2, 1.6)
+        Shard.Color = RED
+        Shard.Material = Enum.Material.Neon
+        Shard.Anchored = true
+        Shard.CanCollide = false
+        Shard.CanQuery = false
+        Shard.CanTouch = false
+        Shard.CastShadow = false
+        Shard.CFrame = CFrame.lookAt(At, At + Way)
+        Shard.Parent = EffectsFolder
+        const To = At + Way.Unit * Rng:NextNumber(5, 9)
+        Tween(Shard, BURST_TIME, { CFrame: CFrame.lookAt(To, To + Way), Size: Vector3.new(0.05, 0.05, 0.4), Transparency: 1 }, Enum.EasingStyle.Quad)
+        Debris:AddItem(Shard, BURST_TIME)
+    }
+
+    ShakeNear(At, 40, 7, 10, 0.05, 0.6, Vector3.new(0.2, 0.2, 0.2), Vector3.new(0.3, 0.4, 0.3))
+}

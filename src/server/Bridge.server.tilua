@@ -1,0 +1,21 @@
+import { bridge } from "bridge"
+import { ServerHandler } from "./Handler"
+import { Dispatch, Entry } from "../shared/Network/Handler"
+import { BridgeReason, Punish } from "./Movement/Punish"
+
+
+-- Replaces the bridge's own ban, so every punishment goes through Punish
+bridge.onBreach((Player: Player, Reason: string) => {
+    const Type = BridgeReason(Reason)
+    -- The bridge's own words only for a breach the table doesn't name yet
+    Punish(Player, Type, Type == "BridgeUnknown" and Reason or nil)
+})
+
+for(const [Name, Handler] of pairs(ServerHandler as { [string]: Entry })) {
+    bridge.onServer(Name, (Player: Player, ...Args: any[]) => {
+        try {
+            Dispatch(Handler, Args, Player)
+        } catch (e) {
+        }
+    }, Handler.Options)
+}

@@ -1,0 +1,20 @@
+import type { GTFriskConfig } from "../../../shared/Classes/Configs/GTFrisk"
+import type { ClassSkillHandlers } from "../Skills"
+import { SlashBig } from "./SlashBig"
+import { SlashSpam } from "./SlashSpam"
+import { SlashFunny } from "./SlashFunny"
+import { GroundFunny } from "./GroundFunny"
+import { Counter } from "./Counter"
+import { Hate1 } from "./Hate1"
+import { Hate2 } from "./Hate2"
+import { Hate3 } from "./Hate3"
+import { Explosion } from "./Explosion"
+
+-- GTFrisk's skills on the server, one per phase of GTFriskConfig: each page by its name, holding
+-- one handler per skill in the order the page lists them. Both phases have the original's
+-- Determination page, its Ult Explosion as the original's sixth; the second has Hate too (its
+-- third, Hate3, an Ult; locked until his Health is low, by its Config). Their skills are added one by one
+export const GTFriskSkills = [
+    { Determination: [SlashBig, SlashSpam, SlashFunny, GroundFunny, Counter, Explosion] },
+    { Determination: [SlashBig, SlashSpam, SlashFunny, GroundFunny, Counter, Explosion], Hate: [Hate1, Hate2, Hate3] },
+] as const satisfies ClassSkillHandlers<typeof GTFriskConfig>

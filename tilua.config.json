@@ -1,0 +1,12 @@
+{
+    "types": [
+        "roblox",
+        "guard"
+    ],
+    "output": "files",
+    "rootDir": "src",
+    "sourceMap": ".tilua/sourcemap.json",
+    "outDir": "out",
+    "indent": 4,
+    "treeShaking": true
+}

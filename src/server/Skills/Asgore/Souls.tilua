@@ -1,0 +1,14 @@
+import { SoulUlt } from "./Ult"
+
+-- Asgore's Souls page, on the server: the Soul Ult (server/Skills/Asgore/Ult) once a soul, in
+-- SOULS' order (shared/SkillEffects/Asgore/UltTimeline): each goes straight to its own soul,
+-- with no pick. Used, it puts the rest of the page on cooldown too (its Config's PageCooldown)
+export const Souls = [
+    SoulUlt(1),
+    SoulUlt(2),
+    SoulUlt(3),
+    SoulUlt(4),
+    SoulUlt(5),
+    SoulUlt(6),
+    SoulUlt(7),
+] as const

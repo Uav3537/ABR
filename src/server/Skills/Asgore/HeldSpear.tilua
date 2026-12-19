@@ -1,0 +1,70 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- The spear Asgore holds, as the original's: a Model "Spear" of Main, the Spear mesh and the
+-- Motor between them, in the character, its Main jointed to the right arm by a Motor6D, so his
+-- animations move it. Assets.Models.Asgore.Spear is that Model, or the mesh alone, which the
+-- rest is built round as the original's is. A thrown spear takes its place in the hand
+-- on every client (shared/SkillEffects/Asgore/SpearEffect)
+
+export const HELD_SPEAR_NAME = "Spear"
+
+-- The original's Main.Motor, from Main to the mesh (its Asgore dummy's, the same)
+const MOTOR_C0 = CFrame.new(-0.0861816406, -0.954280853, -0.162963867, -8.10623169e-05, 8.10623169e-05, 1, -1, 8.10623169e-05, -8.10623169e-05, -8.10623169e-05, -1, 8.10623169e-05)
+const MOTOR_C1 = CFrame.new(0.0042052269, 0.00997924712, 0.0536956787, -1, 0, 0, 0, 1, 0, 0, 0, -1)
+
+-- The whole held spear from Template: as it is, a Model, or built round the mesh alone
+function Build(Template: Instance): Model | nil {
+    if(Template:IsA("Model")) return Template:Clone()
+    if(not Template:IsA("BasePart")) return nil
+    const Spear = Instance.new("Model")
+    Spear.Name = HELD_SPEAR_NAME
+    const Main = Instance.new("Part")
+    Main.Name = "Main"
+    Main.Size = Vector3.new(1, 2, 1)
+    Main.Transparency = 1
+    Main.Parent = Spear
+    const Mesh = Template:Clone()
+    Mesh.Name = "Spear"
+    Mesh.Parent = Spear
+    const Motor = Instance.new("Motor6D")
+    Motor.Name = "Motor"
+    Motor.Part0 = Main
+    Motor.Part1 = Mesh
+    Motor.C0 = MOTOR_C0
+    Motor.C1 = MOTOR_C1
+    Motor.Parent = Main
+    Spear.PrimaryPart = Main
+    return Spear
+}
+
+-- Puts the held spear in Character, once. Until Studio has the model, it holds none
+export function AttachHeldSpear(Character: Model) {
+    if(Character:FindFirstChild(HELD_SPEAR_NAME)) return
+    const Models: Instance = AssetModels
+    const Template: Instance | nil = Models:FindFirstChild("Asgore")?:FindFirstChild(HELD_SPEAR_NAME)
+    if(not Template) return
+    const Arm: Instance | nil = Character:FindFirstChild("Right Arm") ?? Character:FindFirstChild("RightHand")
+    if(not Arm or not Arm:IsA("BasePart")) return
+    const Spear = Build(Template)
+    if(not Spear) return
+    const Main: Instance | nil = Spear:FindFirstChild("Main")
+    if(not Main or not Main:IsA("BasePart")) {
+        Spear:Destroy()
+        return
+    }
+    for(const [_, Part] of ipairs(Spear:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = false
+        Part.Massless = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+    }
+    Main.CFrame = Arm.CFrame
+    -- As the original's: Right Arm.Motor6D, from the arm to Main, both at nothing
+    const Joint = Instance.new("Motor6D")
+    Joint.Part0 = Arm
+    Joint.Part1 = Main
+    Joint.Parent = Arm
+    Spear.Parent = Character
+}

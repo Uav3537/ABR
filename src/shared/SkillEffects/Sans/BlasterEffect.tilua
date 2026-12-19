@@ -1,0 +1,401 @@
+import { MovesFolder } from "../../Common/Folders"
+import { PlaySound } from "../../Common/Sound"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { BeamAxis, ResizeBeam, StretchAttachment } from "./BlasterBeam"
+import { ClassFolder, AssetModels } from "../../Common/AssetFolders"
+
+-- Sans's Blaster as each client sees it. The server only says where it is and when: the model
+-- is cloned and moved here, every frame, so it moves smoothly. Its hits are the server's alone
+-- (server/Skills/Sans/Blaster), which keeps its own hitbox where this one's beam is
+
+const RunService = game:GetService("RunService")
+
+-- Coming in: from this far behind and above where it stops, turning this far as it comes
+const APPEAR_TIME = 0.3
+const APPEAR_BACK = 14
+const APPEAR_UP = 6
+const APPEAR_ROLL = math.rad(5)
+-- The jaws open over this, once it is in place, and how far they drop
+const JAW_OPEN_TIME = 0.25
+const JAW_OPEN_ANGLE = math.rad(32)
+-- Shakes this many studs while it charges, more as it nears firing
+const CHARGE_SHAKE = 0.35
+-- Firing: knocked back this far, coming forward again over the beam's time
+const RECOIL = 3
+-- The beam widens to full over this, and pulses by this share of its width
+const BEAM_GROW_TIME = 0.08
+const BEAM_PULSE = 0.12
+const BEAM_PULSE_SPEED = 25
+-- Going: drifts back this far while it fades
+const FADE_BACK = 8
+-- The beam Part is the server's hitbox shape (red, half clear): only its Beams and particles show
+const SHOW_BEAM_PART = false
+-- The glow goes over this once the beam starts to fade. A spike comes every GLOW_SPIKE_EVERY,
+-- stretches and fades over GLOW_SPIKE_TIME, and is gone at GLOW_SPIKE_LIFE (ABL's tweens)
+const GLOW_FADE_TIME = 0.2
+const GLOW_SPIKE_EVERY = 0.1
+const GLOW_SPIKE_TIME = 0.75
+const GLOW_SPIKE_LIFE = 1
+
+const Template = AssetModels:WaitForChild("Sans"):WaitForChild<Model>("Blaster")
+-- The beam's glow (as ABL's): long spheres and balls from Ball, the spikes at the mouth from Spike
+const EffectModels = AssetModels:WaitForChild("Effects")
+const GlowBall = EffectModels:WaitForChild<BasePart>("Ball")
+const GlowSpike = EffectModels:WaitForChild<BasePart>("Spike")
+-- Played from the Blaster as it comes, charges and fires
+const SansSounds = ClassFolder("Sounds", "Sans"):WaitForChild("Blasters")
+const BlingSound = SansSounds:WaitForChild<Sound>("Bling")
+const ChargeSound = SansSounds:WaitForChild<Sound>("Charge")
+const FireSound = SansSounds:WaitForChild<Sound>("Fire")
+
+-- Without a Pitch (BlasterOptions), the charge sound's pitch (PlaybackSpeed) goes by how long
+-- the charge is: higher the shorter it is, lower the longer, CHARGE_PITCH_TIME's charge at 1,
+-- kept to CHARGE_PITCH
+const CHARGE_PITCH_TIME = 1
+const CHARGE_PITCH = [0.8, 1.3]
+function ChargePitch(ChargeTime: number): number {
+    return math.clamp(CHARGE_PITCH_TIME / math.max(ChargeTime, 1e-3), CHARGE_PITCH[1], CHARGE_PITCH[2])
+}
+
+-- 0 to 1 as Time goes from Start over Length, eased out
+function Progress(Time: number, Start: number, Length: number): number {
+    if(Length <= 0) return Time >= Start ? 1 : 0
+    const Alpha = math.clamp((Time - Start) / Length, 0, 1)
+    return 1 - (1 - Alpha) ^ 3
+}
+
+-- 0 to 1 as Time goes from Start over Length, eased as a default TweenInfo (Quad, Out)
+function Progress2(Time: number, Start: number, Length: number): number {
+    if(Length <= 0) return Time >= Start ? 1 : 0
+    const Alpha = math.clamp((Time - Start) / Length, 0, 1)
+    return 1 - (1 - Alpha) ^ 2
+}
+
+-- Where the head starts as it comes in: the first pose of the model's own AnimSaves
+function GetHeadStartPose(Model: Model): CFrame {
+    const Keyframes = Model:FindFirstChild("AnimSaves")?:FindFirstChildOfClass("KeyframeSequence")
+    if(not Keyframes) return CFrame.identity
+    let First: Keyframe | nil = nil
+    for(const [_, Child] of ipairs(Keyframes:GetChildren())) {
+        if(Child:IsA("Keyframe") and (not First or Child.Time < First.Time)) First = Child
+    }
+    const Pose = First?:FindFirstChild("HumanoidRootPart", true)?:FindFirstChild("Head")
+    return Pose and Pose:IsA("Pose") ? Pose.CFrame : CFrame.identity
+}
+
+-- What a Blaster played by a client's own cutscene (Blaster4Cutscene) can change. Left out, it
+-- goes as one the server sent
+export type BlasterOptions = {
+    -- Seconds since it started, in place of the server's clock: a cutscene's, which can slow down
+    Clock?: () => number,
+    -- Where it stands at each of those seconds, looking where it fires, in place of Face
+    Path?: (Time: number) => CFrame,
+    -- Makes no sound of its own: one of many, which the cutscene sounds for
+    Quiet?: boolean,
+    -- Called each frame once it has moved, with where its root is
+    OnStep?: (Root: CFrame) => void,
+    -- The beam shoots out from the mouth instead of being there at once: Distance studs in
+    -- Time seconds, and on at that speed to its whole Length
+    Travel?: { Distance: number, Time: number },
+    -- When it starts to charge (its charge sound, its glow, its shake, its jaws opening), in its
+    -- own seconds: left out, as it appears. Until then it only hangs there
+    ChargeAt?: number,
+    -- The charge and fire sounds' PlaybackSpeed, as each skill says (server/Skills/Sans/Blaster).
+    -- Left out, the charge's goes by its length (ChargePitch) and the fire's is the template's
+    Pitch?: number,
+}
+
+-- Face is where it stops, looking where it fires, and Size its scale. StartedAt is when the server started it, in
+-- GetServerTimeNow, so a late packet only skips the start. The times are the server's, and so
+-- is Length, how far the beam reaches from the mouth (server/Skills/Sans/Blaster, shared/SkillEffects/Sans/BlasterBeam).
+-- Gives back the model it moves, until it goes
+export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: number, ChargeTime: number, FireTime: number, FadeTime: number, Length: number, Options?: BlasterOptions): Model | nil {
+    const Clock = Options?.Clock ?? (() => workspace:GetServerTimeNow() - StartedAt)
+    const Path = Options?.Path
+    const Quiet = Options?.Quiet ?? false
+    const OnStep = Options?.OnStep
+    const Travel = Options?.Travel
+    const Pitch = Options?.Pitch
+    const ChargeFrom = math.max(Options?.ChargeAt ?? 0, 0)
+    -- Its glow, shake and jaws wait for it to be in place as well
+    const ChargeShown = math.max(ChargeFrom, APPEAR_TIME)
+    const Model = Template:Clone()
+    -- First, so everything read from it below is at its scale; the motion's distances go with it
+    if(Size > 0 and Size ~= 1) Model:ScaleTo(Size)
+    const Root = (Model.PrimaryPart ?? Model:FindFirstChild("HumanoidRootPart")) as BasePart | nil
+    const Beam = Model:FindFirstChild("Part") as BasePart | nil
+    if(not Root or not Beam) {
+        Model:Destroy()
+        return nil
+    }
+    const Head = Model:FindFirstChild("Head")
+    const HeadMotor = Root:FindFirstChild("Motor") as Motor6D | nil
+    const Jaws = [Head?:FindFirstChild("Jaws1"), Head?:FindFirstChild("Jaws2")]
+    const Light = Root:FindFirstChildOfClass("SpotLight")
+    const HeadStart = GetHeadStartPose(Model)
+    -- The beam made as long as the server says, its mouth where it was, and what is in it
+    -- (where the Beams run between, where the particles come from) as far along it as before
+    const BeamFrom = Root.CFrame:ToObjectSpace(Beam.CFrame)
+    const BeamSize = Beam.Size
+    const Along = BeamAxis(BeamFrom, BeamSize)
+    const Attachments: { Item: Attachment, Position: Vector3 }[] = []
+    for(const [_, Child] of ipairs(Beam:GetChildren())) {
+        if(Child:IsA("Attachment")) Attachments:push({ Item: Child, Position: Child.Position })
+    }
+    let BeamOffset = BeamFrom
+    let BeamShown = -1
+    -- Makes the beam To long from its mouth
+    const SetBeamLength = (To: number) => {
+        const Long = math.max(To, 0.05)
+        if(math.abs(Long - BeamShown) < 1e-3) return
+        BeamShown = Long
+        const Sized = ResizeBeam(BeamFrom, BeamSize, Along.Axis, Along.Length, Long)
+        Beam.Size = Sized.Size
+        BeamOffset = Sized.Offset
+        for(const Entry of Attachments) Entry.Item.Position = StretchAttachment(Entry.Position, Along.Axis, Along.Length, Long)
+    }
+    SetBeamLength(Travel ? 0 : Length)
+
+    -- The beam's glow, as the original draws it (seen in the live ABL game): a white core in a
+    -- half clear shell of the Orb2's colour, both long spheres from the mouth to where the beam
+    -- ends; a white ball in a coloured one at the mouth; and every GLOW_SPIKE_EVERY a whitened
+    -- Spike at the mouth, stretching forward as it fades. All of it follows the root and is
+    -- sized by the beam's width (Width): ABL's Blast1 is Width 10, the mouth 6.4 from the root
+    const AlongMask = Vector3.new(math.abs(Along.Axis.X), math.abs(Along.Axis.Y), math.abs(Along.Axis.Z))
+    let Width = math.huge
+    if(AlongMask.X < 0.5) Width = math.min(Width, BeamSize.X)
+    if(AlongMask.Y < 0.5) Width = math.min(Width, BeamSize.Y)
+    if(AlongMask.Z < 0.5) Width = math.min(Width, BeamSize.Z)
+    if(Width == math.huge) Width = 10
+    -- ABL's scale over 10: everything below is in it
+    const Unit = Width * 0.08
+    const GlowMouth = 8 * Unit
+    const Wobble = Width / 10
+    const Orb2 = Model:FindFirstChild("Orb2")
+    const GlowColor = Orb2 and Orb2:IsA("BasePart") ? Orb2.Color : Color3.new(0, 1, 1)
+    const SpikeColor = Color3.new(math.min(GlowColor.R + 0.5, 1), math.min(GlowColor.G + 0.5, 1), math.min(GlowColor.B + 0.5, 1))
+    const MakeGlow = (From: BasePart, Color: Color3, Transparency: number): BasePart => {
+        const Part = From:Clone()
+        Part.Anchored = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.CastShadow = false
+        Part.Material = Enum.Material.Neon
+        Part.Color = Color
+        Part.Transparency = Transparency
+        Part.Parent = MovesFolder
+        return Part
+    }
+    type Glow = { Core: BasePart, Shell: BasePart, MouthCore: BasePart, MouthShell: BasePart }
+    let Glows: Glow | nil = nil
+    type Spike = { Part: BasePart, Born: number, Roll: CFrame }
+    let Spikes: Spike[] = []
+    let NextSpike = 0
+    const ShowGlow = (At: CFrame, Time: number, Firing: boolean, Fade: number) => {
+        if(not Glows) {
+            Glows = {
+                Shell: MakeGlow(GlowBall, GlowColor, 0.5),
+                Core: MakeGlow(GlowBall, Color3.new(1, 1, 1), 0),
+                MouthShell: MakeGlow(GlowBall, GlowColor, 0.5),
+                MouthCore: MakeGlow(GlowBall, Color3.new(1, 1, 1), 0),
+            }
+            NextSpike = Time
+        }
+        const G = Glows as Glow
+        const Wave = Time * 25
+        -- From the mouth to the beam's far end
+        const Reach = -(BeamOffset * CFrame.new(Along.Axis * BeamShown / 2)).Position.Z
+        const Long = math.max(Reach - GlowMouth, 0)
+        const Thick = (Width * 0.7 + math.cos(Wave) * Wobble) * (1 - Fade)
+        const Body = At * CFrame.new(0, 0, -GlowMouth - Long / 2)
+        G.Shell.Size = Vector3.new(Thick, Thick, Long)
+        G.Shell.CFrame = Body
+        G.Shell.Transparency = math.lerp(0.5, 1, Fade)
+        G.Core.Size = Vector3.new(Thick, Thick, Long) * 0.95
+        G.Core.CFrame = Body
+        G.Core.Transparency = Fade
+        const Ball = (GlowMouth + math.cos(Wave + 1) / 2 * Wobble) * (1 - Fade)
+        const Mouth = At * CFrame.new(0, 0, -GlowMouth)
+        G.MouthShell.Size = Vector3.one * Ball
+        G.MouthShell.CFrame = Mouth
+        G.MouthShell.Transparency = math.lerp(0.5, 1, Fade)
+        G.MouthCore.Size = Vector3.one * Ball * 0.9
+        G.MouthCore.CFrame = Mouth
+        G.MouthCore.Transparency = Fade
+
+        while(Firing and Time >= NextSpike) {
+            Spikes:push({ Part: MakeGlow(GlowSpike, SpikeColor, 0.01), Born: NextSpike, Roll: CFrame.Angles(0, 0, math.rad(math.random(-180, 180))) })
+            NextSpike = math.max(NextSpike + GLOW_SPIKE_EVERY, Time - GLOW_SPIKE_EVERY)
+        }
+        const Kept: Spike[] = []
+        for(const Spike of Spikes) {
+            if(Time - Spike.Born >= GLOW_SPIKE_LIFE) {
+                Spike.Part:Destroy()
+                continue
+            }
+            const Grown = Progress2(Time, Spike.Born, GLOW_SPIKE_TIME)
+            const Across = 20 * Unit * (1 - Grown) * (1 - Fade)
+            const Length = math.lerp(10 * Unit, 35 * Unit, Grown)
+            Spike.Part.Size = Vector3.new(Across, Across, Length)
+            Spike.Part.Transparency = math.lerp(math.lerp(0.01, 1, Grown), 1, Fade)
+            Spike.Part.CFrame = At * CFrame.new(0, 0, -GlowMouth - Length / 2) * CFrame.Angles(0, math.pi, 0) * Spike.Roll
+            Kept:push(Spike)
+        }
+        Spikes = Kept
+    }
+    const ClearGlow = () => {
+        if(Glows) {
+            Glows.Core:Destroy()
+            Glows.Shell:Destroy()
+            Glows.MouthCore:Destroy()
+            Glows.MouthShell:Destroy()
+            Glows = nil
+        }
+        for(const Spike of Spikes) Spike.Part:Destroy()
+        Spikes = []
+    }
+
+    -- What each part looks like when fully there, faded from and back to clear
+    const Looks: { Part: BasePart, Transparency: number }[] = []
+    for(const [_, Part] of ipairs(Model:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        if(Part ~= Beam) Looks:push({ Part: Part, Transparency: Part.Transparency })
+    }
+    -- The beam's own look, kept out until it fires
+    const BeamWidths: { Beam: Beam, Width0: number, Width1: number }[] = []
+    const BeamParticles: ParticleEmitter[] = []
+    for(const [_, Child] of ipairs(Beam:GetDescendants())) {
+        if(Child:IsA("Beam")) BeamWidths:push({ Beam: Child, Width0: Child.Width0, Width1: Child.Width1 })
+        if(Child:IsA("ParticleEmitter")) BeamParticles:push(Child)
+    }
+    if(not SHOW_BEAM_PART) Beam.Transparency = 1
+    Beam.Anchored = true
+    Beam.Parent = nil
+    const ChargeParticles: ParticleEmitter[] = []
+    const Orb = Model:FindFirstChild("Orb")
+    if(Orb) {
+        for(const [_, Child] of ipairs(Orb:GetDescendants())) {
+            if(Child:IsA("ParticleEmitter")) ChargeParticles:push(Child)
+        }
+    }
+    if(Light) Light.Enabled = false
+
+    Root.Anchored = true
+    Model:PivotTo((Path ? Path(math.max(Clock(), 0)) : Face) * Root.CFrame:ToObjectSpace(Model:GetPivot()))
+    Model.Parent = MovesFolder
+
+    let FireAt = ChargeTime
+    let FadeAt = ChargeTime + FireTime
+    let EndAt = FadeAt + FadeTime
+    let Charge: Sound | nil = nil
+    let ChargeHeard = false
+    -- Called off (its caster interrupted): it goes from now, as it would at the end of its beam,
+    -- and, still charging, never fires
+    OnCancel(Id, () => {
+        const Now = Clock()
+        if(Now >= FadeAt) return
+        if(Now < FireAt) FireAt = math.huge
+        FadeAt = Now
+        EndAt = FadeAt + FadeTime
+        Charge?:Stop()
+    })
+    -- Once each, as the time passes it
+    let Stage = 0
+
+    const Step = () => {
+        const Time = Clock()
+
+        if(Stage < 1) {
+            Stage = 1
+            if(not Quiet) PlaySound(BlingSound, Root.Position)
+            Head?:FindFirstChildOfClass("ParticleEmitter")?:Emit(10)
+        }
+        -- From the moment it starts to charge (as it appears, unless told otherwise): it runs on
+        -- over the firing if it is longer than the charge. A late packet joins it partway
+        if(not ChargeHeard and Time >= ChargeFrom) {
+            ChargeHeard = true
+            if(Time < FireAt and not Quiet) Charge = PlaySound(ChargeSound, Root.Position, math.max(Time - ChargeFrom, 0), Pitch ?? ChargePitch(FireAt - ChargeFrom))
+        }
+        if(Stage < 2 and Time >= ChargeShown) {
+            Stage = 2
+            for(const Particles of ChargeParticles) Particles.Enabled = true
+        }
+        if(Stage < 3 and Time >= FireAt) {
+            Stage = 3
+            if(not Quiet) PlaySound(FireSound, Root.Position, 0, Pitch)
+            for(const Particles of ChargeParticles) Particles.Enabled = false
+            Beam.Parent = Model
+            if(Light) Light.Enabled = true
+        }
+        if(Stage < 4 and Time >= FadeAt) {
+            Stage = 4
+            for(const Particles of BeamParticles) Particles.Enabled = false
+            -- Called off while charging, it never fired: its charge stops here
+            for(const Particles of ChargeParticles) Particles.Enabled = false
+        }
+
+        -- Where it is: coming in, shaking as it charges, knocked back by the beam, drifting off
+        const In = Progress(Time, 0, APPEAR_TIME)
+        let Offset = CFrame.new(0, APPEAR_UP * Size * (1 - In), APPEAR_BACK * Size * (1 - In)) * CFrame.Angles(0, 0, APPEAR_ROLL * (1 - In))
+        if(Time >= ChargeShown and Time < FireAt) {
+            const Shake = CHARGE_SHAKE * Size * math.clamp((Time - ChargeShown) / math.max(FireAt - ChargeShown, 1e-3), 0, 1)
+            Offset = Offset * CFrame.new(math.lerp(-Shake, Shake, math.random()), math.lerp(-Shake, Shake, math.random()), 0)
+        }
+        if(Time >= FireAt and Time < FadeAt) {
+            Offset = Offset * CFrame.new(0, 0, RECOIL * Size * (1 - Progress(Time, FireAt, FireTime)))
+        }
+        const Out = Progress(Time, FadeAt, FadeTime)
+        Offset = Offset * CFrame.new(0, 0, FADE_BACK * Size * Out)
+        const RootAt = (Path ? Path(Time) : Face) * Offset
+        if(Travel and Stage >= 3) {
+            const Speed = Travel.Distance / math.max(Travel.Time, 1e-3)
+            SetBeamLength(math.min(Length, Speed * (Time - FireAt)))
+        }
+        Root.CFrame = RootAt
+        Beam.CFrame = RootAt * BeamOffset
+        if(Stage >= 3) ShowGlow(RootAt, Time, Stage == 3, Stage >= 4 ? Progress2(Time, FadeAt, GLOW_FADE_TIME) : 0)
+
+        -- How much of it shows: fading in as it comes, out as it goes
+        const Shown = In * (1 - Out)
+        for(const Look of Looks) {
+            Look.Part.Transparency = math.lerp(1, Look.Transparency, Shown)
+        }
+
+        -- The head settles from its first pose; the jaws open to fire and close as it goes
+        if(HeadMotor) HeadMotor.Transform = HeadStart:Lerp(CFrame.identity, In)
+        const Open = Progress(Time, ChargeShown, JAW_OPEN_TIME) * (1 - Out)
+        for(const Jaw of Jaws) {
+            if(Jaw and Jaw:IsA("Motor6D")) Jaw.Transform = CFrame.Angles(-JAW_OPEN_ANGLE * Open, 0, 0)
+        }
+
+        -- The beam widens, pulses while it lasts, and narrows away as it goes
+        if(Stage >= 3) {
+            const Pulse = 1 + math.cos(Time * BEAM_PULSE_SPEED) * BEAM_PULSE
+            const Width = Progress(Time, FireAt, BEAM_GROW_TIME) * (1 - Out) * Pulse
+            for(const Entry of BeamWidths) {
+                Entry.Beam.Width0 = Entry.Width0 * Width
+                Entry.Beam.Width1 = Entry.Width1 * Width
+            }
+            if(Light) Light.Brightness = 4 * Width
+        }
+        if(OnStep) OnStep(RootAt)
+    }
+
+    Step()
+    const Connection = RunService.RenderStepped:Connect(function() {
+        if(Model.Parent == nil or Clock() >= EndAt) {
+            Connection:Disconnect()
+            ClearCancel(Id)
+            Model:Destroy()
+            Beam:Destroy()
+            ClearGlow()
+            return
+        }
+        Step()
+    })
+    return Model
+}

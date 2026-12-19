@@ -1,0 +1,49 @@
+import { SoundsFolder } from "./Folders"
+
+-- Playing a sound: a copy of the template (kept in ReplicatedStorage) in a holder part of its
+-- own under Workspace.Sounds, so it is heard from where it is and plays out whole, whatever
+-- it was played for goes first. The holder goes once the sound has played
+
+const RunService = game:GetService("RunService")
+
+-- At is where it is heard from: a point, or a part it follows while it plays (a character's
+-- root). Elapsed of it is skipped (a late packet). Heard by this client alone: for everyone,
+-- the server uses server/Core/Sound, which has each client play it here. Not for the server: what
+-- it plays can be cut short on the clients, as its Ended comes on its own time. Speed, if
+-- given, is its PlaybackSpeed (its pitch) in place of the template's
+export function PlaySound(Template: Sound, At: Vector3 | BasePart, Elapsed: number = 0, Speed?: number): Sound {
+    const Follow = typeof At == "Instance" ? At as BasePart : nil
+    const Holder = Instance.new("Part")
+    Holder.Name = Template.Name
+    Holder.Size = Vector3.one * 0.05
+    Holder.Transparency = 1
+    Holder.Anchored = true
+    Holder.CanCollide = false
+    Holder.CanQuery = false
+    Holder.CanTouch = false
+    Holder.CFrame = CFrame.new(Follow ? Follow.Position : At as Vector3)
+
+    const Clone = Template:Clone()
+    Clone.Parent = Holder
+    Holder.Parent = SoundsFolder
+
+    let Connection: RBXScriptConnection | nil = nil
+    if(Follow) {
+        Connection = RunService.Heartbeat:Connect(function() {
+            -- Left where it last was once the part is gone
+            if(Follow.Parent ~= nil) Holder.CFrame = CFrame.new(Follow.Position)
+        })
+    }
+    const Finish = () => {
+        Connection?:Disconnect()
+        Holder:Destroy()
+    }
+    Clone.Ended:Connect(Finish)
+    Clone.Stopped:Connect(Finish)
+
+    if(Speed ~= nil) Clone.PlaybackSpeed = Speed
+    -- Elapsed is real time: the sound has gone that much times its speed through itself
+    Clone.TimePosition = Elapsed * Clone.PlaybackSpeed
+    Clone:Play()
+    return Clone
+}

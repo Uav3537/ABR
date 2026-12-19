@@ -1,0 +1,129 @@
+-- GTGaster's counter (Normal's fifth skill, after Glitchtale's Gaster against Betty Noire), shared
+-- by the server (server/Skills/GTGaster/Counter), which holds both and hits, and every client
+-- (shared/SkillEffects/GTGaster/CounterEffect), which shows it. Places are in studs at scale 1,
+-- from the ground under the caster (Origin), facing the way he faced before turning his back: X
+-- right, Y up, Z back, so the swinger is toward -Z. Placeholders all, to be tuned by eye
+
+const Wide = 2.3
+const Fire = 2.6
+
+-- Seconds from the catch
+export const GTGasterCounterTimes = {
+    -- The camera is on its first shot, from where it was as the swing was caught
+    CameraIn: 0.45,
+    -- The two green hands come out, and fly to where the shield goes from HandsGo to HandsThere
+    HandsOut: 0.08,
+    HandsGo: 0.2,
+    HandsThere: 0.46,
+    -- The shield opens from HandsThere to ShieldUp
+    ShieldUp: 0.6,
+    -- The swinger flies in from out of view, and strikes the shield
+    FlyFrom: 0.28,
+    Strike: 0.7,
+    -- Close on the strike, the caster out of view
+    Close: 0.78,
+    -- On the caster's back, the shield gone; his head turns, and the red hands come out
+    Glance: 1.4,
+    HeadFrom: 1.46,
+    HeadTo: 1.8,
+    RedFrom: 1.5,
+    RedEvery: 0.07,
+    -- A small ball swells before each red hand
+    Charge: 1.95,
+    -- From the side, then every hand's beam runs together into one, and the swinger is hit
+    Wide: Wide,
+    Fire: Fire,
+    Beam: 0.35,
+    Grow: 0.1,
+    -- The camera goes back where it was, the caster turning round again; at End he can act, soon
+    -- enough to go on hitting the one still down
+    Return: Fire + 0.4,
+    End: Fire + 0.7,
+}
+
+-- Where the shield stands: the point of it struck, and its two hands behind it
+export const SHIELD_AT = Vector3.new(0, 3.3, -5.3)
+export const SHIELD_HANDS = [Vector3.new(-1.35, 3.5, -4.2), Vector3.new(1.35, 3.5, -4.2)]
+-- Where those hands come out, behind his turned back
+export const SHIELD_HANDS_FROM = [Vector3.new(-1.6, 4.6, -1.2), Vector3.new(1.6, 4.6, -1.2)]
+-- Which of his seven hands hold the shield, and which turn red
+export const SHIELD_INDEXES = [3, 4]
+export const RED_INDEXES = [7, 6, 5, 1, 2]
+-- The red hands, beyond him from his back (the Glance shot): three on its left, two on its right
+export const RED_HANDS = [
+    Vector3.new(3.0, 6.3, 4),
+    Vector3.new(4.2, 4.85, 4),
+    Vector3.new(2.9, 3.4, 4),
+    Vector3.new(-4.1, 6.35, 4),
+    Vector3.new(-4.2, 3.9, 4),
+]
+-- Where their beams run together, past him
+export const BEAM_MEET = Vector3.new(0, 3.2, -4)
+export const BEAM_LENGTH = 70
+export const BEAM_WIDTH = 5
+
+-- The swinger's root as it strikes: its fist (FLY_POSE's, at its scale) on the shield, and how far
+-- off it flies in from
+const FLY_HAND = Vector3.new(1.48, -0.4, -3.6)
+const STRIKE_X = 0.7
+const FLY_DISTANCE = 24
+-- How far ahead of the caster the swinger's own root is put, for the hit
+export const SWINGER_AT = 8.9
+
+-- The stand-ins' poses: each R15 joint's turn in degrees (X, Y, Z) and, for some, its Move.
+-- +X swings a limb forward (and tips the torso back, the head up), +Y turns left, +Z raises the
+-- right arm or leg out (a left one, -Z)
+export type JointPose = { Turn: Vector3, Move: Vector3 }
+export type BodyPose = { [string]: JointPose }
+
+function J(X: number, Y: number, Z: number, Move: Vector3 = Vector3.zero): JointPose {
+    return { Turn: Vector3.new(X, Y, Z), Move: Move }
+}
+
+-- Standing with his legs a little apart and his hands behind his back
+export const BACK_POSE: BodyPose = {
+    LowerTorso: J(0, 0, 0, Vector3.new(0, -0.05, 0)),
+    UpperTorso: J(-3, 0, 0),
+    Head: J(-4, 0, 0),
+    RightUpperArm: J(-62, 100, 0),
+    RightLowerArm: J(50, 0, 0),
+    LeftUpperArm: J(-62, -100, 0),
+    LeftLowerArm: J(50, 0, 0),
+    RightUpperLeg: J(0, 0, 12),
+    RightFoot: J(0, 0, -12),
+    LeftUpperLeg: J(0, 0, -12),
+    LeftFoot: J(0, 0, 12),
+}
+
+-- BACK_POSE, looking back over his left shoulder
+export const GLANCE_POSE: BodyPose = table.clone(BACK_POSE)
+GLANCE_POSE.UpperTorso = J(-3, 14, 0)
+GLANCE_POSE.Head = J(-6, 62, 4)
+
+-- The swinger flying in: laid out forward, the right hand thrust ahead, the legs trailing
+export const FLY_POSE: BodyPose = {
+    LowerTorso: J(-62, 0, 0),
+    UpperTorso: J(-4, 12, 0),
+    Head: J(48, -8, 0),
+    RightUpperArm: J(152, 0, 6),
+    RightLowerArm: J(6, 0, 0),
+    RightHand: J(25, 0, 0),
+    LeftUpperArm: J(-35, 0, -18),
+    LeftLowerArm: J(25, 0, 0),
+    RightUpperLeg: J(-6, 0, 3),
+    RightLowerLeg: J(-25, 0, 0),
+    RightFoot: J(-35, 0, 0),
+    LeftUpperLeg: J(38, 0, -3),
+    LeftLowerLeg: J(-70, 0, 0),
+    LeftFoot: J(-30, 0, 0),
+}
+
+-- Where the swinger's root is Cut seconds in, as seen: flying in to the strike, then held against
+-- the shield. Scale: the caster's; TargetScale: its own
+export function SwingerCFrame(Origin: CFrame, Scale: number, TargetScale: number, Cut: number): CFrame {
+    const Times = GTGasterCounterTimes
+    const Left = 1 - math.clamp((Cut - Times.FlyFrom) / (Times.Strike - Times.FlyFrom), 0, 1)
+    const Ahead = -SHIELD_AT.Z * Scale - FLY_HAND.Z * TargetScale + FLY_DISTANCE * Left
+    const Height = SHIELD_AT.Y * Scale - FLY_HAND.Y * TargetScale
+    return Origin * CFrame.new(STRIKE_X * TargetScale, Height + Left * 3, -Ahead) * CFrame.Angles(0, math.pi, 0)
+}

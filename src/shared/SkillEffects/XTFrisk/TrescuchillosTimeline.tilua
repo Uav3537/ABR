@@ -1,0 +1,15 @@
+-- XTFrisk's Trescuchillos, what both sides go by: server/Skills/XTFrisk/Trescuchillos for its
+-- hits, TrescuchillosEffect for its look. Times are seconds from the slash leaving, lengths studs
+-- at his own size (Catch's OWN_SCALE), all from where he stands then, on the ground. The
+-- original's, seen live (observed/XTFrisk/Trescuchillos and its _Miss, _Block, _BlockSide)
+
+-- The line drawn on the ground, from this far before him, and how long it gets
+export const LINE_FROM = 3
+export const LENGTH = 165
+-- The slash: its middle, this far before him and off the ground, goes LENGTH on in SLASH_TIME,
+-- as the line does
+export const SLASH_FROM = 5.75
+export const SLASH_UP = 5
+export const SLASH_TIME = 1
+-- The ground along the whole line goes up
+export const BLAST_AT = 1.27

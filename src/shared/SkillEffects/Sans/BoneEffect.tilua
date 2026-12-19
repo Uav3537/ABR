@@ -1,0 +1,257 @@
+import { MovesFolder } from "../../Common/Folders"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- Sans's Bones as each client sees them. The server only says where each starts, how fast it
+-- flies and when (server/Skills/Sans/Bone): the model is cloned and moved here, every frame, so it moves
+-- smoothly. Its hits are the server's alone, which tells every client where it stopped
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+const Template = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild<BasePart>("SingleBone")
+
+type Flying = {
+    Part: BasePart,
+    -- Where it started, facing the way it flies, and its velocity in studs a second
+    Start: CFrame,
+    Velocity: Vector3,
+    -- How far it flies before the map stops it, where it stays until it is gone
+    Reach: number,
+    -- In GetServerTimeNow: a late packet only skips the start
+    StartedAt: number,
+    -- Seconds it flies, once it moves, fading out over the last FadeTime of them. Stopped
+    -- sooner, by the map or in someone, it starts to fade there and then, and is gone once clear
+    Lifetime: number,
+    FadeTime: number,
+    -- Its parts' own transparency, faded from to clear, and how far it has faded (0 to 1)
+    Looks: { Part: BasePart, Transparency: number }[],
+    Faded: number,
+    -- It appears at Appear at nothing, facing as Start, and grows to full size on its way to
+    -- Start over GrowTime, then waits there HoldTime before it flies
+    Appear: Vector3,
+    GrowTime: number,
+    HoldTime: number,
+    Grown: boolean,
+    -- What is scaled as it grows: its parts' full sizes, and its joints' full offsets
+    Sizes: { Part: BasePart, Size: Vector3 }[],
+    Joints: { Joint: JointInstance, C0: CFrame, C1: CFrame }[],
+    -- Set once the server stops it in someone: the part it stays held to, where it is from
+    -- that part, and when (os.clock())
+    Stuck: BasePart | nil,
+    Relative: CFrame | nil,
+    -- How far it had faded as it stuck
+    StuckFaded: number,
+    StoppedAt: number,
+    -- Set once the server calls it off (its caster interrupted): it stays where it is and
+    -- fades out over VANISH_TIME from how far it had faded, from then (os.clock())
+    VanishFrom: number | nil,
+    VanishedAt: number,
+}
+
+-- How long a Bone called off takes to fade out where it is
+const VANISH_TIME = 0.2
+
+const Bones: { [number]: Flying } = {}
+let Connection: RBXScriptConnection | nil = nil
+
+function Remove(Id: number) {
+    const Bone = Bones[Id]
+    if(not Bone) return
+    Bones[Id] = nil
+    ClearCancel(Id)
+    Bone.Part:Destroy()
+    if(next(Bones) == nil and Connection) {
+        Connection:Disconnect()
+        Connection = nil
+    }
+}
+
+-- Parts can't be made smaller than this share of their size
+const MIN_SCALE = 0.01
+
+-- Scales the Bone's mesh, and where it is held from the root, to Scale of the template's
+function SetScale(Bone: Flying, Scale: number) {
+    const At = math.max(Scale, MIN_SCALE)
+    for(const Entry of Bone.Sizes) {
+        Entry.Part.Size = Entry.Size * At
+    }
+    for(const Entry of Bone.Joints) {
+        Entry.Joint.C0 = CFrame.new(Entry.C0.Position * At) * Entry.C0.Rotation
+        Entry.Joint.C1 = CFrame.new(Entry.C1.Position * At) * Entry.C1.Rotation
+    }
+}
+
+-- Its particles are only for while it appears: gone, with what they gave off, as it flies
+function ClearParticles(Bone: Flying) {
+    for(const [_, Child] of ipairs(Bone.Part:GetDescendants())) {
+        if(not Child:IsA("ParticleEmitter")) continue
+        Child.Enabled = false
+        Child:Clear()
+    }
+}
+
+-- Fades the Bone to Alpha of the way from its own look to clear
+function SetFade(Bone: Flying, Alpha: number) {
+    Bone.Faded = Alpha
+    for(const Look of Bone.Looks) {
+        Look.Part.Transparency = Look.Transparency + (1 - Look.Transparency) * Alpha
+    }
+}
+
+-- 0 to 1, as the original's rise: Back, Out (it overshoots, then settles)
+function Ease(Alpha: number): number {
+    return TweenService:GetValue(math.clamp(Alpha, 0, 1), Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+}
+
+function Step() {
+    const Now = workspace:GetServerTimeNow()
+    const Clock = os.clock()
+    for(const [Id, Bone] of pairs(Bones)) {
+        if(Bone.Part.Parent == nil) {
+            Remove(Id)
+            continue
+        }
+        if(Bone.VanishFrom ~= nil) {
+            const Alpha = Bone.VanishFrom + (Clock - Bone.VanishedAt) / VANISH_TIME
+            if(Alpha >= 1) {
+                Remove(Id)
+                continue
+            }
+            if(Bone.Stuck and Bone.Stuck.Parent ~= nil) Bone.Part.CFrame = Bone.Stuck.CFrame * (Bone.Relative as CFrame)
+            SetFade(Bone, Alpha)
+            continue
+        }
+        const Stuck = Bone.Stuck
+        if(Stuck) {
+            -- Fading from the moment it stuck, on from however far it had faded
+            const Alpha = Bone.FadeTime > 0 ? Bone.StuckFaded + (Clock - Bone.StoppedAt) / Bone.FadeTime : 1
+            if(Stuck.Parent == nil or Alpha >= 1) {
+                Remove(Id)
+                continue
+            }
+            Bone.Part.CFrame = Stuck.CFrame * (Bone.Relative as CFrame)
+            SetFade(Bone, Alpha)
+            continue
+        }
+        const Since = math.max(Now - Bone.StartedAt, 0)
+        if(Since < Bone.GrowTime) {
+            const Alpha = Ease(Since / Bone.GrowTime)
+            Bone.Part.CFrame = CFrame.new(Bone.Appear:Lerp(Bone.Start.Position, Alpha)) * Bone.Start.Rotation
+            SetScale(Bone, Alpha)
+            continue
+        }
+        if(not Bone.Grown) {
+            Bone.Grown = true
+            SetScale(Bone, 1)
+            ClearParticles(Bone)
+        }
+        const Time = Since - Bone.GrowTime - Bone.HoldTime
+        if(Time < 0) {
+            Bone.Part.CFrame = Bone.Start
+            continue
+        }
+        const Speed = Bone.Velocity.Magnitude
+        -- It starts to fade FadeTime before its time is up, or as the map stops it if sooner
+        const ReachedAt = Speed > 0 ? Bone.Reach / Speed : math.huge
+        const FadeAt = math.min(Bone.Lifetime - Bone.FadeTime, ReachedAt)
+        if(Time >= Bone.Lifetime or Time >= FadeAt + Bone.FadeTime) {
+            Remove(Id)
+            continue
+        }
+        const Flown = math.min(Speed * Time, Bone.Reach)
+        Bone.Part.CFrame = CFrame.new(Bone.Start.LookVector * Flown) * Bone.Start
+        if(Time >= FadeAt) SetFade(Bone, Bone.FadeTime > 0 ? math.clamp((Time - FadeAt) / Bone.FadeTime, 0, 1) : 1)
+    }
+}
+
+-- A Bone the server fired: Id is what its stop is sent with
+export function PlayBone(Id: number, Start: CFrame, Velocity: Vector3, StartedAt: number, Lifetime: number, Appear: Vector3, GrowTime: number, HoldTime: number, FadeTime: number, Reach: number) {
+    Remove(Id)
+    const Part = Template:Clone()
+    -- The root is the hitbox's shape, unseen; the mesh welded to it is what shows
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    const Sizes: { Part: BasePart, Size: Vector3 }[] = []
+    const Looks: { Part: BasePart, Transparency: number }[] = []
+    const Joints: { Joint: JointInstance, C0: CFrame, C1: CFrame }[] = []
+    for(const [_, Child] of ipairs(Part:GetDescendants())) {
+        if(Child:IsA("JointInstance")) Joints:push({ Joint: Child, C0: Child.C0, C1: Child.C1 })
+        if(not Child:IsA("BasePart")) continue
+        Sizes:push({ Part: Child, Size: Child.Size })
+        Looks:push({ Part: Child, Transparency: Child.Transparency })
+        Child.Anchored = false
+        Child.Massless = true
+        Child.CanCollide = false
+        Child.CanQuery = false
+        Child.CanTouch = false
+    }
+    Part.CFrame = CFrame.new(Appear) * Start.Rotation
+    const Bone: Flying = {
+        Part: Part,
+        Start: Start,
+        Velocity: Velocity,
+        Reach: Reach,
+        StartedAt: StartedAt,
+        Lifetime: Lifetime,
+        FadeTime: math.clamp(FadeTime, 0, Lifetime),
+        Looks: Looks,
+        Faded: 0,
+        StuckFaded: 0,
+        Appear: Appear,
+        GrowTime: math.max(GrowTime, 0),
+        HoldTime: math.max(HoldTime, 0),
+        Grown: false,
+        Sizes: Sizes,
+        Joints: Joints,
+        Stuck: nil,
+        Relative: nil,
+        StoppedAt: 0,
+        VanishFrom: nil,
+        VanishedAt: 0,
+    }
+    SetScale(Bone, 0)
+    Part.Parent = MovesFolder
+    Bones[Id] = Bone
+    -- Called off: it stops where it is now, and fades out there
+    OnCancel(Id, () => {
+        if(Bones[Id] ~= Bone) return
+        Bone.VanishFrom = Bone.Faded
+        Bone.VanishedAt = os.clock()
+    })
+    if(not Connection) Connection = RunService.RenderStepped:Connect(Step)
+    Step()
+}
+
+-- The server aimed the Bone as it set off: from Start, facing the way it now flies, at
+-- Velocity, as far as Reach. Its flight is timed from the end of its growth as before
+export function AimBone(Id: number, Start: CFrame, Velocity: Vector3, Reach: number) {
+    const Bone = Bones[Id]
+    if(not Bone) return
+    Bone.Start = Start
+    Bone.Velocity = Velocity
+    Bone.Reach = Reach
+}
+
+-- The server stopped the Bone: in Stuck, Relative from it, where it fades out from now; or,
+-- with no Stuck, gone at once
+export function StopBone(Id: number, Stuck: BasePart | nil, Relative: CFrame | nil) {
+    const Bone = Bones[Id]
+    if(not Bone) return
+    if(not Stuck or not Relative or Stuck.Parent == nil) {
+        Remove(Id)
+        return
+    }
+    Bone.Stuck = Stuck
+    Bone.Relative = Relative
+    Bone.StoppedAt = os.clock()
+    Bone.StuckFaded = Bone.Faded
+    if(not Bone.Grown) {
+        Bone.Grown = true
+        SetScale(Bone, 1)
+        ClearParticles(Bone)
+    }
+    Bone.Part.CFrame = Stuck.CFrame * Relative
+}

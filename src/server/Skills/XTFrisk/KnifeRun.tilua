@@ -1,0 +1,253 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import { BlockUnbreakable, PushAlong } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { IsKnockedBack, PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Warn } from "../../Combat/Warn"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { InCutscene } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { AllowPush } from "../../Movement/Movement"
+import { BALL_EVERY, BALL_STEP, BALLS, KNIFE_LIFE, KNIFE_SPEED, KnifeSpots, ThrownCFrame } from "../../../shared/SkillEffects/XTFrisk/KnifeRunTimeline"
+import { XTFriskAnimation, XTFriskSound } from "./Animations"
+import { FlatFacing, OWN_SCALE } from "./Catch"
+
+-- XTFrisk's KnifeRun (Normal, his sixth skill). Warned of over his head, his knives red, he stands
+-- WINDUP, then dashes straight ahead, the way he faces as he sets off:
+--   whoever the dash touches is pushed on ahead of it and stunned, past a block (but an unbreakable
+--   one), with no damage. Pushed and stunned only, not knocked back: they stay on their feet;
+--   knives come out all round his way as it goes, touching or not, and a moment after, in no order,
+--   each is thrown at where he aims then: the one locked by then, else the cursor (its Config's
+--   AimTime).
+-- The knives can be blocked, and go through everyone and the map. Hit before they are all thrown,
+-- while he is still held, he throws no more; those out fly on. Times, places, damage and stuns are
+-- the original's, seen live (observed/XTFrisk/KnifeRun_Contact and its others), the block's part the
+-- user's word. Drawn by every client (shared/SkillEffects/XTFrisk/KnifeRunEffect)
+
+const RunService = game:GetService("RunService")
+
+const WINDUP = 0.42
+const ANIM_SPEED = 1.15
+-- The dash, quick at first and settling (shared/Knockback)
+const DASH_DISTANCE = 40
+const DASH_TIME = 0.2
+-- How long he is held from the press on
+const CAST_TIME = 1.93
+
+const BALL_RADIUS = 3
+-- One touched goes this far on, at one speed: the original's Vel, 2 studs a frame for 15
+const TOUCH_PUSH = 30
+const TOUCH_PUSH_TIME = 0.25
+-- Placeholder: the original's was still on 1.46 s later, as its first knife hit and took over
+const TOUCH_STUN = 1.5
+
+-- Across, up, and along the way it flies: the model's Hitbox
+const KNIFE_SIZE = Vector3.new(0.47, 0.65, 5.2)
+-- 0.096 against Defense 150, where a swing deals 1.6. All 88 together, 5.28
+const KNIFE: DamageInfo = { Damage: 0.06, KR: false, BreakBlock: false }
+-- Blocked by one, only one knife in so many costs it Mana: each would break any block at once
+const KNIVES_A_BLOCK = 11
+const FREE_KNIFE: DamageInfo = { Damage: 0.06, KR: false, BreakBlock: false, FreeBlock: true }
+-- Dodging or not (the user)
+const KNIFE_STUN = 0.75
+
+-- A thrown knife. Blocked: how many of its volley each has blocked, shared by the volley
+type Flight = {
+    Attacker: Model,
+    -- His, for its sound
+    Phase: number,
+    From: CFrame,
+    StartedAt: number,
+    Size: number,
+    Flown: number,
+    Hit: { [Model]: boolean },
+    Blocked: { [Model]: number },
+}
+const Flights: Flight[] = []
+
+function Strike(Flight: Flight, Victim: Model) {
+    if(IsInvulnerable(Victim) or InCutscene(Victim)) return
+    const Blocked = Flight.Blocked[Victim] ?? 0
+    const Result = Damage(Flight.Attacker, Victim, Blocked % KNIVES_A_BLOCK == 0 ? KNIFE : FREE_KNIFE)
+    if(Result.Blocked) {
+        Flight.Blocked[Victim] = Blocked + 1
+        return
+    }
+    if(Result.Dodged) {
+        PlayDodge(Victim, false)
+        Stun(Victim, KNIFE_STUN)
+        return
+    }
+    FireAll("KnifeRunHit", Victim)
+    PlayHurtSound(Victim)
+    -- As a swing's hit sounds (the original's), by a copy of its own
+    const Root = Victim:FindFirstChild("HumanoidRootPart")
+    const Sound = XTFriskSound(Flight.Phase, "Normal", "KnifeRunHit")
+    if(Sound and Root and Root:IsA("BasePart")) PlaySound(Sound, Root)
+    if(not IsKnockedBack(Victim)) PlayHurtAnimation(Victim)
+    Stun(Victim, KNIFE_STUN)
+}
+
+-- Every knife out, a step on: everyone its hitbox went through since the last is hit, once each
+RunService.Heartbeat:Connect(function() {
+    if(Flights.length == 0) return
+    const Now = workspace:GetServerTimeNow()
+    -- Who each attacker can hit, looked up once a step for all of its knives
+    const Targets: { [Model]: BasePart[] } = {}
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    for(i = Flights.length, 1, -1) {
+        const Flight = Flights[i]
+        const Attacker = Flight.Attacker
+        const Time = math.max(Now - Flight.StartedAt, 0)
+        const Flown = KNIFE_SPEED * math.min(Time, KNIFE_LIFE)
+        const Step = Flown - Flight.Flown
+        if(Attacker.Parent ~= nil and Step > 0) {
+            let Found = Targets[Attacker]
+            if(not Found) {
+                Found = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
+                Targets[Attacker] = Found
+            }
+            if(Found.length > 0) {
+                Params.FilterDescendantsInstances = Found
+                const Box = Flight.From * CFrame.new(0, 0, -(Flight.Flown + Step / 2))
+                const Size = KNIFE_SIZE * Flight.Size + Vector3.new(0, 0, Step)
+                for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Box, Size, Params))) {
+                    const Victim = GetEntityOf(Part)
+                    if(not Victim or Flight.Hit[Victim]) continue
+                    Flight.Hit[Victim] = true
+                    Strike(Flight, Victim)
+                }
+            }
+        }
+        Flight.Flown = Flown
+        if(Time >= KNIFE_LIFE or Attacker.Parent == nil) table.remove(Flights, i)
+    }
+})
+
+-- One the dash touched, going Way
+function Touch(Victim: Model, Way: Vector3, Phase: number) {
+    const Root = Victim:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    if(IsInvulnerable(Victim) or InCutscene(Victim) or IsKnockedBack(Victim) or BlockUnbreakable(Victim)) return
+    Stun(Victim, TOUCH_STUN)
+    PushAlong(Victim, Way, Root.Position - Way * 1000, TOUCH_PUSH, TOUCH_PUSH_TIME)
+    const Anim = XTFriskAnimation(Phase, "Normal", "KnifeRunStun")
+    if(Anim) PlayAnimation(Victim, Anim, Enum.AnimationPriority.Action2, 0.1, "Fade", "Restart")
+    FireAll("KnifeRunTouch", Victim)
+}
+
+export function KnifeRun(Context: SkillContext) {
+    const Player = Context.Player
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = XTFriskAnimation(Phase, "Normal", "KnifeRun")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const Finish = () => {
+        if(Anim and Watch.Interrupted()) StopAnimations(Character, [Anim], 0.1)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart", ANIM_SPEED)
+    FireAll("XTFriskKnives", Character, CAST_TIME)
+    const Warning = Warn(Character, WINDUP)
+    if(not WaitUnlessInterrupted(WINDUP, Watch) or Gone()) {
+        Warning.Cancel()
+        Finish()
+        return
+    }
+
+    -- His own client moves him (a player's character is simulated there), as Run's does
+    const Way = FlatFacing(Root)
+    const At = Root.Position
+    const Start = CFrame.lookAt(At, At + Way)
+    const Distance = DASH_DISTANCE * Size
+    AllowPush(Player, Distance, DASH_TIME)
+    FireClient(Player, "Knockback", At + Way * 1000, Way * Distance, DASH_TIME, false)
+
+    const Id = NewEffectId()
+    const Seed = math.random(1, 2 ^ 30)
+    const Spots = KnifeSpots(Seed)
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("KnifeRun", Id, StartedAt, Character, Start, Size, Phase, Seed)
+
+    -- No one past a wall is touched
+    const Open = BeamLength(At, Way, (BALLS * BALL_STEP + BALL_RADIUS) * Size)
+    const Touched: { [Model]: boolean } = {}
+    const Blocked: { [Model]: number } = {}
+    const Thrown: { [number]: boolean } = {}
+    let Balls = 0
+    let Left = Spots.length
+    let Held = true
+    while(Left > 0 or Held) {
+        const Now = workspace:GetServerTimeNow()
+        const Elapsed = Now - StartedAt
+        if(Gone() or (Held and Watch.Interrupted())) {
+            if(Left > 0) CancelEffect(Id)
+            break
+        }
+        while(Balls < BALLS and Elapsed >= Balls * BALL_EVERY) {
+            Balls += 1
+            const Ahead = Balls * BALL_STEP * Size
+            if(Ahead > Open) continue
+            const Targets = GetTargets(Character, (Owner) => not Touched[Owner] and not IsDead(Owner) and CanHit(Character, Owner))
+            if(Targets.length == 0) continue
+            const Params = OverlapParams.new()
+            Params.FilterType = Enum.RaycastFilterType.Include
+            Params.FilterDescendantsInstances = Targets
+            for(const [_, Part] of ipairs(workspace:GetPartBoundsInRadius(At + Way * Ahead, BALL_RADIUS * Size, Params))) {
+                const Victim = GetEntityOf(Part)
+                if(not Victim or Touched[Victim]) continue
+                Touched[Victim] = true
+                Touch(Victim, Way, Phase)
+            }
+        }
+        -- All that are due now go at where he aims now
+        const Due: number[] = []
+        for(const [Index, Spot] of Spots:entries()) {
+            if(not Thrown[Index] and Elapsed >= Spot.ThrownAt) Due:push(Index)
+        }
+        if(Due.length > 0) {
+            -- Not LiveAim, which stays on the one locked as he pressed it: a lock put on, changed or
+            -- let go since is followed too (the client sends its lock's root, or the cursor)
+            const Aim = Context.GetAim()
+            FireAll("KnifeRunThrow", Id, Now, Due, Aim)
+            for(const Index of Due) {
+                Thrown[Index] = true
+                Left -= 1
+                Flights:push({
+                    Attacker: Character,
+                    Phase: Phase,
+                    From: ThrownCFrame(Start, Size, Spots[Index], Aim),
+                    StartedAt: Now,
+                    Size: Size,
+                    Flown: 0,
+                    Hit: {},
+                    Blocked: Blocked,
+                })
+            }
+        }
+        if(Held and Elapsed >= CAST_TIME - WINDUP) {
+            Held = false
+            Finish()
+        }
+        RunService.Heartbeat:Wait()
+    }
+    if(Held) Finish()
+}

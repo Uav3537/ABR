@@ -1,0 +1,534 @@
+import { CasterKick, CasterRally, FriendRally, FRIEND_TIMES, HIT_TIMES, HITS, KICK_AT, RELEASE_TIMES, StuckOn, TargetRally, WHOLE, XTFriskRallyTimes as Times } from "./RallyTimeline"
+import type { RallyState } from "./RallyTimeline"
+import { BodyTrail, Ring, Sparks, SpeedLines, Sphere } from "./RewriteEffect"
+import { DropStandIn, ReadyStandIn, Rush, WideFov } from "../GTGaster/CounterEffect"
+import type { StandIn } from "../GTGaster/CounterEffect"
+import { SetLocalHidden } from "../Sans/TeleCounterEffect"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { CloseScreen, FlashScreen, IsViewer, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import { FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+import { GetTarget } from "../../Camera/Camera"
+import { BASE_FOV } from "../../Camera/Fov"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+
+-- XTFrisk's Rally (Overwrite2, ABR's own) as each client sees it, on the server's clock
+-- (RallyTimeline); the server holds, hits and throws (server/Skills/XTFrisk/Rally). Everyone sees
+-- his R15 stand-in (ReplicatedStorage.StandIns) from the press, posed here with nothing to publish:
+-- his spin kick, and, missed, the rest of the spin. Kicked (XTFriskRallyHit), the one kicked's
+-- stand-in and his friend's (R6) too, the rally between them, and the friend's last throw; the real
+-- one kicked is shown again as its knockback takes it. What is drawn over a blow is thin and gone
+-- within a few frames: thicker, it hid the blow. The caster and the one kicked alone also get the bars
+-- and the camera, from the kick to the end: one shot for each thing done (PlayViewer), all from the
+-- same side of the line between him and his friend, so he is always on the right of the picture
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+const CAMERA_BIND = "XTFriskRallyCamera"
+const PURPLE = Color3.fromRGB(183, 0, 255)
+const WHITE = Color3.fromRGB(255, 255, 255)
+-- With no stand-in of his, his root is taken to stand this high (at scale 1)
+const STAND_HEIGHT = 3
+-- A moment this late as the kick's news comes is not played: longer than the news takes, as the kick
+-- itself is held
+const LATE = 0.2
+-- Moving at least TRAIL_DISTANCE (at scale 1) in a frame, each leaves a faint copy this often
+const TRAIL_EVERY = 0.03
+const TRAIL_DISTANCE = 0.45
+const TRAIL_SEE = 0.9
+const TRAIL_FADE = 0.16
+
+-- Each RallyTimeline joint, by the part its Motor6D moves, on an R15 rig and on an R6 one
+const R15_JOINTS: { [string]: string } = {
+    Waist: "UpperTorso",
+    Neck: "Head",
+    RShoulder: "RightUpperArm",
+    LShoulder: "LeftUpperArm",
+    RElbow: "RightLowerArm",
+    LElbow: "LeftLowerArm",
+    RHip: "RightUpperLeg",
+    LHip: "LeftUpperLeg",
+    RKnee: "RightLowerLeg",
+    LKnee: "LeftLowerLeg",
+}
+const R6_JOINTS: { [string]: string } = {
+    Neck: "Head",
+    RShoulder: "Right Arm",
+    LShoulder: "Left Arm",
+    RHip: "Right Leg",
+    LHip: "Left Leg",
+}
+
+-- Item posed as State has it, its root at At, put in the world the first time. Each turn goes on
+-- in its parent part's axes (RallyTimeline's RallyPose), whatever way its joint was built
+function Place(Item: StandIn, At: CFrame, State: RallyState) {
+    const Model = Item.Model
+    const Rig = Item.Rig
+    if(Item.Gone or not Model or not Rig) return
+    const Joints = Model:FindFirstChild("Torso") ? R6_JOINTS : R15_JOINTS
+    for(const [Joint, Part] of pairs(Joints)) {
+        const Motor = Rig.Motors[Part]
+        const Base = Rig.Base[Part]
+        if(not Motor or not Base) continue
+        const From = (State.From[Joint] as Vector3 | nil) ?? Vector3.zero
+        const To = (State.To[Joint] as Vector3 | nil) ?? Vector3.zero
+        const Turn = From:Lerp(To, State.Alpha)
+        Motor.C0 = CFrame.new(Base.Position) * CFrame.Angles(math.rad(Turn.X), math.rad(Turn.Y), math.rad(Turn.Z)) * Base.Rotation
+    }
+    if(Model.PrimaryPart) Model.PrimaryPart.CFrame = At
+    if(Model.Parent ~= MovesFolder) Model.Parent = MovesFolder
+}
+
+-- Everything of Model's that shows, but its root, at Fade (0 seen, 1 gone)
+function SetFade(Model: Model, Fade: number) {
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("BasePart") and Item ~= Model.PrimaryPart) Item.Transparency = Fade
+        else if(Item:IsA("Decal")) Item.Transparency = Fade
+    }
+}
+
+-- Ends each rally still playing, and takes the kick's news, by the server's id
+type Playing = {
+    Stop: () => void,
+    Hit: (TargetName: string, Target: Model | nil, StandInName: string, TargetScale: number, From: CFrame, FriendName: string, FriendHeight: number) => void,
+}
+const Plays: { [number]: Playing } = {}
+
+-- Item about to go to At: leaves its copy where it is if that is far enough off, not too soon after the
+-- last one (so before it is placed: a copy over the body itself coloured it)
+type Trail = { At: Vector3 | nil, Last: number }
+function LeaveTrail(Of: Trail, Item: StandIn, At: Vector3, Cut: number, Scale: number) {
+    const Model = Item.Model
+    const Before = Of.At
+    Of.At = At
+    if(not Model or Model.Parent == nil or not Before or Cut - Of.Last < TRAIL_EVERY) return
+    if((At - Before).Magnitude < TRAIL_DISTANCE * Scale) return
+    Of.Last = Cut
+    BodyTrail(Model, PURPLE, TRAIL_SEE, TRAIL_FADE)
+}
+
+-- Character's Rally, Id's, started at StartedAt (the server's time): CasterName as the server names
+-- him, Caster his model if this client has it, his stand-in ("" for none), how high its root
+-- stands and his scale, the ground under him facing as he did (Origin), and his phase (its sounds)
+export function PlayXTFriskRally(Id: number, StartedAt: number, CasterName: string, Caster: Model | nil, StandInName: string, Height: number, Scale: number, Origin: CFrame, Phase: number) {
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(Now() > Times.MissEnd) return
+    Plays[Id]?.Stop()
+
+    const Stand = Height > 0 ? Height : STAND_HEIGHT * Scale
+    const CasterDouble = ReadyStandIn(StandInName, Scale, Origin * CFrame.new(0, Stand, 0), Caster)
+    const Sounds = FindClassFolder("Sounds", "XTFrisk", Phase)
+    const Play = (Path: string, At: Vector3 | BasePart, Speed?: number) => {
+        const Found = FindPath(Sounds, Path)
+        if(Found and Found:IsA("Sound")) PlaySound(Found, At, 0, Speed)
+    }
+
+    -- Kicked: the one kicked, and his friend
+    type Struck = {
+        Target: Model | nil,
+        Double: StandIn,
+        Friend: StandIn,
+        From: Vector3,
+        FriendHeight: number,
+        Thrown: boolean,
+        FriendFade: number,
+        Moments: { At: number, Do: () => void }[],
+        Next: number,
+    }
+    let Hit: Struck | nil = nil
+    let Ended = false
+    let Connection: RBXScriptConnection | nil = nil
+    let ReleaseViewer: (() => void) | nil = nil
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        ReleaseViewer?.()
+        Plays[Id] = nil
+        ClearCancel(Id)
+        Connection?:Disconnect()
+        if(Caster) SetLocalHidden(Caster, 0)
+        DropStandIn(CasterDouble)
+        if(Hit) {
+            if(Hit.Target) SetLocalHidden(Hit.Target, 0)
+            DropStandIn(Hit.Double)
+            DropStandIn(Hit.Friend)
+        }
+    }
+    OnCancel(Id, Finish)
+
+    const Trails = { Him: { At: nil, Last: 0 } as Trail, Friend: { At: nil, Last: 0 } as Trail, Target: { At: nil, Last: 0 } as Trail }
+    let Whooshed = false
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Cut = Now()
+        if(Cut >= (Hit ? Times.End : Times.MissEnd)) {
+            Finish()
+            return
+        }
+        if(Caster) SetLocalHidden(Caster, CasterDouble.Model ? 1 : 0)
+        -- Locked on one of his bigger blows: both shaking where they are
+        const On = Hit ? StuckOn(Cut) : nil
+        const Shaking = On ~= nil and (On <= WHOLE or On == HITS)
+        const Jitter = (Amount: number): CFrame => Shaking
+            ? CFrame.new(math.sin(Cut * 97) * Amount, math.cos(Cut * 83) * Amount * 0.6, math.sin(Cut * 71) * Amount * 0.4)
+            : CFrame.identity
+        const State = Hit ? CasterRally(Cut, Stand, Scale) : CasterKick(Cut, Stand, Scale)
+        const At = Origin * State.At
+        if(Hit) LeaveTrail(Trails.Him, CasterDouble, At.Position, Cut, Scale)
+        Place(CasterDouble, Jitter(0.04 * Scale) * At, State)
+        if(not Whooshed and Cut >= Times.Plant) {
+            Whooshed = true
+            Play("Lmb", Origin.Position)
+        }
+        if(not Hit) return
+
+        -- The one kicked, until the friend throws it: then itself again, its knockback on
+        if(Cut < Times.Throw) {
+            if(Hit.Target) SetLocalHidden(Hit.Target, Hit.Double.Model ? 1 : 0)
+            const Flying = TargetRally(Cut, Hit.From, Stand, Hit.FriendHeight, Scale)
+            const FlyingAt = Origin * Flying.At
+            LeaveTrail(Trails.Target, Hit.Double, FlyingAt.Position, Cut, Scale)
+            Place(Hit.Double, Jitter(0.14 * Scale) * FlyingAt, Flying)
+        } else if(not Hit.Thrown) {
+            Hit.Thrown = true
+            DropStandIn(Hit.Double)
+            if(Hit.Target) SetLocalHidden(Hit.Target, 0)
+        }
+        const Friend = FriendRally(Cut, Hit.FriendHeight, Scale)
+        const FriendAt = Origin * Friend.At
+        if(Friend.Shown >= 1) LeaveTrail(Trails.Friend, Hit.Friend, FriendAt.Position, Cut, Scale)
+        Place(Hit.Friend, FriendAt, Friend)
+        const Fade = 1 - Friend.Shown
+        if(Hit.Friend.Model and Hit.FriendFade ~= Fade) {
+            Hit.FriendFade = Fade
+            SetFade(Hit.Friend.Model, Fade)
+        }
+        while(Hit.Next <= Hit.Moments.length and Cut >= Hit.Moments[Hit.Next].At) {
+            const Moment = Hit.Moments[Hit.Next]
+            Hit.Next += 1
+            if(Cut - Moment.At < LATE) Moment.Do()
+        }
+    })
+
+    Plays[Id] = {
+        Stop: Finish,
+        Hit: (TargetName, Target, TargetStandIn, TargetScale, From, FriendName, FriendHeight) => {
+            if(Ended or Hit) return
+            const Double = ReadyStandIn(TargetStandIn, TargetScale, From, Target)
+            const Friend = ReadyStandIn(FriendName, Scale, Origin * FriendRally(KICK_AT, FriendHeight, Scale).At)
+            const FromAt = Origin:PointToObjectSpace(From.Position)
+            const Heard = (): Vector3 | BasePart => Double.Model?.PrimaryPart ?? Origin.Position
+            const FriendHeard = (): Vector3 | BasePart => Friend.Model?.PrimaryPart ?? Origin.Position
+            -- Where the target is as T comes, and the way to his friend
+            const TargetAt = (T: number): Vector3 => (Origin * TargetRally(T, FromAt, Stand, FriendHeight, Scale).At).Position
+            const Right = Origin.RightVector
+            -- A blow landing on it at T, sending it along Way, Size times as big
+            const Land = (T: number, Way: Vector3, Size: number, Color: Color3) => {
+                const At = TargetAt(T)
+                const Front = At - Way * 0.6 * Scale
+                Ring(Front, Way, 1 * Scale, 8 * Size * Scale, 0.6 * Scale, 0.2, Color, 0.15)
+                Sphere(Front, 0.6 * Scale, 2.4 * math.min(Size, 1) * Scale, 0.09, WHITE, 0.05)
+                Sparks(Front, Way, math.floor(9 * Size), WHITE, Scale)
+                Sparks(Front, Way, math.floor(5 * Size), PURPLE, Scale)
+            }
+            -- The ground (or the air) giving under the friend as it catches it
+            const Dust = (T: number) => {
+                const Feet = Origin * FriendRally(T, FriendHeight, Scale).At.Position - Vector3.yAxis * (FriendHeight - 0.2)
+                Ring(Feet, Vector3.yAxis, 2 * Scale, 11 * Scale, 0.5 * Scale, 0.3, WHITE, 0.35)
+            }
+            const Moments: { At: number, Do: () => void }[] = [
+                { At: KICK_AT, Do: () => {
+                    Land(KICK_AT, Right, 1.4, WHITE)
+                    Play("PunchHit", Heard())
+                } },
+                { At: Times.KickEnd, Do: () => {
+                    Ring(TargetAt(Times.KickEnd), Right, 2 * Scale, 18 * Scale, 1 * Scale, 0.35, WHITE, 0.15)
+                    Play("Lmb", Heard(), 0.8)
+                } },
+                { At: Times.KJEnd, Do: () => {
+                    -- Sent off his foot: the air breaking behind it
+                    const At = TargetAt(Times.KJEnd)
+                    Sphere(At, 2 * Scale, 11 * Scale, 0.25, PURPLE, 0.3)
+                    Ring(At, Right, 3 * Scale, 28 * Scale, 1.4 * Scale, 0.4, WHITE, 0.1)
+                    Ring(At + Right * 4 * Scale, Right, 2 * Scale, 17 * Scale, 1 * Scale, 0.35, PURPLE, 0.2)
+                    Play("PunchHit", Heard(), 0.7)
+                } },
+                { At: Times.FinalCatch, Do: () => {
+                    Dust(Times.FinalCatch)
+                    Play("PunchHit", FriendHeard(), 1.3)
+                } },
+                { At: Times.Throw, Do: () => {
+                    const At = TargetAt(Times.Throw - 0.01)
+                    const Way = (Right - Vector3.yAxis * 0.58).Unit
+                    Ring(At, Way, 2 * Scale, 24 * Scale, 1.2 * Scale, 0.4, WHITE, 0.1)
+                    Ring(At + Way * 4 * Scale, Way, 2 * Scale, 15 * Scale, 1 * Scale, 0.35, PURPLE, 0.2)
+                    Play("PunchHit", FriendHeard(), 0.75)
+                    Play("Lmb", FriendHeard(), 0.8)
+                } },
+            ]
+            -- The friend's last swing, heard each time round
+            for(const Share of [0.45, 0.68, 0.84]) {
+                Moments:push({ At: Lerp(Times.FinalCatch, Times.Throw, Share), Do: () => Play("Lmb", FriendHeard(), 0.8 + 0.5 * Share) })
+            }
+            for(const [K, At] of HIT_TIMES:entries()) {
+                const Share = K / HITS
+                Moments:push({ At: At, Do: () => {
+                    Land(At, Right, K == HITS ? 2 : K <= WHOLE ? 1.25 : 0.7, WHITE)
+                    Play("PunchHit", Heard(), K == HITS ? 0.75 : 1 + 0.35 * Share)
+                } })
+                if(K > WHOLE) {
+                    -- The friend's own blow
+                    Moments:push({ At: FRIEND_TIMES[K], Do: () => {
+                        Land(FRIEND_TIMES[K], K == HITS ? Vector3.yAxis : -Right, K == HITS ? 1.3 : 0.7, PURPLE)
+                        Play("PunchHit", Heard(), K == HITS ? 0.9 : 1.1 + 0.35 * Share)
+                    } })
+                    continue
+                }
+                Moments:push({ At: At - 0.12, Do: () => Play("Lmb", Heard()) })
+                Moments:push({ At: FRIEND_TIMES[K], Do: () => {
+                    Dust(FRIEND_TIMES[K])
+                    Play("PunchHit", FriendHeard(), 1.4)
+                } })
+                Moments:push({ At: Lerp(FRIEND_TIMES[K], RELEASE_TIMES[K], 0.55), Do: () => Play("Lmb", FriendHeard(), 0.85) })
+                Moments:push({ At: RELEASE_TIMES[K], Do: () => {
+                    Ring(TargetAt(RELEASE_TIMES[K]), Right, 1.5 * Scale, 11 * Scale, 0.7 * Scale, 0.3, PURPLE, 0.25)
+                    Play("Lmb", FriendHeard(), 1.2)
+                } })
+            }
+            Moments:push({ At: Times.KJ - 0.22, Do: () => Play("Lmb", Heard(), 0.75) })
+            table.sort(Moments, (A, B) => A.At < B.At)
+            Hit = {
+                Target: Target,
+                Double: Double,
+                Friend: Friend,
+                From: FromAt,
+                FriendHeight: FriendHeight,
+                Thrown: false,
+                FriendFade: -1,
+                Moments: Moments,
+                Next: 1,
+            }
+            if(IsViewer(CasterName, TargetName)) ReleaseViewer = PlayViewer(Now, Origin, Stand, FriendHeight, Scale, FromAt, Target)
+        },
+    }
+}
+
+-- The kick's news: whom it landed on (TargetName, Target its model if this client has it), its
+-- stand-in ("" for none) and scale, its root as it was kicked, his friend's stand-in ("" for none)
+-- and how high its root stands
+export function PlayXTFriskRallyHit(Id: number, TargetName: string, Target: Model | nil, StandInName: string, TargetScale: number, From: CFrame, FriendName: string, FriendHeight: number) {
+    Plays[Id]?.Hit(TargetName, Target, StandInName, TargetScale, From, FriendName, FriendHeight)
+}
+
+-- What the caster and the one kicked see besides: the bars and the camera, from the kick to
+-- Times.End. KickedAt: the target's root as it was kicked, from Origin; Target: its model, followed
+-- once it is thrown. Gives back what puts it all back sooner (called off)
+function PlayViewer(Now: () => number, Origin: CFrame, Height: number, FriendHeight: number, Scale: number, KickedAt: Vector3, Target: Model | nil): () => void {
+    const Camera = workspace.CurrentCamera
+    -- Where it was, and how far from its own character: where it goes back to at the end, as
+    -- Counter's does
+    const Start = Camera.CFrame
+    const StartFov = Camera.FieldOfView
+    const OwnRoot = Players.LocalPlayer.Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    const HeadOf = (): Vector3 => OwnRoot and OwnRoot.Parent ~= nil ? OwnRoot.Position + Vector3.new(0, 1.5, 0) : Start.Position
+    const Offset = OwnRoot ? Start.Position - (GetTarget() ~= nil ? HeadOf() : Camera.Focus.Position) : Vector3.zero
+    const Screen = OpenScreen(false)
+    -- A place at scale 1, as the timeline's are: its Y from where a root stands
+    const Local = (At: Vector3): Vector3 => Origin * (At * Scale + Vector3.new(0, Height, 0))
+    const Look = (From: Vector3, To: Vector3, Roll: number = 0): CFrame => CFrame.lookAt(Local(From), Local(To)) * CFrame.Angles(0, 0, math.rad(Roll))
+    -- Where the target is, as Local takes it
+    const TargetAt = (Cut: number): Vector3 => (TargetRally(Cut, KickedAt, Height, FriendHeight, Scale).At.Position - Vector3.new(0, Height, 0)) / Scale
+    const Kicked = (KickedAt - Vector3.new(0, Height, 0)) / Scale
+    const Hang = TargetAt(Times.KJ)
+    const ReturnAt = Times.End - 0.45
+    const V = Vector3.new
+
+    -- A blow's punch-in (0 to 1): at once, held while it is stuck, then easing off
+    const Punch = (Since: number, Held: number): number => {
+        if(Since < 0) return 0
+        if(Since < 0.03) return Since / 0.03
+        return 1 - Smooth((Since - 0.03 - Held) / 0.25)
+    }
+
+    -- Where the camera is Cut seconds in (until ReturnAt), and its field of view
+    const Shot = (Cut: number): [CFrame, number] => {
+        if(Cut < Times.KickEnd) {
+            -- On his foot in it, aside of the way it will go, pressing in while it holds
+            const In = EaseOut(Clamp01((Cut - KICK_AT) / (Times.KickEnd - KICK_AT)))
+            const Middle = V(Kicked.X * 0.5, 0, Kicked.Z * 0.6)
+            return [Look(Middle + V(6.2, 0.6, -5.5):Lerp(V(5.4, 0.4, -4.8), In), Middle + V(0, -0.4, 0), 5 * In), WideFov(Lerp(62, 50, In))]
+        }
+        if(Cut < Times.Catch) {
+            -- Over the friend's shoulder: it comes flying at it
+            const Alpha = (Cut - Times.KickEnd) / (Times.Catch - Times.KickEnd)
+            return [Look(V(38.5, 1.8, -4.6), V(27, 1.6 - 0.8 * Alpha, 0.4)), WideFov(58)]
+        }
+        if(Cut < RELEASE_TIMES[1] + 0.05) {
+            -- Low before the friend: the whole swing
+            const Alpha = Smooth((Cut - Times.Catch) / (RELEASE_TIMES[1] - Times.Catch))
+            return [Look(V(30, -1.2, -13 + 1.5 * Alpha), V(32.6, 0.5, 0)), WideFov(60)]
+        }
+        if(Cut < FRIEND_TIMES[2] - 0.1) {
+            -- Beside him, his friend far off: it comes in, he spins into it, and it is gone again
+            const In = Punch(Cut - HIT_TIMES[1], 0.11)
+            return [Look(V(-2.6, 0.9, -8.2), V(3.4, 0.4, 0), -4 * In), WideFov(60 - 15 * In)]
+        }
+        if(Cut < RELEASE_TIMES[2] + 0.05) {
+            -- From the ground, looking up at it going over the friend's head
+            return [Look(V(22, -2, -9), V(30, 2.2, 0)), WideFov(68)]
+        }
+        if(Cut < FRIEND_TIMES[3] - 0.08) {
+            -- From ahead of him and aside: his fist coming at it, and it going off past the camera
+            const In = Punch(Cut - HIT_TIMES[2], 0.1)
+            return [Look(V(9.6, 0.5, -8.4), V(5.2, 0, 0), 5 * In), WideFov(62 - 16 * In)]
+        }
+        if(Cut < Times.Fast) {
+            -- The two of them and all of the way between, then in on him as he flips
+            const Alpha = Smooth((Cut - RELEASE_TIMES[3] + 0.08) / 0.26)
+            const In = Punch(Cut - HIT_TIMES[3], 0.09)
+            return [Look(V(18, 1.5, -19):Lerp(V(11, 0.4, -9.5), Alpha), V(18, 1, 0):Lerp(V(9.5, 1, 0), Alpha), 4 * In), WideFov(Lerp(62, 58, Alpha) - 12 * In)]
+        }
+        if(Cut < Times.Lob) {
+            -- On the target, the two striking it from either side: closer and closer, up with it
+            const Share = Clamp01((Cut - Times.Fast) / (Times.Lob - Times.Fast))
+            const Middle = V(16, TargetAt(Cut).Y, 0)
+            const Round = math.rad(Lerp(22, -16, Share))
+            const Away = Lerp(14, 8, Share)
+            return [Look(Middle + V(math.sin(Round) * Away, Lerp(1.5, -1.2, Share), -math.cos(Round) * Away), Middle + V(0, 0.1, 0), Lerp(0, -7, Share)), WideFov(Lerp(62, 44, Share * Share))]
+        }
+        if(Cut < Times.KJ - 0.2) {
+            -- From the ground by him: it hanging up there, him gathering himself under it
+            const Alpha = EaseOut((Cut - Times.Lob) / (Times.KJ - 0.2 - Times.Lob))
+            return [Look(V(-3.2, -1.6, -6.2), V(6.5, 4.2 + 1.4 * Alpha, 0)), WideFov(Lerp(74, 66, Alpha))]
+        }
+        if(Cut < Times.KJEnd) {
+            -- Side on to it: him coming in, the kick, held, closing in and tipping
+            const In = EaseOut(Clamp01((Cut - Times.KJ) / 0.05))
+            const Held = Clamp01((Cut - Times.KJ) / (Times.KJEnd - Times.KJ))
+            return [Look(Hang + V(0.6, -0.7, -10):Lerp(V(0, -0.6, -8.6), Held), Hang + V(-1.5, -0.1, 0), 9 * In), WideFov(64 - 14 * In - 4 * Held)]
+        }
+        if(Cut < Times.FinalCatch) {
+            -- Behind the friend: it comes down at it
+            return [Look(V(39.5, 5.6, -4.4), V(26, 6, 0.4)), WideFov(62)]
+        }
+        if(Cut < Times.Throw) {
+            -- From over it, round and round, the view opening as it speeds up
+            const Alpha = Clamp01((Cut - Times.FinalCatch) / (Times.Throw - Times.FinalCatch))
+            return [Look(V(27.5, 8.5, -11.5), V(32.4, 3.8, 0)), WideFov(Lerp(56, 68, Alpha * Alpha))]
+        }
+        -- Beside the friend, after the one thrown
+        const Alpha = EaseOut((Cut - Times.Throw) / (ReturnAt - Times.Throw))
+        const Root = Target?:FindFirstChild("HumanoidRootPart")
+        const Followed = Root and Root:IsA("BasePart") and Root.Parent ~= nil ? Root.Position : Local(V(Lerp(37, 48, Alpha), Lerp(4, -2, Alpha), 0))
+        return [CFrame.lookAt(Local(V(25.5 - 1.5 * Alpha, 7 + Alpha, -6.5)), Followed), WideFov(Lerp(58, 68, Alpha))]
+    }
+
+    -- An impact frame: the world black and white, blown out, for Life. Only for the two blows that
+    -- matter most
+    let Impact: ColorCorrectionEffect | nil = nil
+    const ClearImpact = () => {
+        Impact?:Destroy()
+        Impact = nil
+    }
+    const ImpactFrame = (Life: number) => {
+        ClearImpact()
+        const Made = Instance.new("ColorCorrectionEffect")
+        Made.Name = "XTFriskRallyImpact"
+        Made.Saturation = -1
+        Made.Contrast = 2
+        Made.Brightness = 0.1
+        Made.Parent = Camera
+        Impact = Made
+        task.delay(Life, () => {
+            if(Impact == Made) ClearImpact()
+        })
+    }
+
+    let ReleaseCamera: (() => void) | nil = nil
+    let Released = false
+    const Release = () => {
+        if(Released) return
+        Released = true
+        ReleaseCamera?.()
+        ClearImpact()
+        CloseScreen(Screen)
+    }
+    const Jolt = (Magnitude: number, Time: number) => {
+        const Made = StartShake(Magnitude, 16, 0, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+        task.delay(Time, () => StopShake(Made, 0.15))
+    }
+
+    -- What happens once, each at its time
+    const Moments: { At: number, Do: () => void }[] = [
+        { At: KICK_AT, Do: () => {
+            ImpactFrame(0.07)
+            Jolt(4, 0.2)
+        } },
+        { At: Times.KickEnd, Do: () => SpeedLines(Screen, 0.35, WHITE, PURPLE) },
+        { At: Times.Fast, Do: () => SpeedLines(Screen, Times.Lob - Times.Fast, WHITE, PURPLE) },
+        { At: Times.Lob, Do: () => Jolt(4, 0.12) },
+        { At: Times.KJEnd, Do: () => {
+            FlashScreen(Screen, WHITE, 0.35, 0.25)
+            Jolt(6, 0.2)
+        } },
+        { At: Times.FinalCatch, Do: () => Jolt(3.5, 0.12) },
+        { At: Times.Throw, Do: () => {
+            FlashScreen(Screen, PURPLE, 0.6, 0.3)
+            SpeedLines(Screen, 0.35, WHITE, PURPLE)
+            Jolt(6, 0.25)
+        } },
+    ]
+    for(const [K, At] of HIT_TIMES:entries()) {
+        Moments:push({ At: At, Do: () => {
+            if(K == HITS) {
+                ImpactFrame(0.1)
+                SpeedLines(Screen, Times.KJEnd - Times.KJ, WHITE, PURPLE)
+                Jolt(6, Times.KJEnd - Times.KJ)
+            } else {
+                Jolt(K <= WHOLE ? 4.5 : 1.2 + 0.12 * K, K <= WHOLE ? 0.14 : 0.04)
+            }
+        } })
+    }
+    for(K = 1, WHOLE) Moments:push({ At: FRIEND_TIMES[K], Do: () => Jolt(2.5, 0.1) })
+    table.sort(Moments, (A, B) => A.At < B.At)
+    let Next = 1
+    while(Next <= Moments.length and Now() - Moments[Next].At > LATE) Next += 1
+
+    let Returning = false
+    let Leaving = Start
+    let LeavingFov = StartFov
+    let View = Start
+    let Fov = StartFov
+    ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Release()
+            return
+        }
+        if(Cut >= ReturnAt) {
+            -- Back to its own character, as far from it and facing as it was
+            if(not Returning) {
+                Returning = true
+                Leaving = View
+                LeavingFov = Fov
+            }
+            const Alpha = Rush((Cut - ReturnAt) / (Times.End - ReturnAt))
+            View = Leaving:Lerp(Start.Rotation + (HeadOf() + Offset), Alpha)
+            Fov = Lerp(LeavingFov, BASE_FOV, Alpha)
+        } else {
+            const [Placed, Wide] = Shot(Cut)
+            View = Placed
+            Fov = Wide
+        }
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = View
+        Camera.FieldOfView = Fov
+        while(Next <= Moments.length and Cut >= Moments[Next].At) {
+            Moments[Next].Do()
+            Next += 1
+        }
+    })
+    return Release
+}

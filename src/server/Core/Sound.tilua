@@ -1,0 +1,11 @@
+import { FireAll } from "./ClientSend"
+
+-- Sounds the server wants everyone to hear. The server doesn't play them itself: each client
+-- is told, and plays its own copy (shared/Common/Sound), so none is cut short by the server
+-- deciding it is over before a client has played it out. Template must be where every client
+-- has it (ReplicatedStorage)
+
+-- At is where it is heard from: a point, or a part it follows while it plays (a character's root)
+export function PlaySound(Template: Sound, At: Vector3 | BasePart) {
+    FireAll("Sound", Template, At)
+}

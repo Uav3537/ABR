@@ -1,0 +1,14 @@
+import type { AsgoreConfig } from "../../../shared/Classes/Configs/Asgore"
+import type { SkillHandlers } from "../Skills"
+import { Tridents } from "./Tridents"
+import { Fire } from "./Fire"
+import { Souls } from "./Souls"
+
+-- Asgore's skills on the server: each page of AsgoreConfig.Pages by its name, holding one
+-- handler per skill in the order the page lists them. What isn't written yet is a stub, so the
+-- skill can still be picked (its Mana and cooldown are still taken, by Handler)
+export const AsgoreSkills = {
+    Fire: Fire,
+    Tridents: Tridents,
+    Souls: Souls,
+} as const satisfies SkillHandlers<typeof AsgoreConfig>

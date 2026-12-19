@@ -1,0 +1,450 @@
+import { Smooth, Flat, FlatUnit } from "../../Common/Math"
+
+-- GTFrisk's Hate3 (Hate, the third skill of phase 2, his second Ult), shared by the server
+-- (server/Skills/GTFrisk/Hate3), which moves everyone and hits, and every client
+-- (shared/SkillEffects/GTFrisk/Hate3Effect), which shows it, so both put everything in the same
+-- place at the same time. An original skill, not the original game's: its shape is the user's
+-- (2026-12-09); every number not theirs is a placeholder, to be tuned by eye.
+--
+-- The vortex: a black tornado VORTEX_HEIGHT tall, sent the way the caster faces. Whoever it
+-- reaches is caught: spun round its outside, rising to its top over RISE_TIME, then thrown up out
+-- of it. The first one caught (with the caster free to follow) is the cutscene's target: from its
+-- launch out of the top, everything is on the clock below (Hate3Cut, seconds from the launch),
+-- every place worked out from a Hate3Layout the server sends.
+-- The caster's animations are animations/GTFriskHate3Setup's, timed to these times (change both
+-- together)
+
+const UP = Vector3.yAxis
+
+-- From the press: the caster gathers (Hate3Cast) until CastEnd, thrusts the vortex out
+-- (Hate3Vortex) at Release, and is let go at Free
+export const Hate3Times = {
+    CastEnd: 0.35,
+    Release: 0.6,
+    Free: 0.9,
+} as const
+
+-- The vortex: how tall, how wide at its foot and at its top (its outside, studs), how far before
+-- the caster it starts, how fast it goes and for how long, catching all the while. Once it stops
+-- it stays there until everyone it caught is out of its top, then fades over VORTEX_FADE
+export const VORTEX_HEIGHT = 80
+export const VORTEX_FOOT = 7
+export const VORTEX_TOP = 24
+export const VORTEX_AHEAD = 8
+export const VORTEX_SPEED = 45
+export const MOVE_TIME = 3
+export const VORTEX_FADE = 0.6
+-- Caught within this much past its outside, from CATCH_BELOW under its foot up to its top
+export const CATCH_MARGIN = 3
+export const CATCH_BELOW = 6
+
+-- Caught: spun round it SPIN_TURNS times a second, carried out to its outside over OUT_SHARE of
+-- the rise, and up to TOP_GAP under its top over RISE_TIME, a hit every TICK_EVERY from the catch
+export const RISE_TIME = 2.2
+export const SPIN_TURNS = 1.4
+export const OUT_SHARE = 0.3
+export const OUT_GAP = 1.5
+export const TOP_GAP = 2
+export const TICK_EVERY = 0.2
+export const TICKS = math.round(RISE_TIME / TICK_EVERY)
+
+-- How long the vortex lasts from its Release, fade included: long enough for the last one it
+-- could catch to come out of its top
+export const VORTEX_LIFE = MOVE_TIME + RISE_TIME + 0.2 + VORTEX_FADE
+
+-- How wide its outside is at Height over its foot
+export function RadiusAt(Height: number): number {
+    const A = math.clamp(Height / VORTEX_HEIGHT, 0, 1)
+    -- Opening out faster toward the top, as a funnel
+    return VORTEX_FOOT + (VORTEX_TOP - VORTEX_FOOT) * A ^ 1.6
+}
+
+-- Where the vortex's foot is, Time after its Release. Start: its foot as it sets off, facing the
+-- way it goes; Distance: how far it goes before it stops
+export function VortexCenter(Start: CFrame, Distance: number, Time: number): Vector3 {
+    const Gone = math.clamp(Time * VORTEX_SPEED, 0, Distance)
+    return Start.Position + Start.LookVector * Gone
+}
+
+-- One caught: when (Time after the Release), at what angle round the middle (from its right,
+-- toward its front), how far out across the ground, and how high its root was over the foot
+export type Hate3Catch = {
+    Time: number,
+    Angle: number,
+    Radius: number,
+    Height: number,
+}
+
+-- Where the one caught is Time after the Release, until it comes out of the top: spinning round
+-- the middle, out to the outside and up to the top. Facing the way it spins
+export function CaughtAt(Start: CFrame, Distance: number, Catch: Hate3Catch, Time: number): CFrame {
+    const Since = math.clamp(Time - Catch.Time, 0, RISE_TIME)
+    const U = Since / RISE_TIME
+    const Center = VortexCenter(Start, Distance, Time)
+    const Top = VORTEX_HEIGHT - TOP_GAP
+    const Height = Catch.Height + (Top - Catch.Height) * U ^ 1.3
+    const Outside = RadiusAt(Height) + OUT_GAP
+    const Radius = Catch.Radius + (Outside - Catch.Radius) * Smooth(U / OUT_SHARE)
+    const Angle = Catch.Angle + Since * SPIN_TURNS * math.pi * 2
+    const Right = Start.RightVector
+    const Ahead = Start.LookVector
+    const Out = Right * math.cos(Angle) + Ahead * math.sin(Angle)
+    const Position = Center + Out * Radius + UP * Height
+    -- Along the way it goes round: a quarter turn on from straight out
+    const Along = Right * -math.sin(Angle) + Ahead * math.cos(Angle)
+    return CFrame.lookAt(Position, Position + Along)
+}
+
+-- The cutscene, in seconds from the target's launch out of the top
+const KickHit = 1.1
+const Land = 1.7
+const Swing = 3.9
+-- The slashes go in waves of 1, 2, 3, ... (SLASH_WAVES of them), WAVE_GAP apart, each taking
+-- SLASH_TRAVEL to reach the target
+export const SLASH_WAVES = 5
+export const WAVE_GAP = 0.3
+export const SLASH_TRAVEL = 0.9
+const SlashEnd = Swing + (SLASH_WAVES - 1) * WAVE_GAP + SLASH_TRAVEL
+-- The dash down from over the vortex at the target, fast, against its slow flight
+const Run2Start = SlashEnd + 0.8
+const Run2End = Run2Start + 0.3
+-- One lap round the target with the daggers
+export const ORBIT_TIME = 1.3
+const OrbitEnd = Run2End + ORBIT_TIME
+
+export const Hate3Cut = {
+    -- Thrown up out of the top to its highest by UpEnd, hanging there until the kick
+    UpEnd: 0.5,
+    -- The caster runs on (Hate3Run), then leaps (Hate3Jump) up beside it, on its right
+    RunStart: 0.05,
+    RunEnd: 0.4,
+    JumpEnd: 0.85,
+    -- The back spin kick (Hate3Kick): played from KickStart, landing at KickHit, which throws the
+    -- target down at 45 degrees onto the ground at Land
+    KickStart: 0.8,
+    KickHit: KickHit,
+    Land: Land,
+    -- The caster stays where it kicked, in the air over the vortex, turning to look at the target
+    TurnStart: KickHit + 0.15,
+    TurnEnd: Land + 0.45,
+    -- Slashes heard behind the shot of the target, one every SoundGap; then they appear over it,
+    -- one every AppearGap
+    SoundsStart: Land + 0.4,
+    SoundCount: 5,
+    SoundGap: 0.13,
+    Appear: Land + 1.15,
+    AppearGap: 0.03,
+    -- Beside the caster, in the air: its hand swung forward (Hate3Swing, from SwingStart) at Swing, sending
+    -- the slashes in their waves; the last reaches the target at SlashEnd
+    SideShot: Swing - 0.5,
+    SwingStart: Swing - 0.45,
+    Swing: Swing,
+    SlashEnd: SlashEnd,
+    -- The target thrown back off the ground: a burst, then in slow motion all through the lap,
+    -- still in the air at Final (never getting up)
+    PushStart: SlashEnd + 0.1,
+    PushEnd: OrbitEnd,
+    -- Black daggers come into both hands; the caster dashes down at it (Hate3Jump), then goes once
+    -- round it as it flies, spinning (Hate3Spin), stabbing; Final: the last hit, and it is thrown away
+    Daggers: SlashEnd + 0.35,
+    Run2Start: Run2Start,
+    Run2End: Run2End,
+    OrbitEnd: OrbitEnd,
+    Final: OrbitEnd,
+    -- The camera given back
+    End: OrbitEnd + 0.7,
+} as const
+
+-- The target's leap: this high out of the top. The caster's: how far it runs first (at most),
+-- how high its leap arcs over the straight line, and how far to the target's right it ends
+export const LAUNCH_UP = 28
+export const RUN_DISTANCE = 22
+export const JUMP_ARC = 14
+export const KICK_SIDE = 3.2
+-- The kick throws it down at this many degrees under level
+export const KICK_DOWN = 45
+-- The target thrown back after the slashes, this far in all: PUSH_BURST of it at once (over
+-- PUSH_BURST_TIME), the rest in slow motion, PUSH_HEIGHT off the ground
+export const PUSH_DISTANCE = 16
+export const PUSH_BURST = 0.2
+export const PUSH_BURST_TIME = 0.15
+export const PUSH_HEIGHT = 3
+-- The daggers' lap: this far out from the target's root, spinning SELF_TURNS times as it goes
+export const ORBIT_RADIUS = 3.4
+export const SELF_TURNS = 3
+-- The stabs heard all through the lap, one every STAB_EVERY
+export const STAB_EVERY = 0.1
+
+-- The slashes: how many, laid out beside the caster on an arc of the circle round the target
+-- that goes through the caster (SLASH_ARC degrees of it, sideways, the caster in its middle with
+-- SLASH_CLEAR degrees either side left to it), each a little above or below the arc (up to
+-- SLASH_LIFT degrees) and a little nearer or further (SLASH_OUT studs)
+export const SLASH_COUNT = 18
+export const SLASH_ARC = 60
+export const SLASH_CLEAR = 3
+export const SLASH_LIFT = 14
+export const SLASH_OUT = 10
+
+-- Everything placed in the cutscene, found by the server as it starts (its ground under each
+-- spot) and sent to every client
+export type Hate3Layout = {
+    -- The server's time the target came out of the top
+    LaunchAt: number,
+    -- The caster's root as the cutscene started, upright
+    CasterStart: CFrame,
+    -- The target's root as it comes out of the top
+    Launch: Vector3,
+    -- Where the target's root comes down (on the ground, its feet under it)
+    Land: Vector3,
+    -- Where the caster's root stays to swing (where it kicked, LayoutKick), and where the
+    -- target's ends up after the push
+    Spot: Vector3,
+    Slide: Vector3,
+    -- How far each root is above its feet, and the caster's scale
+    CasterFeet: number,
+    TargetFeet: number,
+    Scale: number,
+}
+
+-- The way across the ground from the caster to where the target comes out
+export function LayoutDir(Layout: Hate3Layout): Vector3 {
+    return FlatUnit(Layout.Launch - Layout.CasterStart.Position, FlatUnit(Layout.CasterStart.LookVector, Vector3.new(0, 0, -1)))
+}
+
+-- The top of the target's leap
+export function LayoutApex(Layout: Hate3Layout): Vector3 {
+    return Layout.Launch + UP * LAUNCH_UP
+}
+
+-- The target's right as it hangs there, facing the caster: where the caster comes to kick
+export function LayoutSide(Layout: Hate3Layout): Vector3 {
+    return (-LayoutDir(Layout)):Cross(UP)
+}
+
+-- The caster's root as the kick lands
+export function LayoutKick(Layout: Hate3Layout): Vector3 {
+    return LayoutApex(Layout) + LayoutSide(Layout) * KICK_SIDE * Layout.Scale
+}
+
+-- The way the kick throws it: away from the caster, KICK_DOWN under level
+export function KickWay(Layout: Hate3Layout): Vector3 {
+    const Down = math.rad(KICK_DOWN)
+    return (-LayoutSide(Layout)) * math.cos(Down) - UP * math.sin(Down)
+}
+
+-- Where the caster's run ends
+function RunEndAt(Layout: Hate3Layout): Vector3 {
+    const From = Layout.CasterStart.Position
+    const Across = Flat(Layout.Launch - From).Magnitude
+    return From + LayoutDir(Layout) * math.min(RUN_DISTANCE * Layout.Scale, Across * 0.4)
+}
+
+-- The way from the caster's spot to the target where it landed: the slashes' plane is across it
+export function SlashAway(Layout: Hate3Layout): Vector3 {
+    return FlatUnit(Layout.Land - Layout.Spot, LayoutDir(Layout))
+}
+
+-- The daggers' lap: where it starts (between the target and the caster's spot)
+function OrbitStartAngle(Layout: Hate3Layout): number {
+    const Out = FlatUnit(Layout.Spot - Layout.Slide, -SlashAway(Layout))
+    return math.atan2(Out.Z, Out.X)
+}
+
+-- The target's root in its slow flight after the push, at Time
+function PushedAt(Layout: Hate3Layout, Time: number): Vector3 {
+    const Times = Hate3Cut
+    const Since = math.max(Time - Times.PushStart, 0)
+    let Gone: number
+    if(Since <= PUSH_BURST_TIME) {
+        const U = Since / PUSH_BURST_TIME
+        Gone = PUSH_BURST * (1 - (1 - U) ^ 2)
+    } else {
+        const U = math.clamp((Since - PUSH_BURST_TIME) / (Times.PushEnd - Times.PushStart - PUSH_BURST_TIME), 0, 1)
+        Gone = PUSH_BURST + (1 - PUSH_BURST) * U
+    }
+    const Rise = 1 - (1 - math.clamp(Since / PUSH_BURST_TIME, 0, 1)) ^ 2
+    return Layout.Land:Lerp(Layout.Slide, Gone) + UP * PUSH_HEIGHT * Rise
+}
+
+-- On the lap round the target as it flies, at Time: level with it, Angle round it
+function OrbitPoint(Layout: Hate3Layout, Angle: number, Time: number): Vector3 {
+    const Center = PushedAt(Layout, Time)
+    return Vector3.new(Center.X, Center.Y - Layout.TargetFeet + Layout.CasterFeet, Center.Z)
+        + Vector3.new(math.cos(Angle), 0, math.sin(Angle)) * ORBIT_RADIUS * Layout.Scale
+}
+
+-- Facing Way across the ground, at Position
+function Facing(Position: Vector3, Way: Vector3, Fallback: Vector3): CFrame {
+    return CFrame.lookAt(Position, Position + FlatUnit(Way, Fallback))
+}
+
+-- A quadratic curve From to To through Control, at U
+function Curve(From: Vector3, Control: Vector3, To: Vector3, U: number): Vector3 {
+    const A = From:Lerp(Control, U)
+    const B = Control:Lerp(To, U)
+    return A:Lerp(B, U)
+}
+
+-- The target's root at Time from the launch
+export function TargetAt(Layout: Hate3Layout, Time: number): CFrame {
+    const Times = Hate3Cut
+    const Dir = LayoutDir(Layout)
+    const Apex = LayoutApex(Layout)
+    if(Time <= Times.UpEnd) {
+        const U = math.clamp(Time / Times.UpEnd, 0, 1)
+        return Facing(Layout.Launch:Lerp(Apex, 1 - (1 - U) * (1 - U)), -Dir, -Dir)
+    }
+    if(Time <= Times.KickHit) {
+        -- Hanging there, drifting a little higher
+        const U = (Time - Times.UpEnd) / (Times.KickHit - Times.UpEnd)
+        return Facing(Apex + UP * 0.8 * math.sin(U * math.pi / 2), -Dir, -Dir)
+    }
+    -- Thrown down, facing back up the way it came
+    const Back = -KickWay(Layout)
+    if(Time <= Times.Land) {
+        const U = (Time - Times.KickHit) / (Times.Land - Times.KickHit)
+        return Facing(Apex:Lerp(Layout.Land, U), Back, -Dir)
+    }
+    const ToCaster = Layout.Spot - Layout.Land
+    if(Time <= Times.PushStart) return Facing(Layout.Land, ToCaster, Back)
+    -- Thrown back off the ground, then in slow motion, facing the way it came
+    return Facing(PushedAt(Layout, Time), ToCaster, Back)
+}
+
+-- The caster's root at Time from the launch, and how far round it has spun about itself (for the
+-- afterimages and the daggers' lap, nothing else)
+export function CasterAt(Layout: Hate3Layout, Time: number): CFrame {
+    const Times = Hate3Cut
+    const Dir = LayoutDir(Layout)
+    const Start = Layout.CasterStart
+    const RunEnd = RunEndAt(Layout)
+    const Kick = LayoutKick(Layout)
+    const Apex = LayoutApex(Layout)
+    if(Time <= Times.RunStart) return Facing(Start.Position, Dir, Start.LookVector)
+    if(Time <= Times.RunEnd) {
+        const U = (Time - Times.RunStart) / (Times.RunEnd - Times.RunStart)
+        return Facing(Start.Position:Lerp(RunEnd, U), Dir, Dir)
+    }
+    if(Time <= Times.JumpEnd) {
+        -- A leap up to its side: fast off the ground, slowing as it gets there
+        const U = (Time - Times.RunEnd) / (Times.JumpEnd - Times.RunEnd)
+        const Ease = 1 - (1 - U) ^ 2
+        const Control = RunEnd:Lerp(Kick, 0.5) + UP * JUMP_ARC * Layout.Scale
+        return Facing(Curve(RunEnd, Control, Kick, Ease), Apex - Kick, Dir)
+    }
+    -- The kick: facing the target, then spun back round through its back (270 degrees) to its
+    -- right side toward it as the heel lands, held there
+    const Toward = FlatUnit(Apex - Kick, Dir)
+    if(Time <= Times.TurnStart) {
+        const U = math.clamp((Time - Times.JumpEnd) / (Times.KickHit - Times.JumpEnd), 0, 1)
+        const Spin = -math.rad(270) * (U * U * (3 - 2 * U))
+        const Face = CFrame.lookAt(Vector3.zero, Toward)
+        return CFrame.new(Kick) * Face * CFrame.Angles(0, Spin, 0)
+    }
+    -- Staying there in the air, turning round to face the target where it lands
+    const Kicked = CFrame.lookAt(Vector3.zero, Toward) * CFrame.Angles(0, -math.rad(270), 0)
+    if(Time <= Times.TurnEnd) {
+        const U = (Time - Times.TurnStart) / (Times.TurnEnd - Times.TurnStart)
+        const Look = FlatUnit(Layout.Land - Layout.Spot, Toward)
+        return CFrame.new(Layout.Spot) * Kicked.Rotation:Lerp(CFrame.lookAt(Vector3.zero, Look), Smooth(U))
+    }
+    if(Time <= Times.Run2Start) {
+        return Facing(Layout.Spot, TargetAt(Layout, Time).Position - Layout.Spot, SlashAway(Layout))
+    }
+    const StartAngle = OrbitStartAngle(Layout)
+    if(Time <= Times.Run2End) {
+        -- Dashed down at it from the air, fast, straight at where it will be
+        const OrbitFrom = OrbitPoint(Layout, StartAngle, Times.Run2End)
+        const U = (Time - Times.Run2Start) / (Times.Run2End - Times.Run2Start)
+        return Facing(Layout.Spot:Lerp(OrbitFrom, U * (2 - U)), OrbitFrom - Layout.Spot, SlashAway(Layout))
+    }
+    if(Time <= Times.OrbitEnd) {
+        -- Once round it as it flies, the way the angle grows, spinning about itself the same way
+        const U = (Time - Times.Run2End) / ORBIT_TIME
+        const Angle = StartAngle + U * math.pi * 2
+        const Position = OrbitPoint(Layout, Angle, Time)
+        const Center = PushedAt(Layout, Time)
+        const Inward = Vector3.new(Center.X, Position.Y, Center.Z) - Position
+        const Base = CFrame.lookAt(Vector3.zero, FlatUnit(Inward, Dir))
+        return CFrame.new(Position) * Base * CFrame.Angles(0, -U * SELF_TURNS * math.pi * 2, 0)
+    }
+    const OrbitTo = OrbitPoint(Layout, StartAngle, Times.OrbitEnd)
+    return Facing(OrbitTo, PushedAt(Layout, Times.OrbitEnd) - OrbitTo, SlashAway(Layout))
+}
+
+-- The slashes' places beside the caster, the same on the server and every client: for each, how
+-- far round the arc from the caster (degrees, sideways: left of it negative), how far above (or
+-- below, negative) the arc, how much further out than the caster, and its roll. And the order
+-- they go in (the first wave the first, the next two after, ...)
+export type SlashSpot = { Angle: number, Lift: number, Out: number, Roll: number }
+const SlashRng = Random.new(91537)
+export const SLASH_SPOTS: SlashSpot[] = []
+do {
+    -- Every other one on each side, from beside the caster out to the arc's end
+    const PerSide = math.ceil(SLASH_COUNT / 2)
+    for(i = 1, SLASH_COUNT) {
+        const Side = i % 2 == 0 ? 1 : -1
+        const Rank = math.ceil(i / 2)
+        const Along = SLASH_CLEAR + (SLASH_ARC / 2 - SLASH_CLEAR) * (Rank - 1) / math.max(PerSide - 1, 1)
+        -- Above and below in turn, by more or less
+        const Lift = (Rank % 2 == 0 ? 1 : -1) * Side * SlashRng:NextNumber(0.25, 1) * SLASH_LIFT
+        SLASH_SPOTS:push({
+            Angle: Side * Along + SlashRng:NextNumber(-1.5, 1.5),
+            Lift: Lift,
+            Out: SlashRng:NextNumber(-SLASH_OUT, SLASH_OUT),
+            Roll: SlashRng:NextNumber(-70, 70),
+        })
+    }
+}
+export const SLASH_ORDER: number[] = []
+for(i = 1, SLASH_COUNT) SLASH_ORDER:push(i)
+for(i = SLASH_COUNT, 2, -1) {
+    const J = SlashRng:NextInteger(1, i)
+    const Held = SLASH_ORDER[i]
+    SLASH_ORDER[i] = SLASH_ORDER[J]
+    SLASH_ORDER[J] = Held
+}
+
+-- When the Index-th slash (of SLASH_SPOTS) sets off, from the launch: by its place in the order,
+-- in waves of 1, 2, 3, ...
+export const SLASH_LEAVE: number[] = []
+do {
+    let Wave = 1
+    let InWave = 0
+    for(const Index of SLASH_ORDER) {
+        if(InWave >= Wave) {
+            Wave += 1
+            InWave = 0
+        }
+        InWave += 1
+        SLASH_LEAVE[Index] = Swing + (math.min(Wave, SLASH_WAVES) - 1) * WAVE_GAP
+    }
+}
+
+-- Where the slashes go into: the target lying where it landed, a little above its root
+export function SlashGoal(Layout: Hate3Layout): Vector3 {
+    return Layout.Land + UP * 0.5
+}
+
+-- Where the Index-th slash is at Time from the launch: in its place, then off toward the target,
+-- slowly at first and faster and faster, there SLASH_TRAVEL after it set off. Facing the way it goes,
+-- rolled
+export function SlashAt(Layout: Hate3Layout, Index: number, Time: number): CFrame {
+    const Spot = SLASH_SPOTS[Index]
+    const Goal = SlashGoal(Layout)
+    -- The circle round the target through the caster: out toward the caster, sideways across it,
+    -- and up off it
+    const ToCaster = Layout.Spot - Goal
+    const Radius = ToCaster.Magnitude
+    const Out = Radius > 1e-3 ? ToCaster.Unit : -SlashAway(Layout)
+    let Side = Out:Cross(UP)
+    Side = Side.Magnitude > 1e-3 ? Side.Unit : (-SlashAway(Layout)):Cross(UP)
+    const Lift = Side:Cross(Out).Unit
+    const Angle = math.rad(Spot.Angle)
+    const Up = math.rad(Spot.Lift)
+    const Way = (Out * math.cos(Angle) + Side * math.sin(Angle)) * math.cos(Up) + Lift * math.sin(Up)
+    const From = Goal + Way * (Radius + Spot.Out)
+    const U = math.clamp((Time - SLASH_LEAVE[Index]) / SLASH_TRAVEL, 0, 1)
+    const Position = From:Lerp(Goal, U ^ 2.6)
+    return CFrame.lookAt(Position, Position + (Goal - From).Unit) * CFrame.Angles(0, 0, math.rad(Spot.Roll))
+}

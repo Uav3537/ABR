@@ -1,0 +1,501 @@
+import { ShowPart, Swell, WaveRing } from "./UltProps"
+import { MapParams, Puff } from "../Asgore/Ult/Common"
+import { InRange, Tween } from "../../Effects/EffectParts"
+import { EffectsFolder } from "../../Common/Folders"
+import { EaseOut } from "../../Common/Math"
+
+-- How GTGaster's Ult (UltCutscene) breaks the ground up, each client's own: rocks thrown about,
+-- bouncing and lying there; slabs heaved up round a blow, or in a wave running outward; glowing
+-- fissures; dust; and what is in the air: lightning, motes rising, light drawn in, and the blaze
+-- where the giant beams land. The broken ground looks as the ground it comes out of. All of it is
+-- for show alone, and goes with Drop
+
+const RunService = game:GetService("RunService")
+
+-- Nothing is made for one further than this from the camera
+const RANGE = 500
+-- How fast the rocks fall (studs a second, each second)
+const GRAVITY = 95
+-- The most rocks there at once: past it others go to make room
+const MAX_ROCKS = 240
+-- How fast a blow runs outward over the ground (studs a second)
+const SPREAD = 85
+-- Slabs of a wave are kept this far from the camera, so none comes up in its face
+const CAMERA_CLEAR = 10
+-- A mote nearer the camera than this many times its size is not shown, or it would fill the picture
+const MOTE_CLEAR = 75
+-- A fissure's bends
+const FISSURE_STEPS = 5
+const LIGHTNING_STEPS = 8
+
+type Rock = { Part: BasePart, At: Vector3, Speed: Vector3, Turn: CFrame, Axis: Vector3, Spin: number, Floor: number, Bounces: number, Until: number }
+type Slab = { Part: BasePart, Deep: number }
+type Floor = { At: Vector3, Color: Color3, Material: Enum.Material, Variant: string }
+type Ring = { Radius: number, Size: number }
+-- Ends what gave it back
+export type Stop = () => void
+
+-- A throw of rocks: how many, how big (studs, from and to), how fast outward and upward, from how
+-- wide a patch, how long they lie there. Hot: one in four glows this colour, with a trail
+export type Throw = { Count: number, Small: number, Big: number, Out: number, Up: number, Wide: number, Life: number, Hot?: Color3 }
+
+-- Rocks: thrown up off the ground at At
+-- Crater: rings of slabs round At, tilted up away from it, there until Drop: each ring's radius,
+-- and how big its slabs are. With a Life they sink back after it
+-- Ripple: a wave of slabs running out from From to To studs off At, each sinking back behind it
+-- Fissures: Count glowing cracks from Inner studs off At, about Reach long, there until Drop, or
+-- for Life
+-- Spikes: Count spikes of light shot up out of the ground round At, High tall, and gone
+-- Tint: every fissure there is turned to Color
+-- Dust: a ring of it rolling Away studs outward
+-- Lightning: a bolt, there for a moment
+-- Motes: rising round At over a circle Radius wide, High up. Gives back what stops them
+-- Gather: streaks of light drawn in to where Point is, from Radius off it. As Motes
+-- Blaze: a flickering ball of light on At, Across wide, growing. As Motes
+-- Drop: all of it gone, After seconds from now. Nothing more is made
+export type UltDebris = {
+    Rocks: (At: Vector3, Throw: Throw) => void,
+    Crater: (At: Vector3, Rings: Ring[], Life?: number) => void,
+    Ripple: (At: Vector3, From: number, To: number, Size: number) => void,
+    Fissures: (At: Vector3, Inner: number, Reach: number, Count: number, Width: number, Color: Color3, Life?: number) => void,
+    Spikes: (At: Vector3, Count: number, High: number, Color: Color3) => void,
+    Tint: (Color: Color3) => void,
+    Dust: (At: Vector3, Radius: number, Count: number, Size: number, Away: number) => void,
+    Lightning: (From: Vector3, To: Vector3, Color: Color3, Thick: number) => void,
+    Motes: (At: Vector3, Radius: number, High: number, Count: number, Size: number, Color: Color3) => Stop,
+    Gather: (Point: () => Vector3, Radius: number, Count: number, Thick: number, Color: Color3) => Stop,
+    Blaze: (At: Vector3, Across: number, Color: Color3) => Stop,
+    Drop: (After: number) => void,
+}
+
+-- How long a Blaze goes on growing
+const BLAZE_GROW = 2
+
+-- The way Angle points across the ground
+function Circle(Angle: number): Vector3 {
+    return Vector3.new(math.cos(Angle), 0, math.sin(Angle))
+}
+
+function Shrink(Part: BasePart, Time: number) {
+    Tween(Part, Time, { Size: Vector3.one * 0.05, Transparency: 1 })
+    task.delay(Time, () => Part:Destroy())
+}
+
+-- A slab back down into the ground
+function Sink(Item: Slab, Time: number) {
+    Tween(Item.Part, Time, { CFrame: Item.Part.CFrame - Vector3.new(0, Item.Deep, 0) })
+    task.delay(Time, () => Item.Part:Destroy())
+}
+
+-- Item out of List, if it is still there: whether it was
+function Take<T>(List: T[], Item: T): boolean {
+    const Index = List:indexOf(Item)
+    if(Index == nil) return false
+    List[Index] = List[List.length]
+    List:pop()
+    return true
+}
+
+function AddTrail(Part: BasePart, Across: number, Color: Color3, Hot: boolean) {
+    const Top = Instance.new("Attachment")
+    const Bottom = Instance.new("Attachment")
+    Top.Position = Vector3.new(0, Across * 0.3, 0)
+    Bottom.Position = Vector3.new(0, -Across * 0.3, 0)
+    Top.Parent = Part
+    Bottom.Parent = Part
+    const Trail = Instance.new("Trail")
+    Trail.Attachment0 = Top
+    Trail.Attachment1 = Bottom
+    Trail.Lifetime = 0.28
+    Trail.FaceCamera = true
+    Trail.LightEmission = Hot ? 1 : 0
+    Trail.Color = ColorSequence.new(Color)
+    Trail.Transparency = NumberSequence.new(Hot ? 0.2 : 0.55, 1)
+    Trail.WidthScale = NumberSequence.new(1, 0.1)
+    Trail.Parent = Part
+}
+
+export function MakeUltDebris(): UltDebris {
+    const Rng = Random.new()
+    const Params = MapParams()
+    const Rocks: Rock[] = []
+    const Slabs: Slab[] = []
+    const Glows: BasePart[] = []
+    const Darks: BasePart[] = []
+    const Loops: { Step: (Time: number) => void, Parts: BasePart[], Began: number, Over: boolean }[] = []
+    let Dropped = false
+
+    const Reached = (At: Vector3): boolean => not Dropped and InRange(At, RANGE)
+    -- The ground under a spot, and what it looks like
+    const FloorAt = (At: Vector3): Floor | nil => {
+        const Hit = workspace:Raycast(At + Vector3.new(0, 6, 0), Vector3.new(0, -14, 0), Params)
+        if(not Hit or Hit.Normal.Y < 0.6) return nil
+        const Ground = Hit.Instance as BasePart
+        return { At: Hit.Position, Color: Ground.Color, Material: Hit.Material, Variant: Ground.MaterialVariant }
+    }
+    -- A piece of Ground, a little lighter or darker than it, so the pieces tell apart
+    const PieceOf = (Name: string, Ground: Floor, Size: Vector3, Wedge: boolean): BasePart => {
+        const Part: BasePart = Wedge ? Instance.new("WedgePart") : Instance.new("Part")
+        Part.Name = Name
+        Part.Anchored = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.CastShadow = false
+        Part.Material = Ground.Material
+        Part.MaterialVariant = Ground.Variant
+        Part.Color = Ground.Color:Lerp(Rng:NextNumber() < 0.5 ? Color3.new(0, 0, 0) : Color3.new(1, 1, 1), Rng:NextNumber(0, 0.16))
+        Part.Size = Size
+        return Part
+    }
+
+    const StepRocks = (Delta: number) => {
+        const Clock = os.clock()
+        const Parts: BasePart[] = []
+        const Places: CFrame[] = []
+        for(i = Rocks.length, 1, -1) {
+            const Item = Rocks[i]
+            if(Clock >= Item.Until) {
+                Shrink(Item.Part, 0.45)
+                Rocks[i] = Rocks[Rocks.length]
+                Rocks:pop()
+                continue
+            }
+            -- Lying still
+            if(Item.Bounces > 3) continue
+            Item.Speed -= Vector3.new(0, GRAVITY * Delta, 0)
+            Item.At += Item.Speed * Delta
+            Item.Turn = CFrame.fromAxisAngle(Item.Axis, Item.Spin * Delta) * Item.Turn
+            if(Item.At.Y <= Item.Floor and Item.Speed.Y < 0) {
+                Item.At = Vector3.new(Item.At.X, Item.Floor, Item.At.Z)
+                Item.Bounces = Item.Speed.Y > -7 ? 4 : Item.Bounces + 1
+                Item.Speed = Vector3.new(Item.Speed.X * 0.55, -Item.Speed.Y * 0.34, Item.Speed.Z * 0.55)
+                Item.Spin *= 0.6
+            }
+            Parts:push(Item.Part)
+            Places:push(Item.Turn + Item.At)
+        }
+        if(Parts.length > 0) workspace:BulkMoveTo(Parts, Places, Enum.BulkMoveMode.FireCFrameChanged)
+    }
+    const Connection = RunService.RenderStepped:Connect((Delta: number) => {
+        StepRocks(math.min(Delta, 0.1))
+        const Clock = os.clock()
+        for(const Item of Loops) {
+            if(not Item.Over) Item.Step(Clock - Item.Began)
+        }
+    })
+    -- Step run every frame on Parts, until what it gives back is called
+    const Loop = (Parts: BasePart[], Step: (Time: number) => void): Stop => {
+        const Made = { Step: Step, Parts: Parts, Began: os.clock(), Over: false }
+        Loops:push(Made)
+        return () => {
+            if(Made.Over) return
+            Made.Over = true
+            for(const Part of Parts) Shrink(Part, 0.25)
+        }
+    }
+
+    -- A slab up out of the ground at Where, tilted away from the middle (Out, a unit), in Time
+    const Heave = (Where: Vector3, Out: Vector3, Size: number, Time: number): Slab | nil => {
+        const Ground = FloorAt(Where)
+        if(not Ground) return nil
+        const Thick = Size * Rng:NextNumber(0.35, 0.6)
+        const Whole = Vector3.new(Size * Rng:NextNumber(0.85, 1.3), Thick, Size * Rng:NextNumber(0.8, 1.25))
+        const Part = PieceOf("UltSlab", Ground, Whole * 0.6, Rng:NextNumber() < 0.25)
+        const Tilt = CFrame.Angles(math.rad(Rng:NextNumber(18, 42)), math.rad(Rng:NextNumber(-22, 22)), math.rad(Rng:NextNumber(-14, 14)))
+        const Rest = CFrame.lookAt(Ground.At, Ground.At + Out) * Tilt - Vector3.new(0, Thick * 0.2, 0)
+        Part.CFrame = Rest - Vector3.new(0, Size * 1.2, 0)
+        Part.Parent = EffectsFolder
+        Tween(Part, Time, { CFrame: Rest, Size: Whole }, Enum.EasingStyle.Back)
+        return { Part: Part, Deep: Size * 1.3 }
+    }
+
+    -- One strip of a fissure along the ground, growing from From to To after Wait, its dark edges
+    -- under it
+    const Strip = (From: Vector3, To: Vector3, Wide: number, Wait: number, Color: Color3, Life?: number) => {
+        const Long = (To - From).Magnitude
+        if(Long < 0.05) return
+        const Way = CFrame.lookAt(From, To)
+        const Time = math.max(Long / SPREAD, 0.03)
+        task.delay(Wait, () => {
+            if(Dropped) return
+            for(const Lit of [false, true]) {
+                const Part = ShowPart("UltFissure", Lit ? Color : Color3.fromRGB(12, 8, 16), Vector3.new(Wide * (Lit ? 1 : 2.3), Lit ? 0.12 : 0.06, 0.05), Lit ? Enum.Material.Neon : Enum.Material.SmoothPlastic)
+                Part.CFrame = Way
+                Part.Parent = EffectsFolder
+                -- Over the next one a little, so no gap shows at a bend
+                Tween(Part, Time, { Size: Vector3.new(Part.Size.X, Part.Size.Y, Long + Wide * 0.8), CFrame: Way * CFrame.new(0, 0, -Long / 2) }, Enum.EasingStyle.Linear)
+                const Own = Lit ? Glows : Darks
+                Own:push(Part)
+                if(Life ~= nil) task.delay(Life, () => {
+                    if(not Take(Own, Part)) return
+                    Tween(Part, 0.4, { Transparency: 1 })
+                    task.delay(0.4, () => Part:Destroy())
+                })
+            }
+        })
+    }
+
+    const End = () => {
+        Connection:Disconnect()
+        for(const Item of Rocks) Shrink(Item.Part, 0.45)
+        for(const Item of Slabs) Sink(Item, 0.6)
+        for(const Parts of [Glows, Darks]) {
+            for(const Part of Parts) {
+                Tween(Part, 0.5, { Transparency: 1 })
+                task.delay(0.5, () => Part:Destroy())
+            }
+        }
+    }
+
+    return {
+        Rocks: (At: Vector3, Throw: Throw) => {
+            if(not Reached(At)) return
+            const Under = FloorAt(At)
+            if(not Under) return
+            for(i = 1, Throw.Count) {
+                const Way = Circle(Rng:NextNumber(0, math.pi * 2))
+                const From = Under.At + Way * Rng:NextNumber(0, Throw.Wide)
+                -- Most small, a few big, and those slower
+                const Share = Rng:NextNumber() ^ 2.5
+                const Across = Throw.Small + (Throw.Big - Throw.Small) * Share
+                const Push = 1 - 0.45 * Share
+                const Speed = Way * Throw.Out * Rng:NextNumber(0.25, 1) * Push + Vector3.new(0, Throw.Up * Rng:NextNumber(0.45, 1) * Push, 0)
+                -- The ground where it comes down
+                const Land = FloorAt(From + Vector3.new(Speed.X, 0, Speed.Z) * (2 * Speed.Y / GRAVITY)) ?? Under
+                const Hot = i % 4 == 0 ? Throw.Hot : nil
+                const Part = PieceOf("UltRock", Under, Vector3.new(Across, Across * Rng:NextNumber(0.45, 0.9), Across * Rng:NextNumber(0.6, 1.2)), i % 3 == 0)
+                if(Hot) {
+                    Part.Material = Enum.Material.Neon
+                    Part.Color = Hot
+                    Part.Size *= 0.6
+                }
+                Part.CFrame = CFrame.new(From)
+                if(Hot or Share > 0.5) AddTrail(Part, Across, Hot ?? Under.Color:Lerp(Color3.fromRGB(120, 115, 125), 0.5), Hot ~= nil)
+                Part.Parent = EffectsFolder
+                if(Rocks.length >= MAX_ROCKS) Rocks:shift()?.Part:Destroy()
+                Rocks:push({
+                    Part: Part,
+                    At: From,
+                    Speed: Speed,
+                    Turn: CFrame.Angles(Rng:NextNumber(0, 6), Rng:NextNumber(0, 6), 0),
+                    Axis: Vector3.new(Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1), Rng:NextNumber(0.1, 1)).Unit,
+                    Spin: Rng:NextNumber(4, 15),
+                    Floor: Land.At.Y + Across * 0.22,
+                    Bounces: 0,
+                    Until: os.clock() + Throw.Life * Rng:NextNumber(0.7, 1.2),
+                })
+            }
+        },
+        Crater: (At: Vector3, Rings: Ring[], Life?: number) => {
+            if(not Reached(At)) return
+            for(const Ring of Rings) {
+                task.delay(Ring.Radius / SPREAD, () => {
+                    if(Dropped) return
+                    const Count = math.max(math.floor(2 * math.pi * Ring.Radius / Ring.Size), 3)
+                    const Turn = Rng:NextNumber(0, 6)
+                    for(i = 1, Count) {
+                        const Out = Circle(Turn + (i + Rng:NextNumber(-0.2, 0.2)) / Count * math.pi * 2)
+                        const Made = Heave(At + Out * Ring.Radius * Rng:NextNumber(0.93, 1.08), Out, Ring.Size * Rng:NextNumber(0.7, 1.15), Rng:NextNumber(0.1, 0.2))
+                        if(not Made) continue
+                        Slabs:push(Made)
+                        if(Life ~= nil) task.delay(Life * Rng:NextNumber(0.8, 1.2), () => {
+                            if(Take(Slabs, Made)) Sink(Made, 0.4)
+                        })
+                    }
+                })
+            }
+        },
+        Ripple: (At: Vector3, From: number, To: number, Size: number) => {
+            if(not Reached(At)) return
+            for(Radius = From, To, Size * 1.9) {
+                task.delay((Radius - From) / SPREAD, () => {
+                    if(Dropped) return
+                    const Own = Size * (1 - 0.45 * (Radius - From) / (To - From))
+                    -- Gaps between them, more the further out
+                    const Count = math.min(math.floor(2 * math.pi * Radius / (Own * 1.5)), 26)
+                    const Turn = Rng:NextNumber(0, 6)
+                    const Eye = workspace.CurrentCamera.CFrame.Position
+                    for(i = 1, Count) {
+                        const Out = Circle(Turn + (i + Rng:NextNumber(-0.3, 0.3)) / Count * math.pi * 2)
+                        const Where = At + Out * Radius
+                        if((Where - Eye).Magnitude < CAMERA_CLEAR) continue
+                        const Made = Heave(Where, Out, Own * Rng:NextNumber(0.75, 1.3), 0.12)
+                        if(Made) task.delay(Rng:NextNumber(0.2, 0.34), () => Sink(Made, 0.4))
+                    }
+                })
+            }
+        },
+        Fissures: (At: Vector3, Inner: number, Reach: number, Count: number, Width: number, Color: Color3, Life?: number) => {
+            if(not Reached(At)) return
+            for(i = 1, Count) {
+                let Angle = (i + Rng:NextNumber(-0.3, 0.3)) / Count * math.pi * 2
+                let Out = Inner
+                const First = FloorAt(At + Circle(Angle) * Inner)
+                if(not First) continue
+                let Last = First.At
+                const Each = Reach * Rng:NextNumber(0.65, 1.1) / FISSURE_STEPS
+                for(Step = 1, FISSURE_STEPS) {
+                    const Before = Out
+                    Out += Each * Rng:NextNumber(0.7, 1.3)
+                    Angle += Rng:NextNumber(-1, 1) * 2.2 / math.max(Out, 4)
+                    const Next = FloorAt(At + Circle(Angle) * Out)
+                    if(not Next or math.abs(Next.At.Y - Last.Y) > 3) break
+                    const Thick = Width * (1.1 - Step / FISSURE_STEPS)
+                    Strip(Last, Next.At, Thick, Before / SPREAD, Color, Life)
+                    -- A short one off to the side
+                    if(Step > 1 and Step < FISSURE_STEPS and Rng:NextNumber() < 0.4) {
+                        const Off = (Rng:NextNumber() < 0.5 ? -1 : 1) * 3 / math.max(Out, 4)
+                        const Side = FloorAt(At + Circle(Angle + Off) * (Out + Each * 0.8))
+                        if(Side and math.abs(Side.At.Y - Next.At.Y) < 3) Strip(Next.At, Side.At, Thick * 0.5, Out / SPREAD, Color, Life)
+                    }
+                    Last = Next.At
+                }
+            }
+        },
+        Spikes: (At: Vector3, Count: number, High: number, Color: Color3) => {
+            if(not Reached(At)) return
+            const Ground = FloorAt(At)
+            if(not Ground) return
+            for(i = 1, Count) {
+                const Out = Circle((i + Rng:NextNumber(-0.3, 0.3)) / Count * math.pi * 2)
+                const Tall = High * Rng:NextNumber(0.5, 1.1)
+                const Foot = Ground.At + Out * High * 0.12
+                const Way = CFrame.lookAt(Foot, Foot + Vector3.yAxis + Out * Rng:NextNumber(0.25, 0.8), Out)
+                const Part = ShowPart("UltSpike", Color, Vector3.new(High * 0.07, High * 0.07, 0.1))
+                const Mesh = Instance.new("SpecialMesh")
+                Mesh.MeshType = Enum.MeshType.Sphere
+                Mesh.Parent = Part
+                Part.CFrame = Way
+                Part.Parent = EffectsFolder
+                Tween(Part, 0.1, { Size: Vector3.new(High * 0.07, High * 0.07, Tall), CFrame: Way * CFrame.new(0, 0, -Tall * 0.4) })
+                task.delay(0.1, () => Tween(Part, 0.22, { Size: Vector3.new(0.05, 0.05, Tall * 0.7), CFrame: Way * CFrame.new(0, 0, -Tall * 0.95) }))
+                task.delay(0.32, () => Part:Destroy())
+            }
+        },
+        Tint: (Color: Color3) => {
+            for(const Part of Glows) Tween(Part, 0.5, { Color: Color })
+        },
+        Dust: (At: Vector3, Radius: number, Count: number, Size: number, Away: number) => {
+            if(not Reached(At)) return
+            const Ground = FloorAt(At)
+            if(not Ground) return
+            for(i = 1, Count) {
+                const Out = Circle((i + Rng:NextNumber(-0.4, 0.4)) / Count * math.pi * 2)
+                const Color = Ground.Color:Lerp(Color3.fromRGB(110, 104, 118), Rng:NextNumber(0.4, 0.8))
+                Puff(Ground.At + Out * Radius + Vector3.new(0, Size * 0.15, 0), Color, Size * Rng:NextNumber(0.6, 1.3), Out * Away * Rng:NextNumber(0.5, 1.1) + Vector3.new(0, Size * Rng:NextNumber(0.1, 0.6), 0))
+            }
+        },
+        Lightning: (From: Vector3, To: Vector3, Color: Color3, Thick: number) => {
+            if(not Reached(To)) return
+            const Loose = (To - From).Magnitude * 0.07
+            let Last = From
+            for(i = 1, LIGHTNING_STEPS) {
+                const Off = Vector3.new(Rng:NextNumber(-1, 1), Rng:NextNumber(-0.5, 0.5), Rng:NextNumber(-1, 1)) * Loose
+                const Next = i == LIGHTNING_STEPS ? To : From:Lerp(To, i / LIGHTNING_STEPS) + Off
+                const Part = ShowPart("UltLightning", i % 3 == 0 ? Color3.new(1, 1, 1) : Color, Vector3.new(Thick, Thick, (Next - Last).Magnitude + Thick))
+                Part.CFrame = CFrame.lookAt((Last + Next) / 2, Next)
+                Part.Parent = EffectsFolder
+                Tween(Part, 0.2, { Size: Vector3.new(0.05, 0.05, Part.Size.Z), Transparency: 0.4 })
+                task.delay(0.2, () => Part:Destroy())
+                Last = Next
+            }
+        },
+        Motes: (At: Vector3, Radius: number, High: number, Count: number, Size: number, Color: Color3) => {
+            if(not Reached(At)) return () => {}
+            const Parts: BasePart[] = []
+            const Items: { From: Vector3, Phase: number, Rate: number, Clear: number }[] = []
+            for(_ = 1, Count) {
+                const Own = Size * Rng:NextNumber(0.5, 1.4)
+                const Part = ShowPart("UltMote", Color:Lerp(Color3.new(1, 1, 1), Rng:NextNumber(0, 0.35)), Vector3.new(Own, Own * 2.2, Own))
+                Part.Transparency = 1
+                Part.Parent = EffectsFolder
+                Parts:push(Part)
+                Items:push({ From: At + Circle(Rng:NextNumber(0, math.pi * 2)) * Radius * math.sqrt(Rng:NextNumber(0.06, 1)), Phase: Rng:NextNumber(), Rate: Rng:NextNumber(0.35, 0.8), Clear: Own * MOTE_CLEAR })
+            }
+            return Loop(Parts, (Time: number) => {
+                const Eye = workspace.CurrentCamera.CFrame.Position
+                for(i = 1, Count) {
+                    const Item = Items[i]
+                    const Whole = Time * Item.Rate + Item.Phase
+                    -- None halfway up as they start: those wait for their next rise
+                    if(Whole < 1 and Item.Phase > 0.3) continue
+                    const Alpha = Whole % 1
+                    Parts[i].CFrame = CFrame.new(Item.From + Vector3.new(math.sin(Whole * 5 + i) * 0.7, Alpha * High, math.cos(Whole * 4 + i) * 0.7)) * CFrame.Angles(Whole * 3, i, 0)
+                    Parts[i].Transparency = (Parts[i].Position - Eye).Magnitude < Item.Clear ? 1 : math.abs(Alpha * 2 - 1) ^ 4
+                }
+            })
+        },
+        Gather: (Point: () => Vector3, Radius: number, Count: number, Thick: number, Color: Color3) => {
+            if(not Reached(Point())) return () => {}
+            const Parts: BasePart[] = []
+            const Items: { Way: Vector3, Phase: number, Rate: number }[] = []
+            for(i = 1, Count) {
+                const Part = ShowPart("UltGather", i % 3 == 0 ? Color3.new(1, 1, 1) : Color, Vector3.new(Thick, Thick, Radius * 0.22))
+                Part.Transparency = 1
+                Part.Parent = EffectsFolder
+                Parts:push(Part)
+                Items:push({ Way: Rng:NextUnitVector(), Phase: Rng:NextNumber(), Rate: Rng:NextNumber(1.3, 2.4) })
+            }
+            return Loop(Parts, (Time: number) => {
+                const At = Point()
+                for(i = 1, Count) {
+                    const Item = Items[i]
+                    const Alpha = (Time * Item.Rate + Item.Phase) % 1
+                    const Where = At + Item.Way * Radius * (1 - Alpha * Alpha)
+                    Parts[i].CFrame = CFrame.lookAt(Where, Where + Item.Way)
+                    Parts[i].Transparency = 1 - math.min(Alpha * 2, 1) * math.min(Time * 3, 1)
+                }
+            })
+        },
+        Blaze: (At: Vector3, Across: number, Color: Color3) => {
+            if(not Reached(At)) return () => {}
+            const Core = ShowPart("UltBlaze", Color3.new(1, 1, 1), Vector3.one)
+            const Outer = ShowPart("UltBlaze", Color, Vector3.one)
+            const Shell = ShowPart("UltBlaze", Color, Vector3.one, Enum.Material.ForceField)
+            Outer.Transparency = 0.55
+            const Balls = [Core, Outer, Shell]
+            const Sizes = [0.5, 0.8, 1.25]
+            for(const Ball of Balls) {
+                Ball.Shape = Enum.PartType.Ball
+                Ball.CFrame = CFrame.new(At)
+                Ball.Parent = EffectsFolder
+            }
+            const Light = Instance.new("PointLight")
+            Light.Color = Color
+            Light.Range = 45
+            Light.Brightness = 5
+            Light.Parent = Core
+            return Loop(Balls, (Time: number) => {
+                const Grown = EaseOut(Time / 0.25) * (1 + math.min(Time, BLAZE_GROW) * 0.12)
+                for(i = 1, 3) {
+                    const Flicker = 1 + 0.09 * math.sin(Time * 47 + i * 2) + 0.05 * math.sin(Time * 83 + i)
+                    Balls[i].Size = Vector3.one * math.max(Across * Sizes[i] * Grown * Flicker, 0.05)
+                }
+            })
+        },
+        Drop: (After: number) => {
+            if(Dropped) return
+            Dropped = true
+            for(const Item of Loops) {
+                if(Item.Over) continue
+                Item.Over = true
+                for(const Part of Item.Parts) Shrink(Part, 0.25)
+            }
+            if(After > 0) task.delay(After, End)
+            else End()
+        },
+    }
+}
+
+-- The end: domes of light and rings off At, one after another
+export function Blast(At: Vector3, Color: Color3) {
+    if(not InRange(At, RANGE)) return
+    const White = Color3.new(1, 1, 1)
+    for(i = 0, 2) {
+        task.delay(i * 0.09, () => {
+            Swell(At + Vector3.new(0, 2, 0), 60 + i * 34, 0.75 + i * 0.2, i == 0 ? White : Color, 0.1 + i * 0.25, i == 2 ? Enum.Material.ForceField : Enum.Material.Neon)
+            WaveRing(At, 120 + i * 45, 20 - i * 5, 1.1 + i * 0.2, i == 1 ? White : Color, 0.25)
+        })
+    }
+}

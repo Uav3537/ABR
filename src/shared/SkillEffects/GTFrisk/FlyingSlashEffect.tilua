@@ -1,0 +1,114 @@
+import { MovesFolder } from "../../Common/Folders"
+import { BigCircleParticles, GetTemplate, InRange, SmallParticles, Spawn } from "../../Effects/EffectParts"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- GTFrisk's flying slashes as each client sees them (server/Skills/GTFrisk/FlyingSlash).
+-- The server only says which, where it sets off, how fast and when: its model (Assets.Models.
+-- GTFrisk.<Kind>, its pivot the Base it hits with) is cloned and moved here every frame, so it
+-- moves smoothly, with the original's burst (its BoxEffect, CubeEffect.GTF) where it sets off.
+-- Its hits are the server's, which says who it hit (PlaySlashBigHit)
+
+const RunService = game:GetService("RunService")
+
+const RED = Color3.fromRGB(255, 0, 0)
+-- How many each particle emitter in the burst gives off, unless its EmitCount attribute says,
+-- and how long it is left for them
+const BURST_EMIT = 10
+const BURST_TIME = 10
+
+-- Which slash: SlashBig's, or SlashSpam's smaller one
+export const FlyingSlashKinds = ["SlashBig", "Slash"] as const
+export type FlyingSlashKind = typeof FlyingSlashKinds[number]
+
+function GetModel(Kind: FlyingSlashKind): Model | nil {
+    const Found = AssetModels:FindFirstChild("GTFrisk")?:FindFirstChild(Kind)
+    if(Found and Found:IsA("Model")) return Found
+    return nil
+}
+
+-- EffectsModule.boxeffect: a see-through copy of CubeEffect.GTF at At, its particles let off once
+function Burst(At: CFrame) {
+    if(not InRange(At.Position)) return
+    const Template = GetTemplate(["CubeEffect", "GTF"])
+    if(not Template) return
+    const Part = Spawn(Template, BURST_TIME)
+    Part.Transparency = 1
+    Part.CFrame = At
+    for(const [_, Child] of ipairs(Part:GetDescendants())) {
+        if(not Child:IsA("ParticleEmitter")) continue
+        const Count = Child:GetAttribute("EmitCount")
+        Child:Emit(typeof Count == "number" ? Count : BURST_EMIT)
+    }
+}
+
+type Flying = {
+    Model: Model,
+    -- Where it set off, facing the way it flies, and how fast (studs a second)
+    Start: CFrame,
+    Speed: number,
+    -- In GetServerTimeNow: a late packet only skips the start
+    StartedAt: number,
+    Lifetime: number,
+}
+
+const Slashes: { [number]: Flying } = {}
+let Connection: RBXScriptConnection | nil = nil
+
+function Remove(Id: number) {
+    const Slash = Slashes[Id]
+    if(not Slash) return
+    Slashes[Id] = nil
+    Slash.Model:Destroy()
+    if(next(Slashes) == nil and Connection) {
+        Connection:Disconnect()
+        Connection = nil
+    }
+}
+
+function Step() {
+    const Now = workspace:GetServerTimeNow()
+    for(const [Id, Slash] of pairs(Slashes)) {
+        const Time = math.max(Now - Slash.StartedAt, 0)
+        if(Slash.Model.Parent == nil or Time >= Slash.Lifetime) {
+            Remove(Id)
+            continue
+        }
+        Slash.Model:PivotTo(CFrame.new(Slash.Start.LookVector * Slash.Speed * Time) * Slash.Start)
+    }
+}
+
+-- A slash of Kind the server sent off: from Start, the way it faces, at Speed studs a second
+-- from StartedAt, gone Lifetime seconds after
+export function PlayFlyingSlash(Id: number, Kind: FlyingSlashKind, Start: CFrame, Speed: number, StartedAt: number, Lifetime: number) {
+    Remove(Id)
+    Burst(Start)
+    const Template = GetModel(Kind)
+    if(not Template) return
+    const Model = Template:Clone()
+    for(const [_, Child] of ipairs(Model:GetDescendants())) {
+        if(not Child:IsA("BasePart")) continue
+        Child.Anchored = true
+        Child.CanCollide = false
+        Child.CanQuery = false
+        Child.CanTouch = false
+    }
+    Model:PivotTo(Start)
+    Model.Parent = MovesFolder
+    Slashes[Id] = {
+        Model: Model,
+        Start: Start,
+        Speed: Speed,
+        StartedAt: StartedAt,
+        Lifetime: Lifetime,
+    }
+    if(not Connection) Connection = RunService.RenderStepped:Connect(Step)
+    Step()
+}
+
+-- The SlashBig hit Character, as the original shows it: red streaks (its SmallEffect, 12) and two
+-- red balls swelling off it, a big slow one and a small one (its BigCircleEffect)
+export function PlaySlashBigHit(Character: Model) {
+    SmallParticles(Character, 12, RED)
+    BigCircleParticles(Character, 1, RED, 35, 2)
+    BigCircleParticles(Character, 1, RED, 8, 2.5)
+}

@@ -1,0 +1,288 @@
+import type { ClassConfig, ClassConfigs, SkillKeyType } from "../../shared/Classes/ClassConfig"
+import type { ConfiguredClass, ConfigsType } from "../../shared/Classes/Stats"
+import { SansSkills } from "./Sans/Sans"
+import { AsgoreSkills } from "./Asgore/Asgore"
+import { GTFriskSkills } from "./GTFrisk/GTFrisk"
+import { GTGasterSkills } from "./GTGaster/GTGaster"
+import { XTFriskSkills } from "./XTFrisk/XTFrisk"
+import { FireClient } from "../Core/ClientSend"
+
+-- What a skill does, on the server alone. The shared Config says what each skill costs and
+-- how long it waits; what it does is here, where no client can reach it
+
+-- Who is using the skill: a live entity, the Config's Mana and Cooldown already taken (Handler)
+export type SkillContext = {
+    Player: Player,
+    Character: Model,
+    -- The phase of the class the skill was used in, from 1 (server/Core/Ingame's ChangePhase)
+    Phase: number,
+    -- Puts this skill on cooldown for Seconds from now, in place of what it was
+    SetCooldown: (Seconds: number) => void,
+    -- Ends the cooldown of another of the caster's skills, at Spot: it can be used at once
+    EndCooldown: (Spot: SkillSpot) => void,
+    -- Takes Amount more Mana: false, and nothing taken, when there isn't that much
+    SpendMana: (Amount: number) => boolean,
+    -- Which of its Config's Uses this one is, from 1: 1 for a skill without Uses
+    Use: number,
+    -- Takes another use of the skill while it goes on (a Holdable one firing again as it is
+    -- held), as another press would: its Uses counted on, and its cooldown set by the last of
+    -- them, as the press's was. ManaCost is taken with it. Gives back which use it is, or nil,
+    -- and nothing taken, while the skill is cooling down (its Uses all taken) or with less Mana
+    UseAgain: (ManaCost: number) => number | nil,
+    -- Where it aims as the key went down, however far: the locked target where it stood then,
+    -- or else where the client's mouse pointed
+    Aim: Vector3,
+    -- The entity the client had locked onto, if any: for a skill that follows it as it goes
+    Target: Model | nil,
+    -- Where it aims now: for a Holdable skill, the last aim the client sent while holding it
+    -- (SkillAim), kept once it is let go, and for one with an AimTime, the last sent within it;
+    -- until one comes, and for any other skill, Aim
+    GetAim: () => Vector3,
+    -- Waits up to Timeout seconds for the caster to press one of Keys, and gives back which:
+    -- nil once Timeout is up first, or the caster is gone. Only one wait a skill at a time
+    WaitForKey: (Keys: SkillKeyType[], Timeout: number) => SkillKeyType | nil,
+    -- Ends a WaitForKey still waiting there and then, as if Timeout were up
+    CancelWaitForKey: () => void,
+    -- Puts up an unbreakable block (server/Combat/Block's Guard): every hit is blocked as a
+    -- plain one, costing no Mana. Gives back what lets go of it
+    RaiseBlock: () => () => void,
+    -- Puts the caster at Goal itself (a teleport), the movement check told of it so the client,
+    -- still a round trip behind, isn't pulled back to where it was. Its client is told too
+    -- (MovedTo): a push it is in ends, and it and its camera are put there at once
+    MoveTo: (Goal: CFrame) => void,
+    -- Changes the caster's class to its Phase-th phase (server/Core/Ingame's ChangePhase), through
+    -- that phase's Cutscene if it has one, yielding until it is in: false, and nothing changed,
+    -- when it can't (no such phase, already in it, or the caster gone meanwhile). Everything
+    -- this skill holds is let go as the phase changes
+    ChangePhase: (Phase: number) => boolean,
+    -- The caster's Mana and Stamina full, and every cooldown over (the skills', the dash's, the
+    -- teleport's, the jump's) but this skill's own. Its Ult bar is left as it is
+    Refill: () => void,
+    -- The caster's Mana, Stamina and skill cooldowns as they are now (not the dash's, teleport's
+    -- or jump's), but for the skills in Skip, to be put back later by RestoreSnapshot
+    TakeSnapshot: (Skip: readonly SkillSpot[]) => SkillSnapshot,
+    -- Snapshot put back: Mana and Stamina as they were, each cooldown it kept with as long left as
+    -- it had then, and every other one over, but for the skills it skipped, left as they are now.
+    -- Nothing if the caster is no longer the one it was taken of
+    RestoreSnapshot: (Snapshot: SkillSnapshot) => void,
+}
+
+-- A skill by its page's name and its place there, from 1
+export type SkillSpot = { Page: string, Index: number }
+
+-- What TakeSnapshot keeps: each cooldown still running then, by its skill, with how long it had
+-- left and how long it was in all
+export type SkillSnapshot = {
+    Mana: number,
+    Stamina: number,
+    Cooldowns: { Page: string, Index: number, Left: number, Length: number }[],
+    Skip: readonly SkillSpot[],
+}
+
+export type SkillHandler = (Context: SkillContext) => void
+
+-- Given to a Holdable skill: Callback runs once the key is let go, or HoldMax runs out first,
+-- with how long it was held. Asked for after that, it runs at once
+export type OnRelease = (Callback: (HeldFor: number) => void) => void
+export type HoldableSkillHandler = (Context: SkillContext, OnRelease: OnRelease) => void
+
+-- A Holdable skill's handler also takes OnRelease
+type HandlerFor<Skill> = Skill extends { Holdable: true } ? HoldableSkillHandler : SkillHandler
+
+-- One handler per skill, in the order the page's Skills list them: walked one by one, so the
+-- handlers are exactly as many as the skills
+type SkillTuple<Skills> = Skills extends readonly [infer Skill, ...infer Rest]
+    ? readonly [HandlerFor<Skill>, ...SkillTuple<Rest>]
+    : readonly []
+
+-- Each page of the class's Config by its name, holding its skills' handlers: a skill added
+-- to the Config without one here, or one too many here, doesn't build
+export type SkillHandlers<Config extends ClassConfig> = {
+    [Page in Config["Pages"][number] as Page["Name"]]: SkillTuple<Page["Skills"]>
+}
+
+-- One SkillHandlers per phase, in the order the Config lists them: as many as the phases
+type PhaseTuple<Phases extends readonly ClassConfig[]> = { readonly [K in keyof Phases]: SkillHandlers<Phases[K]> }
+
+-- A class's handlers: as its Config, a single SkillHandlers for a single ClassConfig, or one
+-- per phase for a list of them
+export type ClassSkillHandlers<Config extends ClassConfigs> = Config extends readonly ClassConfig[]
+    ? PhaseTuple<Config>
+    : Config extends ClassConfig ? SkillHandlers<Config> : never
+
+export const ServerSkills = {
+    Sans: SansSkills,
+    Asgore: AsgoreSkills,
+    GTFrisk: GTFriskSkills,
+    GTGaster: GTGasterSkills,
+    XTFrisk: XTFriskSkills,
+} as const satisfies { [C in ConfiguredClass]: ClassSkillHandlers<ConfigsType[C]> }
+
+type PageHandlers = { [string]: readonly HoldableSkillHandler[] | nil }
+
+-- The handler of the Index-th skill on the page of the class's Phase-th phase, as the Config
+-- lists it. Called with OnRelease too when the skill is Holdable
+export function GetSkillHandler(Class: ConfiguredClass, Phase: number, PageName: string, Index: number): HoldableSkillHandler | nil {
+    const Handlers = ServerSkills[Class] as any
+    -- A list of phases has a first; a single phase's pages go by name
+    const Pages = (Handlers[1] ~= nil ? Handlers[Phase] : (Phase == 1 ? Handlers : nil)) as PageHandlers | nil
+    return Pages?.[PageName]?.[Index]
+}
+
+-- Each player's Holdable skills not yet let go, by page name and index
+type Hold = {
+    StartedAt: number,
+    -- How long it was held, once let go
+    HeldFor: number | nil,
+    -- The last aim the client sent while holding it
+    Aim: Vector3 | nil,
+    Callbacks: ((HeldFor: number) => void)[],
+}
+const Holds: { [Player]: { [string]: Hold } } = {}
+
+function HoldKey(PageName: string, Index: number): string {
+    return `${PageName}::${Index}`
+}
+
+function Finish(Entry: Hold) {
+    if(Entry.HeldFor ~= nil) return
+    const HeldFor = os.clock() - Entry.StartedAt
+    Entry.HeldFor = HeldFor
+    for(const Callback of Entry.Callbacks) {
+        task.spawn(Callback, HeldFor)
+    }
+    Entry.Callbacks = []
+}
+
+-- Whether the skill is still held, so it isn't started again before it is let go
+export function IsHeld(Player: Player, PageName: string, Index: number): boolean {
+    return Holds[Player]?.[HoldKey(PageName, Index)] ~= nil
+}
+
+-- Starts holding a Holdable skill the server let through: what its handler is given. With
+-- no release by HoldMax seconds, it is let go here, and a release after that is ignored
+export function StartHold(Player: Player, PageName: string, Index: number, HoldMax: number): OnRelease {
+    let Own = Holds[Player]
+    if(not Own) {
+        Own = {}
+        Holds[Player] = Own
+    }
+    const Key = HoldKey(PageName, Index)
+    const Entry: Hold = { StartedAt: os.clock(), HeldFor: nil, Aim: nil, Callbacks: [] }
+    Own[Key] = Entry
+    task.delay(HoldMax, function() {
+        if(Holds[Player]?.[Key] == Entry) (Holds[Player] as { [string]: Hold })[Key] = nil
+        Finish(Entry)
+    })
+    return (Callback) => {
+        if(Entry.HeldFor ~= nil) {
+            task.spawn(Callback, Entry.HeldFor)
+        } else {
+            Entry.Callbacks:push(Callback)
+        }
+    }
+}
+
+-- A skill with an AimTime the server let through: where it aims is taken until Until (os.clock)
+type Aiming = { Until: number, Aim: Vector3 | nil }
+const Aims: { [Player]: { [string]: Aiming } } = {}
+
+-- Takes the aims sent for this skill for Duration seconds from now, from a fresh start
+export function StartAim(Player: Player, PageName: string, Index: number, Duration: number) {
+    let Own = Aims[Player]
+    if(not Own) {
+        Own = {}
+        Aims[Player] = Own
+    }
+    Own[HoldKey(PageName, Index)] = { Until: os.clock() + Duration, Aim: nil }
+}
+
+-- Where the client aims a skill it is still holding, or one still within its AimTime, sent
+-- as it moves. Any other is ignored
+export function SetHoldAim(Player: Player, PageName: string, Index: number, Aim: Vector3) {
+    const Key = HoldKey(PageName, Index)
+    const Entry = Holds[Player]?.[Key]
+    if(Entry) Entry.Aim = Aim
+    const Aiming = Aims[Player]?.[Key]
+    if(Aiming and os.clock() <= Aiming.Until) Aiming.Aim = Aim
+}
+
+-- The last aim sent for a skill still held, or still within its AimTime, if any
+export function GetHoldAim(Player: Player, PageName: string, Index: number): Vector3 | nil {
+    const Key = HoldKey(PageName, Index)
+    return Holds[Player]?.[Key]?.Aim ?? Aims[Player]?.[Key]?.Aim
+}
+
+-- The client let the key go. One it isn't holding is ignored
+export function Release(Player: Player, PageName: string, Index: number) {
+    const Own = Holds[Player]
+    const Key = HoldKey(PageName, Index)
+    const Entry = Own?.[Key]
+    if(not Own or not Entry) return
+    Own[Key] = nil
+    Finish(Entry)
+}
+
+-- A skill waiting on a key (WaitForKey): the keys it takes, and its thread, resumed with the
+-- key or with nil
+type KeyWait = { Keys: SkillKeyType[], Thread: thread, Done: boolean }
+const KeyWaits: { [Player]: { [string]: KeyWait } } = {}
+
+-- Resumes the wait with Key (nil: none came), once only
+function EndKeyWait(Player: Player, Key: string, Wait: KeyWait, Pressed: SkillKeyType | nil) {
+    if(Wait.Done) return
+    Wait.Done = true
+    const Own = KeyWaits[Player]
+    if(Own and Own[Key] == Wait) Own[Key] = nil
+    task.spawn(Wait.Thread, Pressed)
+}
+
+-- Tells the caster's client which keys it takes and for how long, then yields until one comes
+-- (PressKey) or Timeout is up. A wait still open for the same skill ends first, with nil
+export function WaitForKey(Player: Player, PageName: string, Index: number, Keys: SkillKeyType[], Timeout: number): SkillKeyType | nil {
+    if(Keys.length == 0 or not (Timeout > 0) or Player.Parent == nil) return nil
+    let Own = KeyWaits[Player]
+    if(not Own) {
+        Own = {}
+        KeyWaits[Player] = Own
+    }
+    const Key = HoldKey(PageName, Index)
+    const Old = Own[Key]
+    if(Old) EndKeyWait(Player, Key, Old, nil)
+    const Wait: KeyWait = { Keys: Keys, Thread: coroutine.running(), Done: false }
+    Own[Key] = Wait
+    FireClient(Player, "SkillKeys", PageName, Index, Keys, Timeout)
+    task.delay(Timeout, EndKeyWait, Player, Key, Wait, nil)
+    return coroutine.yield() as SkillKeyType | nil
+}
+
+-- The client pressed Key for the skill: taken only while it waits on that key
+export function PressKey(Player: Player, PageName: string, Index: number, Pressed: SkillKeyType) {
+    const Key = HoldKey(PageName, Index)
+    const Wait = KeyWaits[Player]?.[Key]
+    if(not Wait or Wait.Keys:indexOf(Pressed) == nil) return
+    EndKeyWait(Player, Key, Wait, Pressed)
+}
+
+-- Ends the skill's wait on a key, if it is waiting, with nil
+export function CancelKeyWait(Player: Player, PageName: string, Index: number) {
+    const Key = HoldKey(PageName, Index)
+    const Wait = KeyWaits[Player]?.[Key]
+    if(Wait) EndKeyWait(Player, Key, Wait, nil)
+}
+
+-- Everything the player holds is let go: they left the game, or left their character
+export function ReleaseAll(Player: Player) {
+    Aims[Player] = nil
+    const Waiting = KeyWaits[Player]
+    if(Waiting) {
+        KeyWaits[Player] = nil
+        for(const [Key, Wait] of pairs(Waiting)) EndKeyWait(Player, Key, Wait, nil)
+    }
+    const Own = Holds[Player]
+    if(not Own) return
+    Holds[Player] = nil
+    for(const [_, Entry] of pairs(Own)) {
+        Finish(Entry)
+    }
+}

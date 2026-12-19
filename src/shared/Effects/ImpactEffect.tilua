@@ -1,0 +1,250 @@
+import { GetTemplate, InRange, ShakeNear, Spawn, Tween } from "./EffectParts"
+
+-- A knockback slamming into something, as in the original game (EffectsModule.groundhit2 into a
+-- wall, EffectsModule.groundhit down onto the ground): blasts of wind off the surface, chunks
+-- of it pushed out round where it was hit, dust out of cracks, and a shake for a camera close
+-- by. Each client plays it itself when the server says (server/Combat/Knockback). Where looks
+-- out of the surface, along its normal; Part, what was hit, gives the chunks its look
+
+const RunService = game:GetService("RunService")
+const Debris = game:GetService("Debris")
+
+-- What the loose chunks thrown off the ground are in (server/Core/Entity): they bounce on the
+-- map, never on a character
+const EFFECT_GROUP = "Effects"
+
+-- The cracks it leaves, and the dust out of them, stay this long
+const CRACKS_TIME = 10
+
+-- EffectsModule.windeffect: a copy of Template set as Start, going to Finish over Time, then
+-- gone. Spin, turning it this much (radians) every 1/60 s as it goes, in place of tweening
+-- its CFrame. Its particles take its colour and run while it lasts
+function Wind(Template: BasePart, Time: number, Start: { [string]: any }, Finish: { [string]: any }, Spin?: Vector3) {
+    const Part = Spawn(Template, Time + 1)
+    for(const [Key, Value] of pairs(Start)) (Part as any)[Key] = Value
+    const Emitters: ParticleEmitter[] = []
+    for(const [_, Child] of ipairs(Part:GetDescendants())) {
+        if(not Child:IsA("ParticleEmitter")) continue
+        Child.Color = ColorSequence.new(Part.Color)
+        Child.Enabled = true
+        Emitters:push(Child)
+    }
+    const Goal = table.clone(Finish)
+    if(Spin) Goal.CFrame = nil
+    Tween(Part, Time, Goal, Enum.EasingStyle.Linear)
+    const Until = os.clock() + Time
+    if(Spin) {
+        const Connection = RunService.RenderStepped:Connect(function(Delta: number) {
+            if(os.clock() >= Until or Part.Parent == nil or Part.Transparency >= 1) {
+                Connection:Disconnect()
+                return
+            }
+            const Turn = Spin * Delta * 60
+            Part.CFrame = Part.CFrame * CFrame.Angles(Turn.X, Turn.Y, Turn.Z)
+        })
+    }
+    task.delay(Time, () => {
+        if(Part.Parent == nil) return
+        Tween(Part, 0.05, { Transparency: 1 }, Enum.EasingStyle.Linear)
+        for(const Emitter of Emitters) Emitter.Enabled = false
+    })
+}
+
+-- What the chunks and the cracks are put on: the map, not the entities or what is made at run time
+function MapParams(): RaycastParams {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = []
+    for(const Name of ["Entities", "Sounds", "Moves", "Effects"]) {
+        const Folder = workspace:FindFirstChild(Name)
+        if(Folder) Ignored:push(Folder)
+    }
+    Params.FilterDescendantsInstances = Ignored
+    return Params
+}
+
+-- One chunk of the surface met under At (looking along Look, into it), pushed out of it: Size to
+-- Size + 2 across, in what it lands on's colour and material, sunk Sink into it. Nil with none there
+function Chunk(At: Vector3, Look: Vector3, Size: number, Life: number, Sink: number, Rng: Random, Params: RaycastParams): BasePart | nil {
+    const Spin = () => CFrame.Angles(math.rad(Rng:NextNumber(0, 360)), math.rad(Rng:NextNumber(0, 360)), math.rad(Rng:NextNumber(0, 360)))
+    const Hit = workspace:Raycast(At - Look * 8, Look * 18, Params)
+    if(not Hit) return nil
+    const Part = Instance.new("Part")
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.Material = Hit.Material
+    if(Hit.Instance:IsA("BasePart")) Part.Color = Hit.Instance.Color
+    Part.Size = Vector3.zero
+    Part.Transparency = 1
+    Part.CFrame = CFrame.new(Hit.Position + Look * Size) * Spin()
+    Part.Parent = workspace:FindFirstChild("Effects") ?? workspace
+    Debris:AddItem(Part, Life * 1.5)
+    const Across = Rng:NextNumber(Size, Size + 2)
+    Tween(Part, Rng:NextNumber(0.25, 0.5), {
+        Transparency: 0,
+        Size: Vector3.new(Across, Across, Across),
+        CFrame: CFrame.new(Hit.Position + Look * Sink) * Spin(),
+    }, Enum.EasingStyle.Back)
+    return Part
+}
+
+-- Made's chunks shrunk away Life from now
+function SinkChunks(Made: BasePart[], Life: number) {
+    task.delay(Life, () => {
+        for(const Part of Made) {
+            if(Part.Parent == nil) continue
+            Tween(Part, 0.75, { Size: Vector3.zero, Transparency: 1 })
+            task.delay(0.75, () => Part:Destroy())
+        }
+    })
+}
+
+-- EffectsModule.groundDebris: chunks of the surface pushed out in a ring Radius round Toward's
+-- centre (Toward looks into the surface), each Size to Size + 2 across, in the colour and
+-- material of what each lands on, sunk Sink into it, gone after Life
+export function Chunks(Toward: CFrame, Size: number, Radius: number, Life: number, Sink: number) {
+    const Count = math.floor(2 * Radius * math.pi / Size)
+    if(Count <= 0) return
+    const Rng = Random.new()
+    const Params = MapParams()
+    const Look = Toward.LookVector
+    const Made: BasePart[] = []
+    const Step = math.pi * 2 / Count
+    for(i = 1, Count) {
+        const Around = Toward * CFrame.new(math.sin(Step * i) * Radius, math.cos(Step * i) * Radius, 0)
+        const Part = Chunk(Around.Position, Look, Size, Life, Sink, Rng, Params)
+        if(Part) Made:push(Part)
+    }
+    SinkChunks(Made, Life)
+}
+
+-- EffectsModule.groundLineDebris: as Chunks, but in a row on the ground from From to To, one
+-- every Size
+export function ChunkLine(From: Vector3, To: Vector3, Size: number, Life: number, Sink: number) {
+    const Path = To - From
+    if(not (Size > 0) or Path.Magnitude < 1e-3) return
+    const Rng = Random.new()
+    const Params = MapParams()
+    const Made: BasePart[] = []
+    for(Along = 0, Path.Magnitude, Size) {
+        const At = From + Path.Unit * Along
+        if(not InRange(At)) continue
+        const Part = Chunk(At, -Vector3.yAxis, Size, Life, Sink, Rng, Params)
+        if(Part) Made:push(Part)
+    }
+    SinkChunks(Made, Life)
+}
+
+-- EffectsModule.gravityparticle: a loose chunk thrown off At by Impulse (studs a frame), in
+-- the colour and material of Like, falling and bouncing, faded out after 2 s. Across: how big it
+-- is, at random between the two (0.5 to 2 left out). Particle: a copy of it is put in the chunk,
+-- given off as it flies and let go as it fades
+export function Rubble(At: Vector3, Impulse: Vector3, Like: BasePart | nil, Rng: Random, Sizes?: number[], Particle?: ParticleEmitter) {
+    if(Impulse.Magnitude < 1e-3) return
+    const Across = Sizes ? Rng:NextNumber(Sizes[1], Sizes[2]) : Rng:NextNumber(0.5, 2)
+    const Part = Instance.new("Part")
+    Part.Material = Enum.Material.SmoothPlastic
+    Part.Anchored = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.Size = Vector3.new(Across, Across, Across)
+    Part.CFrame = CFrame.lookAt(At + Impulse.Unit * Across / 2, At + Impulse)
+    Part.CollisionGroup = EFFECT_GROUP
+    if(Like) {
+        Part.Color = Like.Color
+        Part.Material = Like.Material
+    }
+    const Emitter = Particle ? Particle:Clone() : nil
+    if(Emitter) Emitter.Parent = Part
+    Part.Parent = workspace:FindFirstChild("Effects") ?? workspace
+    Debris:AddItem(Part, 3.5)
+    Part:ApplyImpulse(Impulse * 60 * Part:GetMass())
+    Part:ApplyAngularImpulse(Impulse)
+    task.delay(2, () => {
+        if(Part.Parent == nil) return
+        Tween(Part, 1, { Transparency: 1 })
+        if(Emitter) Emitter.Enabled = false
+    })
+}
+
+-- Flat.Cracks on the surface for CRACKS_TIME, its dust thrown out as it comes
+function Cracks(Where: CFrame) {
+    const Template = GetTemplate(["Flat", "Cracks"])
+    if(not Template) return
+    const Part = Spawn(Template, CRACKS_TIME)
+    Part.CFrame = Where
+    const Dust = Part:FindFirstChild("ParticleEmitter")
+    if(Dust and Dust:IsA("ParticleEmitter")) Dust:Emit(50)
+    const Fine = Part:FindFirstChild("ParticleEmitter2")
+    if(Fine and Fine:IsA("ParticleEmitter")) Fine:Emit(200)
+}
+
+-- Into a wall (EffectsModule.groundhit2)
+function WallHit(Where: CFrame) {
+    const Wave = GetTemplate(["WindEffects", "Wave2"])
+    const Bomb = GetTemplate(["WindEffects", "WindBomb"])
+    const Ball = GetTemplate(["Ball"])
+    -- Twice, 0.1 s apart
+    task.spawn(() => {
+        for(_ = 1, 2) {
+            if(Wave) Wind(Wave, 0.75, {
+                CFrame: Where * CFrame.new(0, 0, -2.5) * CFrame.Angles(-math.pi / 2, 0, 0),
+                Size: Vector3.new(2, 5, 2),
+                Transparency: 0.2,
+            }, { Size: Vector3.new(35, 5, 35), Transparency: 1 }, Vector3.new(0, 0.1, 0))
+            if(Bomb) Wind(Bomb, 1, {
+                CFrame: Where * CFrame.new(0, 0, -1) * CFrame.Angles(-math.pi / 2, 0, 0),
+                Size: Vector3.new(5, 2, 5),
+                Transparency: 0.2,
+            }, { CFrame: Where * CFrame.new(0, 0, -12.5), Size: Vector3.new(50, 25, 50), Transparency: 1 }, Vector3.new(0, 0.1, 0))
+            if(Ball) Wind(Ball, 1, {
+                CFrame: Where,
+                Size: Vector3.new(2, 2, 2),
+                Material: Enum.Material.ForceField,
+                Color: Color3.fromRGB(113, 113, 113),
+                Transparency: 0.2,
+            }, { Size: Vector3.new(55, 55, 55), Transparency: 1 })
+            task.wait(0.1)
+        }
+    })
+    Chunks(CFrame.lookAt(Where.Position, Where.Position - Where.LookVector), 3, 5, 3, 1)
+    Cracks(Where)
+    ShakeNear(Where.Position, 30, 15, 8, 0, 0.2, Vector3.new(0.15, 0.25, 0.25), Vector3.new(0.25, 0.25, 3))
+}
+
+-- Down onto the ground (EffectsModule.groundhit): rings of the Wave spreading and turning, the
+-- rest as into a wall, and loose chunks thrown up
+function GroundHit(Where: CFrame, Part: BasePart | nil) {
+    const Wave = GetTemplate(["Wave"])
+    if(Wave) {
+        for(const Share of [0.5, 1]) {
+            const Ring = Spawn(Wave, 1)
+            Ring.Transparency = 0.5
+            Ring.Size = Wave.Size * Share
+            Ring.CFrame = Where * CFrame.new(0, 0, -Ring.Size.Y / 2) * CFrame.Angles(-math.pi / 2, 0, 0)
+            Tween(Ring, 1, {
+                CFrame: Ring.CFrame * CFrame.Angles(0, math.rad(70), 0),
+                Transparency: 1,
+                Size: Vector3.new(Share * 30, Share * 2, Share * 30),
+            })
+        }
+    }
+    Cracks(Where)
+    Chunks(CFrame.lookAt(Where.Position, Where.Position - Where.LookVector), 3, 5, 3, 1)
+    ShakeNear(Where.Position, 50, 20, 10, 0.05, 0.2, Vector3.new(0.25, 0.35, 0.25), Vector3.new(0.5, 0.25, 1))
+    const Rng = Random.new()
+    for(_ = 1, 15) {
+        const From = Where * CFrame.new(Rng:NextNumber(-5, 5), Rng:NextNumber(-5, 5), 0)
+        const Tilt = CFrame.Angles(math.rad(Rng:NextNumber(-25, 25)), math.rad(Rng:NextNumber(-25, 25)), math.rad(Rng:NextNumber(-25, 25)))
+        Rubble(From.Position, (Where * Tilt).LookVector * Rng:NextNumber(0.25, 1), Part, Rng)
+    }
+}
+
+export function PlayImpactEffect(Kind: "Wall" | "Ground", Where: CFrame, Part: BasePart | nil) {
+    if(not InRange(Where.Position)) return
+    if(Kind == "Wall") WallHit(Where)
+    else GroundHit(Where, Part)
+}

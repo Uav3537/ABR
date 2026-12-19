@@ -1,0 +1,180 @@
+import type { BodyPose } from "../GTGaster/CounterTimeline"
+
+-- XTFrisk's counter (Normal's fifth skill, ABR's own), shared by the server (server/Skills/XTFrisk/
+-- Counter), which holds both and hits, and every client (shared/SkillEffects/XTFrisk/
+-- CounterEffect), which shows it. Places are in studs at scale 1, from the ground under the caster
+-- (Origin), facing the way he faces: X right, Y up, Z back, so the swinger is toward -Z. The same
+-- places hold in the black ball, from the spot the server picked for it (Void), turned as Origin.
+-- Placeholders all, to be tuned by eye
+
+const Near = 0.72
+const VoidAgain = 1.36
+const Knives = VoidAgain + 0.2
+-- The knives hang this long once they are there, then all go at once
+const KNIVES_WAIT = 1.5
+const Fly = Knives + KNIVES_WAIT
+const Hit = Fly + 0.16
+
+-- Seconds from the catch
+export const XTFriskCounterTimes = {
+    -- The camera is on its first shot, from where it was as the swing was caught
+    CameraIn: 0.42,
+    -- The swinger flies in from out of view, and stops dead just before touching him
+    FlyFrom: 0.2,
+    Near: Near,
+    -- His hand comes down on the button: the original's press, which is all the way down at its 0.15 s
+    Press: Near - 0.15,
+    Pressed: Near,
+    -- The three cuts, each with Encounter: into the black, back where they are, into the black
+    VoidIn: 0.84,
+    WorldAgain: 1.2,
+    VoidAgain: VoidAgain,
+    -- The knives come out, the last of them KnivesOver after the first
+    Knives: Knives,
+    KnivesOver: 0.35,
+    Fly: Fly,
+    -- The knives a moment from the one they are on: back where they were, and hit
+    Hit: Hit,
+    -- The camera goes back where it was; at End he can act
+    Return: Hit + 0.4,
+    End: Hit + 0.7,
+}
+
+-- In the black at Cut: the first time with both as they are, the second for the knives
+export function InVoid(Cut: number): boolean {
+    const Times = XTFriskCounterTimes
+    return (Cut >= Times.VoidIn and Cut < Times.WorldAgain) or (Cut >= Times.VoidAgain and Cut < Times.Hit)
+}
+
+-- Where the black ball goes: within this far across of him and this high over him, clear of the map
+-- by its radius (Assets.Models.XTFrisk.Void is twice that across)
+export const VOID_RADIUS = 50
+export const VOID_ACROSS = 250
+export const VOID_UP = [150, 400]
+
+-- The swinger's root as it flies in: its fist (FLY_POSE's, at its scale) stopping TOUCH before the
+-- middle of him, FIST_Y up, and how far off it flies in from
+const FLY_HAND = Vector3.new(1.48, -0.4, -3.6)
+const TOUCH = 1.75
+const FIST_X = 0.35
+const FIST_Y = 3.3
+const FLY_DISTANCE = 26
+-- How far ahead of him the swinger's own root is put, for the hit
+export const SWINGER_AT = TOUCH + 3.6
+
+-- Where the swinger's root is Cut seconds in, as seen, from Base (Origin, or the Void's). Scale: the
+-- caster's; TargetScale: its own
+export function SwingerCFrame(Base: CFrame, Scale: number, TargetScale: number, Cut: number): CFrame {
+    const Times = XTFriskCounterTimes
+    const Left = 1 - math.clamp((Cut - Times.FlyFrom) / (Times.Near - Times.FlyFrom), 0, 1)
+    const Ahead = TOUCH * Scale - FLY_HAND.Z * TargetScale + FLY_DISTANCE * Left
+    const Height = FIST_Y * Scale - FLY_HAND.Y * TargetScale
+    const Side = FIST_X * Scale + FLY_HAND.X * TargetScale
+    return Base * CFrame.new(Side, Height + Left * 3, -Ahead) * CFrame.Angles(0, math.pi, 0)
+}
+
+-- The second time in the black: where the other sits, facing him, and how far he is turned to it
+export const SIT_AT = Vector3.new(1.7, 0, -7.6)
+export const STAND_TURN = math.rad(-12)
+-- Where the camera is then, and what it looks at: over his right shoulder, him on the left
+export const KNIVES_VIEW = Vector3.new(4.6, 4.5, 5)
+export const KNIVES_LOOK = Vector3.new(-0.6, 2.5, -7.5)
+-- What the knives are on: the middle of the one sitting, over its place on the ground
+export const SIT_MIDDLE = 1.6
+
+-- The knives round the one sitting, drawn once at random and the same for everyone: from its
+-- middle, at scale 1, all over the ball but toward him (so the camera sees past them) and straight
+-- under. Longer of two ways apart, so they spread evenly
+const KNIVES = 44
+const KNIFE_NEAR = 9
+const KNIFE_FAR = 19
+-- None nearer than this (a cosine) to the way back to him, nor lower than this
+const TOWARD_HIM = 0.35
+const LOWEST = -0.3
+-- Roll: how far it is turned off showing its broad side to the camera
+export type KnifeSpot = { Way: Vector3, Far: number, Roll: number, Size: number, Late: number }
+export const KNIFE_SPOTS: KnifeSpot[] = []
+const Rng = Random.new(5)
+while(KNIFE_SPOTS.length < KNIVES) {
+    let Best = Vector3.zero
+    let BestGap = -1
+    for(_ = 1, 12) {
+        const Way = Rng:NextUnitVector()
+        if(Way.Z > TOWARD_HIM or Way.Y < LOWEST) continue
+        let Gap = 4
+        for(const Other of KNIFE_SPOTS) Gap = math.min(Gap, (Other.Way - Way).Magnitude)
+        if(Gap > BestGap) {
+            Best = Way
+            BestGap = Gap
+        }
+    }
+    if(BestGap < 0) continue
+    KNIFE_SPOTS:push({
+        Way: Best,
+        Far: Rng:NextNumber(KNIFE_NEAR, KNIFE_FAR),
+        Roll: Rng:NextNumber(-0.5, 0.5),
+        Size: Rng:NextNumber(0.8, 1.25),
+        Late: Rng:NextNumber(),
+    })
+}
+
+-- The stand-ins' poses, as GTGaster's counter has them: each R15 joint's turn in degrees (X, Y, Z)
+-- and, for some, its Move. +X swings a limb forward (and tips the torso back, the head up), +Y turns
+-- left, +Z raises the right arm or leg out (a left one, -Z)
+function J(X: number, Y: number, Z: number, Move: Vector3 = Vector3.zero): BodyPose[string] {
+    return { Turn: Vector3.new(X, Y, Z), Move: Move }
+}
+
+-- His left hand held over the button, and down on it: the left arm's turns are the original's
+-- (Cross.Button and Cross.ButtonPress). Those move it off the shoulder to reach; with knees to
+-- bend, he leans and dips to it instead
+export const BUTTON_POSE: BodyPose = {
+    LowerTorso: J(0, 0, 0, Vector3.new(0, -0.06, 0)),
+    UpperTorso: J(0, 4, 5),
+    Head: J(0, -4, -5),
+    LeftUpperArm: J(-18.9, 18.3, -36, Vector3.new(-0.05, -0.05, 0.05)),
+    RightUpperArm: J(4, 0, 8),
+    RightUpperLeg: J(4, 0, 5),
+    RightLowerLeg: J(-8, 0, 0),
+    RightFoot: J(4, 0, -5),
+    LeftUpperLeg: J(4, 0, -5),
+    LeftLowerLeg: J(-8, 0, 0),
+    LeftFoot: J(4, 0, 5),
+}
+export const PRESS_POSE: BodyPose = {
+    LowerTorso: J(0, 0, 0, Vector3.new(-0.15, -0.5, 0)),
+    UpperTorso: J(-4, 8, 15),
+    Head: J(4, -8, -14),
+    LeftUpperArm: J(-18.9, 18.3, -36, Vector3.new(-0.12, -0.15, 0.1)),
+    RightUpperArm: J(10, 0, 14),
+    RightUpperLeg: J(36, 0, 8),
+    RightLowerLeg: J(-74, 0, 0),
+    RightFoot: J(38, 0, -8),
+    LeftUpperLeg: J(36, 0, -4),
+    LeftLowerLeg: J(-74, 0, 0),
+    LeftFoot: J(38, 0, 4),
+}
+
+-- Standing over the one sitting, his arms a little out
+export const STAND_POSE: BodyPose = {
+    Head: J(-6, 0, 0),
+    RightUpperArm: J(-6, 0, 9),
+    LeftUpperArm: J(-4, 0, -9),
+    RightUpperLeg: J(0, 0, 4),
+    LeftUpperLeg: J(0, 0, -4),
+}
+
+-- Sitting on the ground, beaten, leaning back on its hands, looking up at him
+export const SIT_POSE: BodyPose = {
+    LowerTorso: J(26, 0, 0, Vector3.new(0, -1.85, 0)),
+    UpperTorso: J(-4, 5, 0),
+    Head: J(-10, 4, 10),
+    RightUpperArm: J(-62, 0, 14),
+    RightLowerArm: J(6, 0, 0),
+    LeftUpperArm: J(-58, 0, -18),
+    LeftLowerArm: J(8, 0, 0),
+    RightUpperLeg: J(104, 0, 8),
+    RightLowerLeg: J(-98, 0, 0),
+    LeftUpperLeg: J(62, 0, -16),
+    LeftLowerLeg: J(-4, 0, 0),
+}

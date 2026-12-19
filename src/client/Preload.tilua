@@ -1,0 +1,73 @@
+import { Assets } from "../shared/Common/AssetFolders"
+
+-- Fetches everything under ReplicatedStorage.Assets ahead of time, while the menu is up, so
+-- nothing is fetched only as it is first used: an animation fetched then starts late (and
+-- shows the standing pose until it arrives), out of step with what goes with it. PreloadAsync
+-- goes through the folder's descendants itself.
+--
+-- Fetched is not yet drawn: a mesh is made ready to draw, and a texture decoded, only the first
+-- time it is on screen, so a model the first time it shows (the Bone Box, the Blasters) is
+-- still unseen for a moment. So once fetched, a copy of all of Assets.Models is drawn for a few
+-- frames right in front of the camera, behind the menu, and taken away (WarmUp)
+
+const ContentProvider = game:GetService("ContentProvider")
+const RunService = game:GetService("RunService")
+
+-- How far in front of the camera the copy is drawn, and for how many frames
+const WARM_DISTANCE = 20
+const WARM_FRAMES = 5
+-- See-through, but not quite all the way, or it is not drawn at all. Behind the menu besides
+const WARM_TRANSPARENCY = 0.98
+
+-- Makes the copy harmless: still, out of every query and touch, silent, not running, and drawn
+-- at WARM_TRANSPARENCY where Ahead is. Done before it is in the workspace
+function Quiet(Copy: Instance, Ahead: CFrame) {
+    for(const [_, Child] of ipairs(Copy:GetDescendants())) {
+        if(Child:IsA("BasePart")) {
+            Child.Anchored = true
+            Child.CanCollide = false
+            Child.CanTouch = false
+            Child.CanQuery = false
+            Child.CastShadow = false
+            Child.Transparency = WARM_TRANSPARENCY
+            Child.CFrame = Ahead
+        } else if(Child:IsA("Decal")) {
+            Child.Transparency = WARM_TRANSPARENCY
+        } else if(Child:IsA("Sound")) {
+            Child.Playing = false
+            Child.Volume = 0
+        } else if(Child:IsA("BaseScript")) {
+            Child.Enabled = false
+        } else if(Child:IsA("ParticleEmitter") or Child:IsA("Light") or Child:IsA("Fire") or Child:IsA("Smoke") or Child:IsA("Sparkles")) {
+            Child.Enabled = false
+        }
+    }
+}
+
+-- Draws a copy of Models in front of the camera for WARM_FRAMES frames, every particle
+-- emitter giving off one, then takes it away
+function WarmUp(Models: Instance) {
+    const Camera = workspace.CurrentCamera
+    if(not Camera) return
+    const Started = os.clock()
+    const Copy = Models:Clone()
+    Copy.Name = "PreloadWarmUp"
+    Quiet(Copy, Camera.CFrame * CFrame.new(0, 0, -WARM_DISTANCE))
+    -- In the camera: only this client's, and gone with it
+    Copy.Parent = Camera
+    for(const [_, Child] of ipairs(Copy:GetDescendants())) {
+        if(Child:IsA("ParticleEmitter")) Child:Emit(1)
+    }
+    for(i = 1, WARM_FRAMES) RunService.RenderStepped:Wait()
+    Copy:Destroy()
+    print(`[Preload] warmed up Assets.Models in ${string.format("%.2f", os.clock() - Started)} s`)
+}
+
+-- Starts the fetch in the background and returns at once
+export function PreloadAssets() {
+    task.spawn(function() {
+        ContentProvider:PreloadAsync([Assets])
+        const Models = Assets:FindFirstChild("Models")
+        if(Models) WarmUp(Models)
+    })
+}

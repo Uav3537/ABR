@@ -1,0 +1,222 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { Damage } from "../../Combat/Damage"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { HoldStun, SetHanging, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { AllowPush } from "../../Movement/Movement"
+import { Knockback as Push } from "../../../shared/Knockback/Knockback"
+import { GetTargets, PickOne } from "../../../shared/Common/Hitbox"
+import { GTFriskAnimation, GTFriskSound } from "./Animations"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- GTFrisk's SlashFunny (Determination, the third skill of both phases): held still where it
+-- stands while the shield charges, the caster then dashes DASH_DISTANCE the way it aims (toward
+-- the mouse, followed for AimTime, or the locked target), up and down too, stopping short of
+-- whatever is in the way, and hangs where it got to until it is let go, its shield crackling, and the first one it runs into is hit hard and thrown the way it
+-- dashed, dodged or not. It goes past a block as if there were none. The caster is let go RELEASE_AFTER
+-- once its hitbox is over, by a hit or by running out.
+-- Measured on the original (2026-12-08, ABL: observed/GTFrisk/SlashFunny, a hit on a 150 Defense
+-- dummy, and observed/GTFrisk/SlashFunny_Miss)
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const Debris = game:GetService("Debris")
+
+-- From the press: the dash starts at DASH_AT (the original's 0.632 and 0.617), its aim the last
+-- one sent by then (the original asked the mouse for 0.6 s: its Config's AimTime)
+const DASH_AT = 0.625
+-- Its animation at DASH_SPEED, with SlashEnd under it: at speed 1 in phase 1, and in phase 2 the
+-- original's own Phase2 SlashEnd (9148580331) at END_SPEED_PHASE2 (seen live, 2026-12-09, ABL)
+const DASH_SPEED = 1.4
+const END_SPEED_PHASE2 = 0.8
+-- Its hitbox, a ball HIT_RADIUS round the caster (the original's 9-stud Ball), swept along the
+-- dash from its start until a hit or HIT_TIME (the original's last at 0.634 s on a miss). The caster is let go
+-- RELEASE_AFTER after: 0.516 s after the hit, 1.135 s after the dash on a miss
+const HIT_TIME = 0.635
+const HIT_RADIUS = 4.5
+const RELEASE_AFTER = 0.5
+-- How far it goes: the original's miss went 45.5 studs. Something in the way (one it would hit,
+-- a wall) stops it STOP_SHORT before it, as the original stopped 1.5 studs from the dummy's middle
+const DASH_DISTANCE = 45.5
+const STOP_SHORT = 1
+-- Placeholder: how long it takes (the original's BodyPosition got most of the way in about 0.2 s)
+const DASH_TIME = 0.2
+-- 8 against Defense 150, from an Attack of 150 (server/Combat/Damage: Damage * 1.5 / 1.5). It goes
+-- past a block (IgnoreBlock), neither breaking it nor paying for it: damage and throw land as on one open
+const HIT: DamageInfo = { Damage: 8, KR: false, BreakBlock: false, IgnoreBlock: true }
+-- Thrown the way it dashed: the original's Vel 1 stud a frame, "Linear" for 0.71 s, then State
+-- 1.03 sliding, its burst red
+const THROW: KnockbackInfo = { Strength: 60, AirTime: 0.7, SlideDivide: 1.03, Color: Color3.fromRGB(255, 0, 0) }
+-- Its speed when it dashed straight up or down, and none of it was across: still thrown (stunned,
+-- a very short slide), as the original's, not left out as no knockback at all
+const MIN_THROW = 0.1
+
+-- What the dash does to Victim: a hit (its red flash and burst for everyone), then thrown
+-- the way it dashed, dodged or not (a dodge still shows a miss and comes off their Dodge).
+-- Its burst is the weapon's, as the original's (seen live, 2026-12-08 and 2026-12-12): phase 1's
+-- shield a Blunt (its Punch sound), phase 2's sword a Sword with Hurt2 (SwordHit)
+function Strike(Attacker: Model, Victim: Model, Way: Vector3, Phase: number) {
+    const Result = Damage(Attacker, Victim, HIT)
+    if(Result.Blocked) return
+    if(not Result.Dodged) {
+        PlayHurtSound(Victim)
+        const Sword = Phase >= 2
+        FireAll("SlashFunnyHit", Victim, Sword)
+        const VictimRoot = Victim:FindFirstChild("HumanoidRootPart")
+        const SwordHit = Sword ? GTFriskSound(Phase, "Determination", "SwordHit") : nil
+        if(SwordHit and VictimRoot and VictimRoot:IsA("BasePart")) PlaySound(SwordHit, VictimRoot)
+    }
+    -- As the original: its throw is the dash's way with the up and down dropped and not made whole
+    -- again, so it goes across the ground only as far as the dash did, never up or down (seen live,
+    -- 2026-12-12: dashed up at 0.94 of the way, Vel 0.345; down from a jump, Vel 0.122; each the
+    -- usual 0.7 s Linear then 1.03 slide, along the ground)
+    const Across = Vector3.new(Way.X, 0, Way.Z)
+    const Flat = Across.Magnitude > 1e-3 ? Across : Vector3.new(Attacker:GetPivot().LookVector.X, 0, Attacker:GetPivot().LookVector.Z)
+    const Throw: KnockbackInfo = { ...THROW, Strength: math.max(THROW.Strength * Across.Magnitude, MIN_THROW) }
+    Knockback(Victim, Flat.X, 0, Flat.Z, Throw)
+}
+
+-- The caster moved by Offset across the ground over DASH_TIME, facing Way: a player's own client
+-- moves it (the movement check told of the push), the server a dummy
+function Dash(Character: Model, Root: BasePart, Way: Vector3, Offset: Vector3) {
+    const Ahead = Root.Position + Way * 1000
+    const Player = Players:GetPlayerFromCharacter(Character)
+    if(Player) {
+        AllowPush(Player, Offset.Magnitude, DASH_TIME)
+        FireClient(Player, "Knockback", Ahead, Offset, DASH_TIME, false)
+    } else {
+        Push(Character, Offset, DASH_TIME, false)
+    }
+}
+
+-- The original's Electric (Assets.Models.Effects.Electric) on the held shield while it dashes:
+-- what stops it, letting what it already sent fade
+function Crackle(Character: Model): () => void {
+    const Shield = Character:FindFirstChild("GTShield")?:FindFirstChild("Shield")
+    const Template = AssetModels:FindFirstChild("Effects")?:FindFirstChild("Electric")
+    if(not Shield or not Template or not Template:IsA("ParticleEmitter")) return () => {}
+    const Emitter = Template:Clone()
+    Emitter.Enabled = true
+    Emitter.Parent = Shield
+    return () => {
+        Emitter.Enabled = false
+        Debris:AddItem(Emitter, 2)
+    }
+}
+
+-- How far along the dash is at U of DASH_TIME (0 to 1), as the push moves it
+-- (shared/Knockback/Knockback's Travelled): fast at first, slowing to a stop
+function Travelled(U: number): number {
+    return 2 * U - U * U
+}
+
+-- The one it hits within HIT_RADIUS of the line From to To (the ball swept along it), if any:
+-- Locked (the caster's lock) if it is in there, else the one nearest the line's middle
+-- (Hitbox's PickOne)
+function FindHit(Character: Model, From: Vector3, To: Vector3, Params: OverlapParams, Locked?: Model): Model | nil {
+    const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner) and not IsInvulnerable(Owner))
+    if(Targets.length == 0) return nil
+    Params.FilterDescendantsInstances = Targets
+    const Path = To - From
+    const Length = Path.Magnitude
+    const Middle = From + Path / 2
+    const Box = Length > 1e-3 ? CFrame.lookAt(Middle, To) : CFrame.new(Middle)
+    const Size = Vector3.new(HIT_RADIUS * 2, HIT_RADIUS * 2, Length + HIT_RADIUS * 2)
+    -- Only a part within HIT_RADIUS of the line (its own size counted), not just the box's corners
+    const OnLine = (_: Model, Part: BasePart) => {
+        const Along = Length > 1e-3 ? math.clamp((Part.Position - From):Dot(Path) / Length, 0, Length) : 0
+        const Off = (Part.Position - (From + (Length > 1e-3 ? Path.Unit * Along : Vector3.zero))).Magnitude
+        return Off <= HIT_RADIUS + Part.Size.Magnitude / 2
+    }
+    return PickOne(workspace:GetPartBoundsInBox(Box, Size, Params), Middle, Locked, OnLine)?.Victim
+}
+
+-- How far it can dash along Way, short of whatever is in the way (not itself)
+function DashReach(Character: Model, Root: BasePart, Way: Vector3): number {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.FilterDescendantsInstances = [Character]
+    const Result = workspace:Raycast(Root.Position, Way * DASH_DISTANCE, Params)
+    if(not Result) return DASH_DISTANCE
+    return math.max((Result.Position - Root.Position).Magnitude - STOP_SHORT, 0)
+}
+
+export function SlashFunny(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit before or while it dashes, the hit's own stun takes over from here, and its hitbox goes
+    Watch.OnInterrupt(ReleaseHold)
+    const Swing = GTFriskAnimation(Context.Phase, "Determination", "SlashFunny")
+    const SwingEnd = GTFriskAnimation(Context.Phase, "Determination", "SlashFunnyEnd")
+    let StopCrackle = () => {}
+    const Finish = () => {
+        if(Watch.Interrupted()) {
+            const Playing: Animation[] = []
+            if(Swing) Playing:push(Swing)
+            if(SwingEnd) Playing:push(SwingEnd)
+            StopAnimations(Character, Playing, 0.1)
+        }
+        StopCrackle()
+        SetHanging(Character, false)
+        ReleaseHold()
+        Watch.Stop()
+    }
+    const StartedAt = os.clock()
+    const Until = (Time: number) => WaitUnlessInterrupted(math.max(StartedAt + Time - os.clock(), 0), Watch) and Character.Parent ~= nil and not IsDead(Character)
+
+    -- The original's SlashBarrageStart, SlashSpam's too
+    const StartSound = GTFriskSound(Context.Phase, "Determination", "SlashSpam")
+    if(StartSound) PlaySound(StartSound, Root)
+    if(not Until(DASH_AT)) return Finish()
+
+    -- The way it aims now, up and down too, as the original's (its BodyPosition held it on every
+    -- axis, and its miss went a little down, toward the mouse on the ground): the way it faces,
+    -- aimed where it stands
+    const Aim = Context.GetAim()
+    const Toward = Aim - Root.Position
+    const Way = Toward.Magnitude > 1e-3 ? Toward.Unit : Root.CFrame.LookVector
+    const Offset = Way * DashReach(Character, Root, Way)
+
+    if(Swing) PlayAnimation(Character, Swing, Enum.AnimationPriority.Action, 0.1, "None", "Restart", DASH_SPEED)
+    if(SwingEnd) PlayAnimation(Character, SwingEnd, Enum.AnimationPriority.Action, 0.1, "None", "Restart", Context.Phase >= 2 ? END_SPEED_PHASE2 : 1)
+    const DashSound = GTFriskSound(Context.Phase, "Determination", "SlashFunny")
+    if(DashSound) PlaySound(DashSound, Root)
+    StopCrackle = Crackle(Character)
+    -- Hangs in the air from the dash until it is let go, as the original's BodyPosition held it
+    SetHanging(Character, true)
+    Dash(Character, Root, Way, Offset)
+
+    -- Its hitbox, every frame until a hit or HIT_TIME: swept along the dash as the push moves it
+    -- from where it started, not where the server last heard the caster was (a player's root
+    -- comes late, and many studs a frame apart at this speed), then held at its end
+    const Start = Root.Position
+    const DashedAt = os.clock()
+    const HitUntil = DashedAt + HIT_TIME
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    let From = Start
+    while(true) {
+        if(Watch.Interrupted() or Character.Parent == nil or IsDead(Character)) return Finish()
+        const Now = os.clock()
+        const To = Start + Offset * Travelled(math.min((Now - DashedAt) / DASH_TIME, 1))
+        const Victim = FindHit(Character, From, To, Params, Context.Target)
+        if(Victim) {
+            Strike(Character, Victim, Way, Context.Phase)
+            break
+        }
+        From = To
+        if(Now >= HitUntil) break
+        RunService.Heartbeat:Wait()
+    }
+    WaitUnlessInterrupted(RELEASE_AFTER, Watch)
+    Finish()
+}

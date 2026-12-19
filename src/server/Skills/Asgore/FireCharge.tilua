@@ -1,0 +1,72 @@
+import { InstanceMap } from "../../../shared/Common/InstanceMap"
+import { Burn } from "../../Combat/Burn"
+import type { BurnSettings } from "../../Combat/Burn"
+import { FireAll } from "../../Core/ClientSend"
+
+-- Asgore's spear set alight (Tridents' SpearFireCharge): for a while, his swings and spear
+-- skills set whoever they land on on fire. Each of them does it once to each one: who was set
+-- on fire by what is kept from the moment he lit it, so one fire charge sets the same one on
+-- fire five times at most, once by each
+
+-- What sets on fire while it is lit, each once to each one
+export type FireAction = "Lmb" | "SpearThrow" | "SpearHits" | "SpearCharge" | "SpearTele"
+
+-- The fire his spear sets, the charged SpearThrow's as well: 10 s from the hit, a hit every
+-- 0.316 s (19 frames) from 0.2 s in, through their getup's invulnerability. Measured on the
+-- original (2026-11-28, ABL: 0.149 a hit against Defense 200; 2026-12-05, the lit throw's the
+-- same, 0.15 against Defense 150), shown as -0.1 on anyone (Sans too): 0.1 a hit, flat,
+-- whoever set it and whoever burns (a Burn hit, server/Combat/Damage)
+export const SPEAR_FIRE: BurnSettings = {
+    Duration: 10,
+    FirstDelay: 0.2,
+    Interval: 19 / 60,
+    Damage: { Damage: 0.1, KR: false, TrueDamage: true, BreakBlock: false, IgnoreInvulnerable: true, NoUlt: true, Burn: true },
+}
+
+type Lit = {
+    Until: number,
+    -- Who each action has set on fire since it was lit
+    Done: { [FireAction]: { [Model]: boolean } },
+}
+
+const Charges: { [Model]: Lit } = InstanceMap()
+
+-- Its fire is shown by every client (shared/SkillEffects/Asgore/SpearEffect), which also hides it with
+-- the spear while a throw does
+function ShowLit(Character: Model, On: boolean) {
+    FireAll("SpearLit", Character, On)
+}
+
+-- Lights Character's spear for Duration seconds from now, with no one set on fire yet. Lit again
+-- while it is, it starts over
+export function LightSpear(Character: Model, Duration: number) {
+    const Entry: Lit = {
+        Until: os.clock() + Duration,
+        Done: { Lmb: InstanceMap(), SpearThrow: InstanceMap(), SpearHits: InstanceMap(), SpearCharge: InstanceMap(), SpearTele: InstanceMap() },
+    }
+    Charges[Character] = Entry
+    ShowLit(Character, true)
+    task.delay(Duration, function() {
+        if(Charges[Character] ~= Entry) return
+        Charges[Character] = nil
+        if(Character.Parent ~= nil) ShowLit(Character, false)
+    })
+}
+
+-- Whether Character's spear is lit now
+export function IsSpearLit(Character: Model): boolean {
+    const Entry = Charges[Character]
+    return Entry ~= nil and os.clock() < Entry.Until
+}
+
+-- Action by Attacker landed on Victim: set on fire, if Attacker's spear is lit and Action hasn't
+-- set Victim on fire since it was. Whether it did
+export function IgniteByAction(Attacker: Model, Victim: Model, Action: FireAction): boolean {
+    const Entry = Charges[Attacker]
+    if(not Entry or os.clock() >= Entry.Until) return false
+    const Done = Entry.Done[Action]
+    if(Done[Victim]) return false
+    Done[Victim] = true
+    Burn(Attacker, Victim, SPEAR_FIRE)
+    return true
+}

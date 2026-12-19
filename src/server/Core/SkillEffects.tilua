@@ -1,0 +1,17 @@
+import { FireAll } from "./ClientSend"
+
+-- The ids every client knows a skill's effect by (a Blaster, a Bone Wall, a Bone), so the
+-- server can call one off partway (its caster interrupted): each client then plays its own
+-- way of going (shared/SkillEffects/Common/Cancels)
+
+let NextId = 0
+
+export function NewEffectId(): number {
+    NextId += 1
+    return NextId
+}
+
+-- Every client calls the effect off now
+export function CancelEffect(Id: number) {
+    FireAll("SkillCancel", Id)
+}

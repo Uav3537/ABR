@@ -1,0 +1,249 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { RuntimeFolders } from "../../shared/Common/Folders"
+import { GetEntity, MarkChanged } from "./Entity"
+import { HoldStun } from "../Combat/Stun"
+import { HoldInvulnerable } from "../Combat/Invulnerable"
+import { CancelKnockback, IsKnockedBack } from "../Combat/Knockback"
+import { HoldByServer } from "../Movement/Movement"
+import { SetGravityLock } from "../../shared/Common/GravityLock"
+import { FireClient } from "./ClientSend"
+
+-- What every cutscene does the same way on the server (Sans's Blaster4 and Telekinesis counter,
+-- Asgore's Soul Ult): its two held (HoldScene), a body moved by the server alone (HoldBody), the
+-- ground under a spot (GroundHeight), its skip votes (StartScene). The clients' side is
+-- shared/Effects/Cutscene.
+--
+-- Entities in a cutscene, on the server alone. The result goes out as
+-- Stats.Cutscene: while it is true, the owner's client neither moves nor acts and hides its own
+-- UI (shared/UIs/CutsceneUI), and the server refuses whatever it sends to act. A player's
+-- character is the server's all through it, anchored (HoldByServer): whatever its client does, it
+-- moves only as the server and the cutscene's animations have it, on its own client too, and
+-- hangs in the air as its client would have it (SERVER_GRAVITY_LOCK). Each entity keeps a count, so two cutscenes on it at once
+-- end only when both have
+
+-- The server's own gravity lock on a player in a cutscene, apart from the client's
+const SERVER_GRAVITY_LOCK = "ServerGravityLock"
+
+const Holds: { [Model]: number } = InstanceMap()
+
+export function InCutscene(Model: Model | nil): boolean {
+    if(not Model) return false
+    return (Holds[Model] ?? 0) > 0
+}
+
+function Refresh(Model: Model) {
+    const Data = GetEntity(Model)
+    if(not Data) return
+    const In = InCutscene(Model)
+    if(Data.Stats.Cutscene == In) return
+    Data.Stats.Cutscene = In
+    MarkChanged(Model)
+}
+
+-- Puts Model in a cutscene until the function it returns is called (once only)
+export function HoldCutscene(Model: Model): () => void {
+    Holds[Model] = (Holds[Model] ?? 0) + 1
+    Refresh(Model)
+    const IsPlayer = Players:GetPlayerFromCharacter(Model) ~= nil
+    -- Anchored, not only the server's: a body its client doesn't own still moves on that client
+    -- alone (its own walking, falling), unseen by the server and everyone else. Anchored by the
+    -- server, it stands still on its client too, and still moves as the server puts it
+    const ReleaseBody = IsPlayer ? HoldByServer(Model, true) : nil
+    if(IsPlayer) SetGravityLock(Model, true, SERVER_GRAVITY_LOCK)
+    let Released = false
+    return () => {
+        if(Released) return
+        Released = true
+        const Left = (Holds[Model] ?? 1) - 1
+        Holds[Model] = Left > 0 ? Left : nil
+        Refresh(Model)
+        if(IsPlayer and Left <= 0) SetGravityLock(Model, false, SERVER_GRAVITY_LOCK)
+        ReleaseBody?.()
+    }
+}
+
+-- A cutscene's players, and their votes to skip it. Every player in it is shown "Press E to Skip"
+-- (client/CutsceneSkip) while it can be skipped; each press (VoteSkip) is a vote, and once
+-- every one of them has voted it is skipped: the cutscene's own code goes on to its end at once
+-- (what is left of its damage dealt, its knockback after), its clients' showing of it stopped.
+-- One of its players leaving the game ends it there and then (Left), as its code checks
+export type CutsceneScene = {
+    -- Every player in it voted to skip it
+    Skipped: () => boolean,
+    -- One of its players left the game: it ends at once, with nothing after
+    Left: () => boolean,
+    -- Votes are taken (and the prompt shown) only while it is open: a part that can't be skipped
+    -- (Asgore's pick of a soul) is played with it shut
+    SetSkippable: (Open: boolean) => void,
+    -- Over, however it ended: its players' prompt goes
+    End: () => void,
+}
+
+type SceneData = {
+    Players: Player[],
+    Votes: { [Player]: boolean },
+    Open: boolean,
+    Skipped: boolean,
+    Left: boolean,
+    Ended: boolean,
+}
+
+const Players = game:GetService("Players")
+
+-- Every scene going on, oldest first
+const Scenes: SceneData[] = []
+
+-- The scene Player's prompt is for: the newest one it is in that can still be skipped
+function SceneOf(Player: Player): SceneData | nil {
+    for(i = Scenes.length, 1, -1) {
+        const Scene = Scenes[i]
+        if(Scene.Open and not Scene.Skipped and not Scene.Left and Scene.Players:includes(Player)) return Scene
+    }
+    return nil
+}
+
+-- Tells Player's client what its prompt shows now: whether it is up, the votes so far out of how
+-- many, and whether this player has voted
+function RefreshPrompt(Player: Player) {
+    if(Player.Parent == nil) return
+    const Scene = SceneOf(Player)
+    if(not Scene) {
+        FireClient(Player, "CutsceneSkip", false, 0, 0, false)
+        return
+    }
+    let Votes = 0
+    for(const Other of Scene.Players) {
+        if(Scene.Votes[Other]) Votes += 1
+    }
+    FireClient(Player, "CutsceneSkip", true, Votes, Scene.Players.length, Scene.Votes[Player] == true)
+}
+
+function RefreshScene(Scene: SceneData) {
+    for(const Player of Scene.Players) RefreshPrompt(Player)
+}
+
+-- A scene for Models (the players among them vote; a dummy has no say). Opened at once unless
+-- Skippable is false
+export function StartScene(Models: Model[], Skippable: boolean = true): CutsceneScene {
+    const Scene: SceneData = { Players: [], Votes: {}, Open: Skippable, Skipped: false, Left: false, Ended: false }
+    for(const Model of Models) {
+        const Player = Players:GetPlayerFromCharacter(Model)
+        if(Player and not Scene.Players:includes(Player)) Scene.Players:push(Player)
+    }
+    -- Already gone before it started
+    for(const Player of Scene.Players) {
+        if(Player.Parent == nil) Scene.Left = true
+    }
+    Scenes:push(Scene)
+    RefreshScene(Scene)
+    return {
+        Skipped: () => Scene.Skipped,
+        Left: () => Scene.Left,
+        SetSkippable: (Open: boolean) => {
+            if(Scene.Ended or Scene.Open == Open) return
+            Scene.Open = Open
+            RefreshScene(Scene)
+        },
+        End: () => {
+            if(Scene.Ended) return
+            Scene.Ended = true
+            const Index = Scenes:indexOf(Scene)
+            if(Index ~= nil) table.remove(Scenes, Index)
+            RefreshScene(Scene)
+        },
+    }
+}
+
+-- Player pressed skip: a vote in the scene its prompt is for. The last vote skips it
+export function VoteSkip(Player: Player) {
+    const Scene = SceneOf(Player)
+    if(not Scene or Scene.Votes[Player]) return
+    Scene.Votes[Player] = true
+    let All = true
+    for(const Other of Scene.Players) {
+        if(not Scene.Votes[Other]) All = false
+    }
+    if(All) Scene.Skipped = true
+    RefreshScene(Scene)
+}
+
+-- One of a scene's players leaving ends it (its code sees Left)
+Players.PlayerRemoving:Connect((Player) => {
+    for(const Scene of Scenes) {
+        if(Scene.Ended or not Scene.Players:includes(Player)) continue
+        Scene.Left = true
+        RefreshScene(Scene)
+    }
+})
+
+-- A cutscene's two held all through it: both stunned (the caster's a cast, so it is not
+-- interrupted), neither hittable by anyone else (its own hits go through: IgnoreInvulnerable),
+-- both in the cutscene (Stats.Cutscene), the target's knockback stopped, and a scene for their
+-- skip votes (StartScene, opened at once unless Skippable is false). Release ends the scene and
+-- lets both go, once only
+export type CutsceneHold = {
+    Scene: CutsceneScene,
+    Release: () => void,
+}
+
+export function HoldScene(Character: Model, Target: Model, Skippable: boolean = true): CutsceneHold {
+    if(IsKnockedBack(Target)) CancelKnockback(Target)
+    const Releases = [
+        HoldStun(Character, true),
+        HoldStun(Target),
+        HoldInvulnerable(Character),
+        HoldInvulnerable(Target),
+        HoldCutscene(Character),
+        HoldCutscene(Target),
+    ]
+    const Scene = StartScene([Character, Target], Skippable)
+    let Released = false
+    return {
+        Scene: Scene,
+        Release: () => {
+            if(Released) return
+            Released = true
+            Scene.End()
+            for(const Release of Releases) Release()
+        },
+    }
+}
+
+-- A body the server holds where it wants it: anchored, out of its client's hands (its own push
+-- stopped), put each frame where its Path says if it has one (whoever holds it moves it). Release
+-- gives it back to its player's client, or to the physics (once only)
+export type HeldBody = {
+    Root: BasePart,
+    Path: ((Now: number) => CFrame) | nil,
+    Release: () => void,
+}
+
+export function HoldBody(Model: Model, Root: BasePart): HeldBody {
+    const Owner = Players:GetPlayerFromCharacter(Model)
+    if(Owner) FireClient(Owner, "PushStop")
+    const Release = HoldByServer(Model, true)
+    Root.AssemblyLinearVelocity = Vector3.zero
+    return {
+        Root: Root,
+        Path: nil,
+        Release: Release,
+    }
+}
+
+-- How far under a spot the ground is looked for
+const GROUND_SEARCH = 50
+
+-- The ground's height under Position, looked for from Lift above it (for ground higher than the
+-- spot), or nil with none within GROUND_SEARCH. The entities and the skills' own parts are seen
+-- through; so is anything that doesn't collide, unless RespectCanCollide is false
+export function GroundHeight(Position: Vector3, Lift: number = 3, RespectCanCollide: boolean = true): number | nil {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = RespectCanCollide
+    const Ignored: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Ignored:push(Entities)
+    Params.FilterDescendantsInstances = Ignored
+    const Hit = workspace:Raycast(Position + Vector3.new(0, Lift, 0), Vector3.new(0, -(GROUND_SEARCH + Lift), 0), Params)
+    return Hit ? Hit.Position.Y : nil
+}

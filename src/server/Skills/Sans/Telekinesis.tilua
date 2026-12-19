@@ -1,0 +1,158 @@
+import type { SkillContext } from "../Skills"
+import { CancelKnockback, IsKnockedBack, Knockback } from "../../Combat/Knockback"
+import type { KnockbackInfo } from "../../../shared/Classes/Stats"
+import { HoldStun, Interruption, WatchInterrupt } from "../../Combat/Stun"
+import { PlaySkillAnimation } from "../../Core/Animation"
+import { SansTelekinesisAnimations } from "./Animations"
+import { IsDead } from "../../Core/Entity"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { BlockUnbreakable } from "../../Combat/Block"
+import type { SkillKeyType } from "../../../shared/Classes/ClassConfig"
+
+-- The keys it waits on (WaitForKey only gives back one of them)
+type TeleKey = "W" | "A" | "S" | "D" | "Space"
+import { PlaySound } from "../../Core/Sound"
+import { Telekinesis2 } from "./TeleCounter"
+import { ColorCaught, HEART_OFFSET, PutOverlay, PutTeleHeart } from "./TeleHeart"
+import { ClassFolder } from "../../../shared/Common/AssetFolders"
+
+-- Sans's Telekinesis page, on the server: one handler per skill, in the page's order (Sans)
+
+const RunService = game:GetService("RunService")
+
+-- The grab's sound, the original's Snap, heard on the target as it is grabbed, as it is thrown
+-- and as the grab fails
+const SnapSound = ClassFolder("Sounds", "Sans"):WaitForChild("Telekinesis"):WaitForChild<Sound>("Snap")
+
+-- How a key throws the grabbed target: Way along the caster's flat facing as the key is
+-- pressed (X right, Z forward), and Up added straight up (down when negative), as Knockback says
+type TeleThrow = { Way: Vector2, Up: number, Knockback: KnockbackInfo }
+
+-- The caster plays Grab and puts a heart on the locked target, and GRAB_TIME later grabs it:
+-- held where it is (stunned, so it hangs there) in the blue soul's highlight. A target
+-- invulnerable at any time before that isn't grabbed: the heart goes at once and the caster
+-- plays GrabFail. Grabbed, the caster has KEY_TIME to press a key of KEY_ANIMS: it is let go,
+-- the caster plays that key's animation, and it is thrown that way (THROWS).
+-- With no key, it is let go where it is. Measured on the original (decompiled/SansTele).
+-- The caster is held from the moment it is used: let go at once if nothing is grabbed, else
+-- as a key comes, or as KEY_TIME runs out with none. Interrupted at any time before the throw,
+-- it fails as an invulnerable target makes it: the heart goes, whoever was grabbed is let go
+-- where they are, and the caster plays GrabFail
+function Telekinesis1(Context: SkillContext) {
+    const ReleaseCaster = HoldStun(Context.Character, true)
+    const Watch = WatchInterrupt(Context.Character)
+    -- Interrupted while it waits on a key, the wait ends there
+    Watch.OnInterrupt(() => Context.CancelWaitForKey())
+    pcall(() => Telekinesis1Grab(Context, ReleaseCaster, Watch))
+    -- However it ended, the caster isn't left held (letting go twice does nothing)
+    ReleaseCaster()
+    Watch.Stop()
+}
+
+function Telekinesis1Grab(Context: SkillContext, ReleaseCaster: () => void, Watch: Interruption) {
+    -- The original opens the throw keys 1 s after it is cast
+    const GRAB_TIME = 1
+    const KEY_TIME = 2
+    -- The caster's animation for each key: Space is Up
+    const KEY_ANIMS: { [K in TeleKey]: Animation } = {
+        W: SansTelekinesisAnimations.Up,
+        A: SansTelekinesisAnimations.Left,
+        S: SansTelekinesisAnimations.Down,
+        D: SansTelekinesisAnimations.Right,
+        Space: SansTelekinesisAnimations.Up,
+    }
+    -- Each key's throw, by the way the caster faces as it is pressed.
+    -- W, A, D: ahead, left, right, flat, 3 studs a frame (180 a second), flying 0.276 s,
+    -- sliding as State 1.03 (measured with W; the others only differ in the way)
+    -- S: straight down into the ground, as fast: it lands there and lies, going nowhere
+    -- Space: ahead, 5 up for each stud of it, 180 a second, flying 0.271 s (0.253 s in a second
+    -- measure). On open ground it lands and slides as State 1.03, setting off at about 61 studs/s
+    -- (Knockback's LAND_SLIDE_SPEED), for 1.58 s
+    const FLAT_THROW: KnockbackInfo = { Strength: 180, AirTime: 0.276, SlideDivide: 1.03 }
+    const THROWS: { [K in TeleKey]: TeleThrow } = {
+        W: { Way: Vector2.new(0, 1), Up: 0, Knockback: FLAT_THROW },
+        A: { Way: Vector2.new(-1, 0), Up: 0, Knockback: FLAT_THROW },
+        S: { Way: Vector2.new(0, 0), Up: -1, Knockback: FLAT_THROW },
+        D: { Way: Vector2.new(1, 0), Up: 0, Knockback: FLAT_THROW },
+        Space: { Way: Vector2.new(0, 1), Up: 5, Knockback: { Strength: 180, AirTime: 0.271, SlideDivide: 1.03 } },
+    }
+
+    const Character = Context.Character
+    const Target = Context.Target
+    if(not Target) return
+    const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+    if(not TargetRoot or not TargetRoot:IsA("BasePart")) return
+
+    PlaySkillAnimation(Character, SansTelekinesisAnimations.Grab)
+    const Heart = PutTeleHeart(TargetRoot, HEART_OFFSET)
+    const Gone = () => Character.Parent == nil or Target.Parent == nil or IsDead(Character) or IsDead(Target)
+
+    -- Waiting to grab: an invulnerable target slips it there and then
+    const GrabAt = os.clock() + GRAB_TIME
+    while(os.clock() < GrabAt) {
+        if(Gone()) {
+            Heart?:Destroy()
+            return
+        }
+        if(IsInvulnerable(Target) or Watch.Interrupted()) {
+            Heart?:Destroy()
+            ReleaseCaster()
+            PlaySkillAnimation(Character, SansTelekinesisAnimations.GrabFail)
+            PlaySound(SnapSound, TargetRoot)
+            return
+        }
+        RunService.Heartbeat:Wait()
+    }
+
+    -- An unbreakable block (Asgore's SpearBlock) takes the grab, which fails
+    if(BlockUnbreakable(Target)) {
+        Heart?:Destroy()
+        ReleaseCaster()
+        PlaySkillAnimation(Character, SansTelekinesisAnimations.GrabFail)
+        PlaySound(SnapSound, TargetRoot)
+        return
+    }
+
+    -- Grabbed: held where it is, out of any knockback it was in. One lying there or getting up
+    -- is stood up there and then (a forced getup), with none of the lying stun left over
+    if(IsKnockedBack(Target)) CancelKnockback(Target)
+    const ReleaseHold = HoldStun(Target)
+    -- Caught: the heart turns blue
+    ColorCaught(Heart)
+    const Overlay = PutOverlay(Target)
+    PlaySound(SnapSound, TargetRoot)
+
+    const Keys: SkillKeyType[] = []
+    for(const [Key, _] of pairs(KEY_ANIMS)) Keys:push(Key as SkillKeyType)
+    const Pressed = Context.WaitForKey(Keys, KEY_TIME)
+    -- The caster goes free as the key comes, or as the time runs out with none
+    ReleaseCaster()
+
+    -- Let go of, thrown or not
+    Heart?:Destroy()
+    Overlay:Destroy()
+    ReleaseHold()
+    if(Watch.Interrupted()) {
+        PlaySkillAnimation(Character, SansTelekinesisAnimations.GrabFail)
+        PlaySound(SnapSound, TargetRoot)
+        return
+    }
+    if(Pressed == nil or Gone()) return
+    const Key = Pressed as TeleKey
+    PlaySkillAnimation(Character, KEY_ANIMS[Key])
+    PlaySound(SnapSound, TargetRoot)
+    const Throw = THROWS[Key]
+
+    -- By the way the caster faces now, as the key came, flat
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart")) return
+    const Look = CasterRoot.CFrame.LookVector
+    let Forward = Vector3.new(Look.X, 0, Look.Z)
+    Forward = Forward.Magnitude > 1e-3 ? Forward.Unit : Vector3.new(0, 0, -1)
+    const Right = Vector3.new(-Forward.Z, 0, Forward.X)
+    const Flat = Right * Throw.Way.X + Forward * Throw.Way.Y
+    const Way = Flat + Vector3.new(0, Throw.Up, 0)
+    Knockback(Target, Way.X, Way.Y, Way.Z, Throw.Knockback)
+}
+
+export const Telekinesis = [Telekinesis1, Telekinesis2] as const

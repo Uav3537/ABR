@@ -1,0 +1,131 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { BreakThrough } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { FootDepth, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { GroundHeight, InCutscene } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { FireAll } from "../../Core/ClientSend"
+import { SendHitbox } from "../GTFrisk/FlyingSlash"
+import { BLAST_AT, LENGTH, LINE_FROM, SLASH_FROM, SLASH_TIME, SLASH_UP } from "../../../shared/SkillEffects/XTFrisk/TrescuchillosTimeline"
+import { XTFriskAnimation } from "./Animations"
+import { FlatFacing, OWN_SCALE } from "./Catch"
+
+-- XTFrisk's Trescuchillos (Normal, his fourth skill): an area attack, straight ahead. The knife in
+-- his right hand red, he stands LAUNCH_AT, then sends a slash off along the ground the way he
+-- faces as it leaves (the aim plays no part), drawing a red line behind it and throwing whoever it
+-- goes through up where they are; BLAST_AT after, the ground along the whole line goes up at once,
+-- hitting whoever is round it and throwing them back past him. Both go through everyone and the map.
+-- A block is broken by either, with no hit, and they are thrown all the same; one with Dodge left
+-- is thrown too. Hit before the slash leaves, he sends none; after, it all goes on without him,
+-- unless he dies. Times, places, damage and throws are the original's, seen live
+-- (observed/XTFrisk/Trescuchillos and its _Miss, _Block, _BlockSide). Drawn by every client
+-- (shared/SkillEffects/XTFrisk/TrescuchillosEffect)
+
+-- From the press, in seconds: the slash leaves, and he is let go
+const LAUNCH_AT = 0.46
+const CAST_TIME = 1.715
+
+-- The slash's hitbox: across, up, and along the way it goes
+const SLASH_SIZE = Vector3.new(6.5, 15, 10)
+-- The blast's: a cylinder lying along the line, its middle on the ground
+const BLAST_RADIUS = 15
+
+-- 3.2 and 5.2 against Defense 150, where a swing deals 1.6
+const SLASH_HIT: DamageInfo = { Damage: 2, KR: false, BreakBlock: false }
+const BLAST_HIT: DamageInfo = { Damage: 3.25, KR: false, BreakBlock: false }
+-- Straight up: the original's Vel 0.3 studs a frame, "Linear" for 0.53 s
+const SLASH_THROW: KnockbackInfo = { Strength: 18, AirTime: 0.53, SlideDivide: 1.03 }
+-- Against the way he faces and up: the original's Vel, 1.25 and 1 studs a frame, "Linear" for
+-- 0.24 to 0.3 s, then State 1.03
+const BLAST_BACK = 1.25
+const BLAST_UP = 1
+const BLAST_THROW: KnockbackInfo = { Strength: math.sqrt(BLAST_BACK ^ 2 + BLAST_UP ^ 2) * 60, AirTime: 0.29, SlideDivide: 1.03 }
+
+-- Victim hit with Info and thrown along To; its block broken in place of the hit, if it has one
+-- that can be (an unbreakable one takes it all)
+function Strike(Attacker: Model, Victim: Model, Info: DamageInfo, To: Vector3, Throw: KnockbackInfo) {
+    if(IsDead(Attacker) or IsInvulnerable(Victim) or InCutscene(Victim)) return
+    if(BreakThrough(Victim) ~= "Broken") {
+        const Result = Damage(Attacker, Victim, Info)
+        if(Result.Blocked) return
+        if(not Result.Dodged) PlayHurtSound(Victim)
+    }
+    Knockback(Victim, To.X, To.Y, To.Z, Throw)
+}
+
+-- Everyone in the cylinder along the line from Floor (the ground under him, facing along it), once each
+function Blast(Attacker: Model, Floor: CFrame, Size: number) {
+    const Targets = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
+    if(Targets.length == 0) return
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+    const Radius = BLAST_RADIUS * Size
+    const Way = Floor.LookVector
+    const Middle = Floor * CFrame.new(0, 0, -(LINE_FROM + LENGTH / 2) * Size)
+    const To = Vector3.new(0, BLAST_UP, 0) - Way * BLAST_BACK
+    const Hit: { [Model]: boolean } = {}
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Middle, Vector3.new(Radius * 2, Radius * 2, LENGTH * Size), Params))) {
+        const Victim = GetEntityOf(Part)
+        if(not Victim or Hit[Victim]) continue
+        -- In the box, but past the cylinder's round side
+        const Off = Part.Position - Middle.Position
+        const Out = Off - Way * Off:Dot(Way)
+        if(Out.Magnitude - math.min(Part.Size.X, Part.Size.Y, Part.Size.Z) / 2 > Radius) continue
+        Hit[Victim] = true
+        Strike(Attacker, Victim, BLAST_HIT, To, BLAST_THROW)
+    }
+}
+
+export function Trescuchillos(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = XTFriskAnimation(Phase, "Normal", "Trescuchillos")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Finish = () => {
+        if(Anim and Watch.Interrupted()) StopAnimations(Character, [Anim], 0.1)
+        if(Character.Parent ~= nil) FireAll("XTFriskKnifeRed", Character, false)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    FireAll("XTFriskKnifeRed", Character, true)
+    if(not WaitUnlessInterrupted(LAUNCH_AT, Watch) or Character.Parent == nil or Root.Parent == nil or IsDead(Character)) {
+        Finish()
+        return
+    }
+
+    const Way = FlatFacing(Root)
+    const At = Root.Position
+    const Ground = GroundHeight(At) ?? At.Y - FootDepth(Character, Root)
+    const Under = Vector3.new(At.X, Ground, At.Z)
+    const Floor = CFrame.lookAt(Under, Under + Way)
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("Trescuchillos", Floor, StartedAt, Size, Phase)
+    SendHitbox(Character, Floor * CFrame.new(0, SLASH_UP * Size, -SLASH_FROM * Size), StartedAt, {
+        Speed: LENGTH * Size / SLASH_TIME,
+        Lifetime: SLASH_TIME,
+        Size: SLASH_SIZE * Size,
+    }, (Victim) => Strike(Character, Victim, SLASH_HIT, Vector3.yAxis, SLASH_THROW))
+    task.delay(BLAST_AT, () => {
+        if(Character.Parent == nil or IsDead(Character)) return
+        FireAll("TrescuchillosBlast", Floor, Size)
+        Blast(Character, Floor, Size)
+    })
+
+    WaitUnlessInterrupted(CAST_TIME - LAUNCH_AT, Watch)
+    Finish()
+}

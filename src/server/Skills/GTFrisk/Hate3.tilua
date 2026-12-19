@@ -1,0 +1,532 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import type { Hate3Catch, Hate3Layout } from "../../../shared/SkillEffects/GTFrisk/Hate3Timeline"
+import { CATCH_BELOW, CATCH_MARGIN, CaughtAt, CasterAt, Hate3Cut as Cut, Hate3Times as Times, KickWay, LayoutApex, LayoutDir, LayoutKick, MOVE_TIME, ORBIT_TIME, PUSH_DISTANCE, RadiusAt, RISE_TIME, SLASH_COUNT, SLASH_LEAVE, SLASH_TRAVEL, STAB_EVERY, TargetAt, TICK_EVERY, TICKS, VORTEX_AHEAD, VORTEX_HEIGHT, VORTEX_SPEED, VortexCenter } from "../../../shared/SkillEffects/GTFrisk/Hate3Timeline"
+import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { CommonFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { GetTargetEntities } from "../../../shared/Common/Hitbox"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, FootDepth, IsKnockedBack, Knockback, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { BlockUnbreakable } from "../../Combat/Block"
+import { HoldStun, IsHitStunned, Stun, IsStunned, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { GroundHeight, HoldBody, HoldScene, InCutscene } from "../../Core/Cutscene"
+import type { HeldBody } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GTFriskAnimation, GTFriskSound } from "./Animations"
+import { FireAll } from "../../Core/ClientSend"
+import { FlatUnit } from "../../../shared/Common/Math"
+
+-- GTFrisk's Hate3 (Hate, the third skill of phase 2), an Ult: the user's (2026-12-09). The caster,
+-- held where it stands, gathers (Hate3Cast) and thrusts out (Hate3Vortex) a black vortex
+-- VORTEX_HEIGHT tall that goes on the way it faces (shared/SkillEffects/GTFrisk/Hate3Timeline), and
+-- is let go. Whoever the vortex reaches is caught: past any block, and while they have Dodge left
+-- it comes off that ("Miss"), as any hit, but they are caught all the same. Each is spun round its
+-- outside up to its top over RISE_TIME, hit every TICK_EVERY, and thrown up out of it:
+-- VORTEX_DAMAGE in all, true damage. Any number can be caught.
+-- The first one caught, with the caster free to follow it (not hit, knocked back, held by another
+-- skill or in another cutscene), is instead the cutscene's target: it and the caster are in a
+-- cutscene (server/Core/Cutscene) from the catch, CUTSCENE_DAMAGE in all, true damage: spun up the
+-- same way (its ticks lighter), thrown up out of the top, the caster runs and leaps up beside it
+-- and back-spin-kicks it down onto the ground; staying in the air where it kicked, the caster has black slashes gather beside it, on an arc round the target, and at the swing of its
+-- hand they go into it in waves; it is thrown back, flying on in slow motion; the caster, black
+-- daggers in both hands, dashes down at it and goes once round it as it flies, spinning,
+-- stabbing; and the last hit throws it away.
+-- Only the two of them see it through the cutscene's camera; everyone else sees it in the world.
+-- Skipped (both voted), what is left of its damage is dealt at once and it is thrown away as at
+-- its end. Every number not the user's is a placeholder; its sounds are empty slots the user fills
+-- (Assets.Sounds.Classes.GTFrisk.Default.Phase2.Hate.Hate3*)
+
+const RunService = game:GetService("RunService")
+
+-- Everyone caught but the target: TICKS hits of VORTEX_TICK, then the rest as it is thrown out
+const VORTEX_DAMAGE = 35
+const VORTEX_TICK = 2.5
+-- The target: the ticks, the kick, each slash, and the rest in the last hit
+const CUTSCENE_DAMAGE = 40
+const CUTSCENE_TICK = 1
+const KICK_DAMAGE = 4
+const SLASH_DAMAGE = 1
+const FINAL_DAMAGE = CUTSCENE_DAMAGE - TICKS * CUTSCENE_TICK - KICK_DAMAGE - SLASH_COUNT * SLASH_DAMAGE
+
+-- True damage, past any block. The Ult's own hits give no Ult back. The target's go through the
+-- cutscene's hold on it
+function Hit(Amount: number, Held: boolean): DamageInfo {
+    return { Damage: Amount, KR: false, TrueDamage: true, BreakBlock: false, IgnoreBlock: true, NoUlt: true, IgnoreInvulnerable: Held }
+}
+
+-- Thrown up out of the top (a little outward), and the last hit's throw: away from the caster,
+-- FINAL_UP degrees up. Black bursts
+const BLACK = Color3.new(0, 0, 0)
+const LAUNCH: KnockbackInfo = { Strength: 80, AirTime: 0.45, SlideDivide: 1.03, Color: BLACK }
+const LAUNCH_OUT = 0.25
+const FINAL_UP = 20
+const FINAL: KnockbackInfo = { Strength: 130, AirTime: 0.5, SlideDivide: 1.03, Color: BLACK }
+-- The caster stunned this long once the cutscene is over (or skipped)
+const AFTER_STUN = 2
+-- How far along the kick's way the ground is looked for
+const KICK_REACH = 600
+-- How far above a spot its ground is looked for from
+const GROUND_LIFT = 20
+
+const KnockbackAnims = CommonFolder("Animations"):WaitForChild("Knockback")
+const FlySpinAnim = KnockbackAnims:WaitForChild<Animation>("FlySpin")
+const FlyAnim = KnockbackAnims:WaitForChild<Animation>("Fly")
+const LayAnim = KnockbackAnims:WaitForChild<Animation>("Lay")
+const GetupAnim = KnockbackAnims:WaitForChild<Animation>("Getup")
+
+-- Sound Name of the Hate page, else the common one at Fallback (Assets.Sounds.Common), if any.
+-- One with no SoundId yet (a slot the user hasn't filled) is as good as none
+function HateSound(Phase: number, Name: string, Fallback?: string): Sound | nil {
+    const Own = GTFriskSound(Phase, "Hate", Name)
+    if(Own and Own.SoundId ~= "") return Own
+    if(not Fallback) return nil
+    const Found = FindPath(CommonFolder("Sounds"), Fallback)
+    return Found and Found:IsA("Sound") and Found.SoundId ~= "" ? Found : nil
+}
+
+-- What the vortex and the kick can't go through: the map, not the entities or what is made at run time
+function MapParams(): RaycastParams {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Ignored:push(Entities)
+    Params.FilterDescendantsInstances = Ignored
+    return Params
+}
+
+function RootOf(Model: Model): BasePart | nil {
+    const Root = Model:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}
+
+-- One vortex, as it goes
+type Vortex = {
+    Id: number,
+    Phase: number,
+    Character: Model,
+    -- Its foot as it set off, facing the way it goes, and how far it goes
+    Start: CFrame,
+    Distance: number,
+    -- The server's time it was let go
+    ReleasedAt: number,
+    -- Whether its cutscene has been given to someone (only the first, once)
+    Taken: boolean,
+    -- Whether the caster is still held by the skill's own cast: that hold doesn't keep it from
+    -- following the first one caught
+    Casting: boolean,
+    Caught: { [Model]: boolean },
+}
+
+-- Whether the caster can follow the one caught into the cutscene
+function CasterFree(Vortex: Vortex): boolean {
+    const Character = Vortex.Character
+    if(Character.Parent == nil or IsDead(Character) or not RootOf(Character)) return false
+    if(InCutscene(Character) or IsKnockedBack(Character) or IsHitStunned(Character)) return false
+    return Vortex.Casting or not IsStunned(Character)
+}
+
+-- Everyone in the vortex at Time after its release, not caught yet
+function FindInVortex(Vortex: Vortex, Time: number): Model[] {
+    const Character = Vortex.Character
+    const Center = VortexCenter(Vortex.Start, Vortex.Distance, Time)
+    const Found: Model[] = []
+    for(const Victim of GetTargetEntities(Character, (Owner) => not Vortex.Caught[Owner] and not IsDead(Owner) and CanHit(Character, Owner) and not InCutscene(Owner) and not IsInvulnerable(Owner))) {
+        const Root = RootOf(Victim)
+        if(not Root) continue
+        const Height = Root.Position.Y - Center.Y
+        if(Height < -CATCH_BELOW or Height > VORTEX_HEIGHT) continue
+        const Across = Vector3.new(Root.Position.X - Center.X, 0, Root.Position.Z - Center.Z).Magnitude
+        if(Across <= RadiusAt(Height) + CATCH_MARGIN) Found:push(Victim)
+    }
+    return Found
+}
+
+-- Waits until the server's time Until, Step run every frame meanwhile: false once Stop says to
+function WaitUntil(Until: number, Step: () => void, Stop: () => boolean): boolean {
+    while(workspace:GetServerTimeNow() < Until) {
+        if(Stop()) return false
+        Step()
+        RunService.Heartbeat:Wait()
+    }
+    Step()
+    return not Stop()
+}
+
+-- Where it lands, thrown down the kick's way from the top of its leap: on the ground it meets, or
+-- under the wall it meets, or, meeting nothing, as low as the caster stood. Its root, its feet
+-- on the ground
+function FindLanding(Apex: Vector3, Way: Vector3, Floor: number, Feet: number, Params: RaycastParams): Vector3 {
+    const Hit = workspace:Raycast(Apex, Way * KICK_REACH, Params)
+    let Point = Hit ? Hit.Position : Apex + Way * ((Apex.Y - Floor) / math.max(-Way.Y, 0.1))
+    if(Hit and Hit.Normal.Y < 0.5) Point = Hit.Position - Way * 2
+    const Ground = GroundHeight(Point, GROUND_LIFT) ?? (Hit ? Point.Y : Floor)
+    return Vector3.new(Point.X, Ground + Feet, Point.Z)
+}
+
+-- Spot, kept short of any wall between From and it, its root Feet over the ground there
+function OnGround(From: Vector3, Spot: Vector3, Feet: number, Fallback: number, Params: RaycastParams): Vector3 {
+    const Way = Vector3.new(Spot.X - From.X, 0, Spot.Z - From.Z)
+    let To = Spot
+    if(Way.Magnitude > 1e-3) {
+        const Wall = workspace:Raycast(From, Way, Params)
+        if(Wall) To = From + Way.Unit * math.max((Wall.Position - From).Magnitude - 2, 0)
+    }
+    const Ground = GroundHeight(Vector3.new(To.X, From.Y, To.Z), GROUND_LIFT) ?? Fallback
+    return Vector3.new(To.X, Ground + Feet, To.Z)
+}
+
+-- Spun up and out of the top. Cutscene: the first one caught, whose cutscene starts here
+function Spin(Vortex: Vortex, Victim: Model, CaughtTime: number, Cutscene: boolean) {
+    const Root = RootOf(Victim)
+    if(not Root) return
+    const Character = Vortex.Character
+    if(IsKnockedBack(Victim)) CancelKnockback(Victim)
+    const ReleaseStun = HoldStun(Victim)
+    const Body = HoldBody(Victim, Root)
+    const Center = VortexCenter(Vortex.Start, Vortex.Distance, CaughtTime)
+    const Out = Vector3.new(Root.Position.X - Center.X, 0, Root.Position.Z - Center.Z)
+    const Catch: Hate3Catch = {
+        Time: CaughtTime,
+        Angle: math.atan2(Out:Dot(Vortex.Start.LookVector), Out:Dot(Vortex.Start.RightVector)),
+        Radius: Out.Magnitude,
+        Height: math.clamp(Root.Position.Y - Center.Y, 0, VORTEX_HEIGHT - 4),
+    }
+    const CaughtId = NewEffectId()
+    FireAll("Hate3Caught", CaughtId, Vortex.Id, Victim, Catch.Time, Catch.Angle, Catch.Radius, Catch.Height)
+    PlayAnimation(Victim, FlySpinAnim, Enum.AnimationPriority.Action4, 0.1, "Hold", "Restart")
+    const Caught = HateSound(Vortex.Phase, "Hate3Catch")
+    if(Caught) PlaySound(Caught, Root)
+
+    const Drive = () => {
+        if(Root.Parent ~= nil) Root.CFrame = CaughtAt(Vortex.Start, Vortex.Distance, Catch, workspace:GetServerTimeNow() - Vortex.ReleasedAt)
+    }
+    const VictimGone = () => Victim.Parent == nil or Root.Parent == nil or IsDead(Victim)
+    const Release = () => {
+        StopAnimations(Victim, [FlySpinAnim], 0.1)
+        Body.Release()
+        ReleaseStun()
+    }
+
+    if(Cutscene) {
+        pcall(() => PlayCutscene(Vortex, Victim, Root, Catch, CaughtId, Drive, Release))
+        Release()
+        return
+    }
+
+    const CaughtAtTime = Vortex.ReleasedAt + Catch.Time
+    const Tick = Hit(VORTEX_TICK, false)
+    for(i = 0, TICKS - 1) {
+        if(not WaitUntil(CaughtAtTime + i * TICK_EVERY, Drive, VictimGone)) break
+        const Result = Damage(Character, Victim, Tick)
+        if(not Result.Blocked and not Result.Dodged and i % 2 == 0) PlayHurtSound(Victim)
+    }
+    WaitUntil(CaughtAtTime + RISE_TIME, Drive, VictimGone)
+    Release()
+    if(VictimGone()) {
+        CancelEffect(CaughtId)
+        return
+    }
+    -- Out of the top: the rest of it, and thrown up, a little outward
+    Damage(Character, Victim, Hit(VORTEX_DAMAGE - TICKS * VORTEX_TICK, false))
+    const Launch = HateSound(Vortex.Phase, "Hate3Launch")
+    if(Launch) PlaySound(Launch, Root)
+    const Outward = FlatUnit(Root.Position - VortexCenter(Vortex.Start, Vortex.Distance, workspace:GetServerTimeNow() - Vortex.ReleasedAt), Vortex.Start.LookVector)
+    const Way = Vector3.yAxis + Outward * LAUNCH_OUT
+    Knockback(Victim, Way.X, Way.Y, Way.Z, LAUNCH)
+}
+
+-- The cutscene on Target, from its catch: returns once it is over (or skipped, or either is gone)
+function PlayCutscene(Vortex: Vortex, Target: Model, TargetRoot: BasePart, Catch: Hate3Catch, CaughtId: number, Drive: () => void, ReleaseSpin: () => void) {
+    const Character = Vortex.Character
+    const Phase = Vortex.Phase
+    const CasterRoot = RootOf(Character)
+    if(not CasterRoot) return
+    const Player = game:GetService("Players"):GetPlayerFromCharacter(Character)
+    const Scale = Character:GetScale()
+    -- Whatever it was doing stops; both held, in the cutscene, and the caster moved by the server
+    const Hold = HoldScene(Character, Target)
+    const Scene = Hold.Scene
+    const CasterBody: HeldBody = HoldBody(Character, CasterRoot)
+    const Params = MapParams()
+
+    -- Everything placed now: the caster upright where it stands, on the ground
+    const CasterFeet = FootDepth(Character, CasterRoot)
+    const TargetFeet = FootDepth(Target, TargetRoot)
+    const Here = CasterRoot.Position
+    const Floor = GroundHeight(Here) ?? Here.Y - CasterFeet
+    const Look = FlatUnit(CasterRoot.CFrame.LookVector, Vortex.Start.LookVector)
+    const CasterStart = CFrame.lookAt(Vector3.new(Here.X, Floor + CasterFeet, Here.Z), Vector3.new(Here.X, Floor + CasterFeet, Here.Z) + Look)
+    CasterRoot.CFrame = CasterStart
+    const LaunchAt = Vortex.ReleasedAt + Catch.Time + RISE_TIME
+    const Launch = CaughtAt(Vortex.Start, Vortex.Distance, Catch, Catch.Time + RISE_TIME).Position
+    const Partial: Hate3Layout = {
+        LaunchAt: LaunchAt, CasterStart: CasterStart, Launch: Launch,
+        Land: Launch, Spot: Launch, Slide: Launch,
+        CasterFeet: CasterFeet, TargetFeet: TargetFeet, Scale: Scale,
+    }
+    const Apex = LayoutApex(Partial)
+    const Land = FindLanding(Apex, KickWay(Partial), Floor, TargetFeet, Params)
+    -- The caster's spot: where it kicked, in the air over the vortex, staying there to swing
+    const Spot = LayoutKick(Partial)
+    const Away = FlatUnit(Land - Spot, LayoutDir(Partial))
+    const Slide = OnGround(Land + Vector3.new(0, 3, 0), Land + Away * PUSH_DISTANCE * Scale, TargetFeet, Land.Y - TargetFeet, Params)
+    const Layout: Hate3Layout = { ...Partial, Land: Land, Spot: Spot, Slide: Slide }
+
+    const Id = NewEffectId()
+    FireAll("Hate3Cutscene", Id, Vortex.Id, Character.Name, Target.Name, Layout.LaunchAt, Layout.CasterStart, Layout.Launch, Layout.Land, Layout.Spot, Layout.Slide, Layout.CasterFeet, Layout.TargetFeet, Layout.Scale)
+    const Gone = () => Character.Parent == nil or CasterRoot.Parent == nil or Target.Parent == nil or TargetRoot.Parent == nil or IsDead(Target) or IsDead(Character) or Scene.Left() or (Player ~= nil and Player.Parent == nil)
+    const Stop = () => Gone() or Scene.Skipped()
+
+    -- What of its damage has been dealt, to deal the rest at once if it is skipped
+    let Dealt = 0
+    const Deal = (Amount: number) => {
+        Dealt += Amount
+        return Damage(Character, Target, Hit(Amount, true))
+    }
+    const Sound = (Name: string, At: Vector3 | BasePart, Fallback?: string) => {
+        const Template = HateSound(Phase, Name, Fallback)
+        if(Template) PlaySound(Template, At)
+    }
+    const Anim = (Name: string) => GTFriskAnimation(Phase, "Hate", Name)
+    const RunAnim = Anim("Hate3Run")
+    const JumpAnim = Anim("Hate3Jump")
+    const KickAnim = Anim("Hate3Kick")
+    const SwingAnim = Anim("Hate3Swing")
+    const SpinAnim = Anim("Hate3Spin")
+    const CasterAnims: Animation[] = []
+    for(const Item of [RunAnim, JumpAnim, KickAnim, SwingAnim, SpinAnim, Anim("Hate3Cast"), Anim("Hate3Vortex")]) {
+        if(Item) CasterAnims:push(Item)
+    }
+    const PlayCaster = (Item: Animation | nil, Fade: number, Mode: "None" | "Hold") => {
+        if(not Item) return
+        const Others = CasterAnims:filter((Other) => Other ~= Item)
+        StopAnimations(Character, Others, Fade)
+        PlayAnimation(Character, Item, Enum.AnimationPriority.Action4, Fade, Mode, "Restart")
+    }
+    const PlayTarget = (Item: Animation, Mode: "Hold" | "Fade") => {
+        const Others: Animation[] = [FlySpinAnim, FlyAnim, LayAnim, GetupAnim]
+        StopAnimations(Target, Others:filter((Other) => Other ~= Item), 0.1)
+        PlayAnimation(Target, Item, Enum.AnimationPriority.Action4, 0.1, Mode, "Restart")
+    }
+    StopAnimations(Character, CasterAnims, 0.1)
+
+    -- Both where the cutscene has them, every frame from the launch
+    const Since = () => workspace:GetServerTimeNow() - LaunchAt
+    const Place = () => {
+        const Time = Since()
+        CasterRoot.CFrame = CasterAt(Layout, Time)
+        TargetRoot.CFrame = TargetAt(Layout, Time)
+    }
+    const At = (Time: number) => WaitUntil(LaunchAt + Time, Place, Stop)
+
+    let Completed = false
+    const Result = pcall(() => {
+        -- Spun up with the rest, its ticks lighter
+        const Tick = Hit(CUTSCENE_TICK, true)
+        for(i = 0, TICKS - 1) {
+            if(not WaitUntil(Vortex.ReleasedAt + Catch.Time + i * TICK_EVERY, Drive, Stop)) return
+            Dealt += CUTSCENE_TICK
+            const Struck = Damage(Character, Target, Tick)
+            if(not Struck.Dodged and i % 2 == 0) PlayHurtSound(Target)
+        }
+        if(not WaitUntil(LaunchAt, Drive, Stop)) return
+
+        -- Out of the top; the caster runs and leaps up beside it
+        Sound("Hate3Launch", TargetRoot)
+        if(not At(Cut.RunStart)) return
+        PlayCaster(RunAnim, 0.1, "None")
+        if(not At(Cut.RunEnd)) return
+        PlayCaster(JumpAnim, 0.05, "Hold")
+        Sound("Hate3Jump", CasterRoot, "Knockback")
+        if(not At(Cut.KickStart)) return
+        PlayCaster(KickAnim, 0.05, "Hold")
+        Sound("Hate3KickSwing", CasterRoot)
+
+        -- The kick: down onto the ground
+        if(not At(Cut.KickHit)) return
+        const Kick = Deal(KICK_DAMAGE)
+        if(not Kick.Dodged) PlayHurtSound(Target)
+        PlayTarget(FlyAnim, "Hold")
+        Sound("Hate3Kick", TargetRoot, "Knockback")
+        if(not At(Cut.TurnStart)) return
+        PlayCaster(JumpAnim, 0.15, "Hold")
+        if(not At(Cut.Land)) return
+        PlayTarget(LayAnim, "Hold")
+        FireAll("KnockbackImpact", "Ground", CFrame.lookAt(Land - Vector3.new(0, TargetFeet, 0), Land - Vector3.new(0, TargetFeet, 0) + Vector3.yAxis), nil)
+        Sound("Hate3KickImpact", Land, "GroundHit2")
+        if(not At(Cut.TurnEnd)) return
+        StopAnimations(Character, CasterAnims, 0.2)
+
+        -- Slashes heard behind the shot, then over it; the swing sends them in
+        for(i = 0, Cut.SoundCount - 1) {
+            if(not At(Cut.SoundsStart + i * Cut.SoundGap)) return
+            Sound("Hate3SlashSummon", Spot)
+        }
+        if(not At(Cut.Appear)) return
+        Sound("Hate3SlashAppear", Land)
+        if(not At(Cut.SwingStart)) return
+        PlayCaster(SwingAnim, 0.1, "Hold")
+        if(not At(Cut.Swing)) return
+        Sound("Hate3Swing", CasterRoot)
+        -- Each slash as it reaches it, in the order they go in
+        const Hits: number[] = []
+        for(i = 1, SLASH_COUNT) Hits:push(SLASH_LEAVE[i] + SLASH_TRAVEL)
+        Hits:sort((A, B) => A < B)
+        for(const Time of Hits) {
+            if(not At(Time)) return
+            Deal(SLASH_DAMAGE)
+            Sound("Hate3SlashHit", Land)
+        }
+
+        -- Thrown back off the ground, flying on in slow motion to the end; daggers into the
+        -- caster's hands
+        if(not At(Cut.PushStart)) return
+        PlayTarget(FlyAnim, "Hold")
+        Sound("Hate3Push", TargetRoot, "Knockback")
+        if(not At(Cut.Daggers)) return
+        StopAnimations(Character, CasterAnims, 0.2)
+        Sound("Hate3Daggers", CasterRoot)
+
+        -- Dashed down at it from the air, and once round it as it flies, stabbing
+        if(not At(Cut.Run2Start)) return
+        PlayCaster(JumpAnim, 0.1, "Hold")
+        if(not At(Cut.Run2End)) return
+        PlayCaster(SpinAnim, 0.05, "None")
+        const Stabs = math.floor(ORBIT_TIME / STAB_EVERY)
+        for(i = 0, Stabs - 1) {
+            if(not At(Cut.Run2End + i * STAB_EVERY)) return
+            Sound("Hate3Stab", TargetRoot)
+            if(i % 3 == 0) PlayHurtAnimation(Target)
+        }
+        if(not At(Cut.Final)) return
+        Completed = true
+    })
+    if(not Result.success) warn(`GTFrisk Hate3: ${tostring(Result.error)}`)
+
+    const Skipped = Scene.Skipped()
+    if(not Completed or Skipped) {
+        CancelEffect(Id)
+        CancelEffect(CaughtId)
+    }
+    StopAnimations(Character, CasterAnims, 0.2)
+    StopAnimations(Target, [FlySpinAnim, FlyAnim, LayAnim, GetupAnim], 0.1)
+    if(Gone() and not Skipped) {
+        CasterBody.Release()
+        ReleaseSpin()
+        Hold.Release()
+        return
+    }
+
+    -- Over, or skipped: both where it ends, the rest of it dealt at once, and thrown away
+    if(CasterRoot.Parent ~= nil) CasterRoot.CFrame = CasterAt(Layout, Cut.Final)
+    if(TargetRoot.Parent ~= nil) TargetRoot.CFrame = TargetAt(Layout, Cut.Final)
+    CasterBody.Release()
+    ReleaseSpin()
+    Hold.Release()
+    -- The caster can't act for a while after it (a cast stun: it interrupts nothing)
+    if(not IsDead(Character)) Stun(Character, AFTER_STUN, true)
+    const Left = CUTSCENE_DAMAGE - Dealt
+    if(Left > 0) Deal(Left)
+    Sound("Hate3Final", TargetRoot, "Knockback")
+    PlayHurtSound(Target)
+    const Way = FlatUnit(TargetRoot.Position - CasterRoot.Position, Away)
+    const Up = math.rad(FINAL_UP)
+    const Throw = Way * math.cos(Up) + Vector3.yAxis * math.sin(Up)
+    Knockback(Target, Throw.X, Throw.Y, Throw.Z, FINAL)
+}
+
+export function Hate3(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = RootOf(Character)
+    if(not Root) return
+    const Phase = Context.Phase
+    const CastAnim = GTFriskAnimation(Phase, "Hate", "Hate3Cast")
+    const VortexAnim = GTFriskAnimation(Phase, "Hate", "Hate3Vortex")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while it casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or IsDead(Character)
+    -- The gathering, seen by everyone (shared/SkillEffects/GTFrisk/Hate3Effect), called off if it is cut short
+    const CastId = NewEffectId()
+    FireAll("Hate3Cast", CastId, Character, workspace:GetServerTimeNow())
+    const Stop = (Fade: number) => {
+        if(CastAnim) StopAnimations(Character, [CastAnim], Fade)
+        if(VortexAnim) StopAnimations(Character, [VortexAnim], Fade)
+    }
+
+    if(CastAnim) PlayAnimation(Character, CastAnim, Enum.AnimationPriority.Action, 0.05, "Hold", "Restart")
+    const Gather = HateSound(Phase, "Hate3Cast")
+    if(Gather) PlaySound(Gather, Root)
+    if(not WaitUnlessInterrupted(Times.CastEnd, Watch) or Gone()) {
+        Stop(0.1)
+        CancelEffect(CastId)
+        ReleaseCaster()
+        Watch.Stop()
+        return
+    }
+    if(VortexAnim) PlayAnimation(Character, VortexAnim, Enum.AnimationPriority.Action, 0.05, "Hold", "Restart")
+    if(CastAnim) StopAnimations(Character, [CastAnim], 0.05)
+    if(not WaitUnlessInterrupted(Times.Release - Times.CastEnd, Watch) or Gone()) {
+        Stop(0.1)
+        CancelEffect(CastId)
+        ReleaseCaster()
+        Watch.Stop()
+        return
+    }
+
+    -- The vortex: its foot on the ground before the caster, going the way it faces, stopping short
+    -- of a wall
+    const Facing = FlatUnit(Root.CFrame.LookVector, Vector3.new(0, 0, -1))
+    const Feet = FootDepth(Character, Root)
+    const Floor = GroundHeight(Root.Position) ?? Root.Position.Y - Feet
+    const Foot = Vector3.new(Root.Position.X, Floor, Root.Position.Z) + Facing * VORTEX_AHEAD
+    const Params = MapParams()
+    let Distance = VORTEX_SPEED * MOVE_TIME
+    const Wall = workspace:Raycast(Foot + Vector3.new(0, 4, 0), Facing * Distance, Params)
+    if(Wall) Distance = math.max((Wall.Position - (Foot + Vector3.new(0, 4, 0))).Magnitude - 4, 0)
+    const Vortex: Vortex = {
+        Id: NewEffectId(),
+        Phase: Phase,
+        Character: Character,
+        Start: CFrame.lookAt(Foot, Foot + Facing),
+        Distance: Distance,
+        ReleasedAt: workspace:GetServerTimeNow(),
+        Taken: false,
+        Casting: true,
+        Caught: {},
+    }
+    FireAll("Hate3Vortex", Vortex.Id, Vortex.ReleasedAt, Vortex.Start, Vortex.Distance)
+    const Sent = HateSound(Phase, "Hate3Vortex", "Knockback")
+    if(Sent) PlaySound(Sent, Root)
+
+    -- It catches whoever it reaches while it goes, each spun on their own
+    task.spawn(() => {
+        while(true) {
+            const Time = workspace:GetServerTimeNow() - Vortex.ReleasedAt
+            if(Time > MOVE_TIME or Character.Parent == nil) break
+            for(const Victim of FindInVortex(Vortex, Time)) {
+                Vortex.Caught[Victim] = true
+                -- An unbreakable block (Asgore's SpearBlock) takes it: this vortex passes it by
+                if(BlockUnbreakable(Victim)) continue
+                const First = not Vortex.Taken and CasterFree(Vortex)
+                if(First) Vortex.Taken = true
+                task.spawn(Spin, Vortex, Victim, Time, First)
+            }
+            RunService.Heartbeat:Wait()
+        }
+    })
+
+    WaitUnlessInterrupted(Times.Free - Times.Release, Watch)
+    Vortex.Casting = false
+    Stop(0.2)
+    ReleaseCaster()
+    Watch.Stop()
+}

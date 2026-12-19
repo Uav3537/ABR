@@ -1,0 +1,367 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import type { AsgoreUltStage } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { PICK_TIMES, ULT_TIMES } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { GetTargets, PickOne } from "../../../shared/Common/Hitbox"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { Damage } from "../../Combat/Damage"
+import { FootDepth, IsKnockedBack, PlayHurtSound } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { BlockUnbreakable } from "../../Combat/Block"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { CanHit, GetEntity, IsDead } from "../../Core/Entity"
+import { HoldBody, HoldScene } from "../../Core/Cutscene"
+import type { HeldBody } from "../../Core/Cutscene"
+import { NewEffectId } from "../../Core/SkillEffects"
+import { AsgoreAnimation, AsgoreSound } from "./Animations"
+import { GroundUnder } from "./Geyser"
+import { PlayDetermination } from "./UltDetermination"
+import { PlayBravery } from "./UltBravery"
+import { PlayJustice } from "./UltJustice"
+import { PlayPatience } from "./UltPatience"
+import { PlayKindness } from "./UltKindness"
+import { PlayIntegrity } from "./UltIntegrity"
+import { PlayPerseverance } from "./UltPerseverance"
+import { FireAll } from "../../Core/ClientSend"
+import { Smooth } from "../../../shared/Common/Math"
+
+-- Asgore's Soul Ults (AsgoreUlt.txt), on the server: the Souls page's seven skills, one a soul
+-- (SoulUlt(1) to SoulUlt(7), in SOULS' order). Each is the flip and the slam, whose spear in the
+-- ground hits (Fire's Counter's grab) and pins whoever is there, the seven jars, and what its
+-- soul does, the jar of it broken at once with no pick waited on (Determination:
+-- server/Skills/Asgore/UltDetermination, Bravery: UltBravery, Justice: UltJustice, Patience: UltPatience, Kindness: UltKindness, Integrity:
+-- UltIntegrity, Perseverance: UltPerseverance). From the hit on, both are in a cutscene: stunned, held by
+-- the server, invulnerable, their clients showing it (shared/SkillEffects/Asgore/UltCutscene,
+-- from the AsgoreUlt stages sent here). A miss ends it there; the Ult is still taken.
+-- Once its soul is shown it can be skipped (server/Core/Cutscene): its clock (UltScene.Now) jumps
+-- to each wait's end as it comes to it, so the rest plays out at once, unseen and unheard (sounds
+-- and effects left out while UltScene.Skipped), every hit dealt and the knockback after as ever.
+-- Either of them leaving the game ends it there and then
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- The hit, as the spear goes into the ground: a ball of radius CATCH_RADIUS, CATCH_REACH studs in
+-- front of where the caster lands, as Fire's Counter's grab
+const CATCH_REACH = 3
+const CATCH_RADIUS = 3
+-- Missed: the caster is let go this long after (the rest of Ult.Slam)
+const MISS_RECOVER = 0.5
+-- How far forward the flip carries the caster
+const FLIP_FORWARD = 3
+-- The one hit is pinned there (where the spear went in), its root this far under where it would
+-- stand (sunk in the ground)
+const PIN_FORWARD = CATCH_REACH
+const PIN_SINK = 1.5
+-- How far back the caster steps as it raises the spear (the jars come up round where it ends)
+const STEP_BACK = 4
+
+-- What a soul's part of it is given (UltDetermination and the rest): the two, held, and the means to go on
+export type UltScene = {
+    Player: Player,
+    Character: Model,
+    Target: Model,
+    Caster: HeldBody,
+    Held: HeldBody,
+    Id: number,
+    -- The way the caster faces, flat, and where it stands now (it no longer moves by itself)
+    Forward: Vector3,
+    -- Its root as it stands, after the step back
+    CasterAt: CFrame,
+    -- Where the one pinned is, sunk in the ground, facing the caster
+    PinnedAt: CFrame,
+    -- The ground's height under the one pinned
+    Ground: number,
+    -- Its clock, in place of os.clock: seconds, jumped ahead once it is skipped
+    Now: () => number,
+    -- Skipped: the rest is played out at once, with nothing to see or hear
+    Skipped: () => boolean,
+    -- Waits until At seconds (Now) have come: false once it has to end (either is gone or left
+    -- the game). Skipped, it comes at once
+    WaitUntil: (At: number) => boolean,
+    -- Tells every client a stage has started (its time, the server's, is now)
+    Stage: (Stage: AsgoreUltStage, Data: CFrame, Value: number) => void,
+    -- Deals Amount to the one caught, as it comes out (TrueDamage, through all of it). Defended,
+    -- it is not TrueDamage: Amount is before the one caught's Defense
+    Hit: (Amount: number, Defended?: boolean) => void,
+    -- Runs once both are let go, the cutscene over: a knockback, most often
+    After: (() => void) | nil,
+    -- Runs as it ends, however it ends (before both are let go): what the soul's part started
+    -- and has to stop, its animations most often
+    Cleanup: (() => void) | nil,
+}
+
+-- The one in front of Character that can be caught, as Fire's Counter looks: Locked (the
+-- caster's lock) if it is in the ball, else the one nearest its middle (Hitbox's PickOne)
+function FindCatch(Character: Model, Root: BasePart, Forward: Vector3, Locked?: Model): Model | nil {
+    const Center = Root.Position + Forward * CATCH_REACH
+    const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner) and not IsInvulnerable(Owner))
+    if(Targets.length == 0) return nil
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+    return PickOne(workspace:GetPartBoundsInRadius(Center, CATCH_RADIUS, Params), Center, Locked)?.Victim
+}
+
+-- What each soul does once its jar is broken, in SOULS' order (1 to 7)
+const SoulPlays: ((Scene: UltScene) => void)[] = [
+    PlayDetermination,
+    PlayBravery,
+    PlayJustice,
+    PlayPatience,
+    PlayKindness,
+    PlayIntegrity,
+    PlayPerseverance,
+]
+
+function PlaySoulUlt(Context: SkillContext, Soul: number) {
+    const Player = Context.Player
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Gone = () => Player.Parent == nil or Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+
+    const SlamAnim = AsgoreAnimation("Fire/Ult", "Slam")
+    const PinnedAnim = AsgoreAnimation("Fire/Ult", "Pinned")
+    const RaiseAnim = AsgoreAnimation("Fire/Ult", "Raise")
+    const RaiseHoldAnim = AsgoreAnimation("Fire/Ult", "RaiseHold")
+    -- Its clock: os.clock, moved on by Ahead once skipped
+    let Ahead = 0
+    const Now = () => os.clock() + Ahead
+    const StartedAt = Now()
+    const At = (Time: number) => StartedAt + Time
+    const ReleaseHold = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    if(SlamAnim) PlayAnimation(Character, SlamAnim, Enum.AnimationPriority.Action2, 0.05, "None", "Restart")
+
+    const Look = Root.CFrame.LookVector
+    let Forward = Vector3.new(Look.X, 0, Look.Z)
+    Forward = Forward.Magnitude > 1e-3 ? Forward.Unit : Vector3.new(0, 0, -1)
+    const Start = Root.CFrame
+    const StartPosition = Start.Position
+    const Facing = (At: Vector3) => CFrame.lookAt(At, At + Forward)
+    -- The caster's root, Along studs forward of where it started
+    const CasterAlong = (Along: number) => Facing(StartPosition + Forward * Along)
+    const CasterAt = CasterAlong(FLIP_FORWARD - STEP_BACK)
+    -- Where the spear goes into the ground, the grab's middle, and where the one hit is pinned
+    const PinSpot = StartPosition + Forward * (FLIP_FORWARD + PIN_FORWARD)
+    const Ground = GroundUnder(PinSpot).Y
+    const Floor = Vector3.new(PinSpot.X, Ground, PinSpot.Z)
+
+    -- Each frame, the bodies held where their paths say: the caster from the start, the one hit
+    -- once it is
+    const Caster = HoldBody(Character, Root)
+    const Bodies: HeldBody[] = [Caster]
+    const MoveBodies = () => {
+        const Time = Now()
+        for(const Body of Bodies) {
+            const Path = Body.Path
+            if(Path and Body.Root.Parent ~= nil) Body.Root.CFrame = Path(Time)
+        }
+    }
+    const Mover = RunService.Heartbeat:Connect(MoveBodies)
+    -- Until At (Now), false if the caster is interrupted or gone meanwhile
+    const FlipUntil = (Until: number): boolean => {
+        while(Now() < Until) {
+            if(Watch.Interrupted() or Gone()) return false
+            RunService.Heartbeat:Wait()
+        }
+        return not Watch.Interrupted() and not Gone()
+    }
+    const EndAlone = () => {
+        Mover:Disconnect()
+        Caster.Release()
+        Watch.Stop()
+    }
+
+    -- The flip, before anything is hit (no cutscene, no invulnerability): crouched, then up and
+    -- over forward (the caster carried FLIP_FORWARD), and the spear driven into the ground
+    if(not FlipUntil(At(ULT_TIMES.Jump))) {
+        if(SlamAnim) StopAnimations(Character, [SlamAnim], 0.1)
+        EndAlone()
+        ReleaseHold()
+        return
+    }
+    const JumpAt = Now()
+    const FlipTime = ULT_TIMES.Slam - ULT_TIMES.Jump
+    Caster.Path = (Now: number) => CasterAlong(FLIP_FORWARD * Smooth((Now - JumpAt) / FlipTime))
+    if(not FlipUntil(At(ULT_TIMES.Slam))) {
+        if(SlamAnim) StopAnimations(Character, [SlamAnim], 0.1)
+        Caster.Path = nil
+        EndAlone()
+        ReleaseHold()
+        return
+    }
+    Caster.Path = nil
+    Root.CFrame = CasterAlong(FLIP_FORWARD)
+
+    -- The spear in the ground, hit or not; whoever is round it is hit (Fire's Counter's grab)
+    FireAll("Counter", Floor, 2)
+    const SlamSound = AsgoreSound("Fire", "GroundHitHard")
+    if(SlamSound) PlaySound(SlamSound, Floor)
+    const Target = FindCatch(Character, Root, Forward, Context.Target)
+    const TargetRoot = Target?:FindFirstChild("HumanoidRootPart")
+    -- Taken by an unbreakable block (SpearBlock), it is a miss
+    if(not Target or not TargetRoot or not TargetRoot:IsA("BasePart") or BlockUnbreakable(Target)) {
+        -- The slam plays out by itself
+        EndAlone()
+        Stun(Character, MISS_RECOVER, true)
+        ReleaseHold()
+        return
+    }
+    Watch.Stop()
+
+    -- Hit: both held, untouchable, and in the cutscene from here. It can't be skipped until the
+    -- soul is shown
+    const Hold = HoldScene(Character, Target, false)
+    const Cut = Hold.Scene
+    const Held = HoldBody(Target, TargetRoot)
+    Bodies:push(Held)
+    const Id = NewEffectId()
+    const TargetGone = () => Target.Parent == nil or TargetRoot.Parent == nil or IsDead(Target) or Cut.Left()
+    -- Its clients are told it is over at its first stage once skipped, and of nothing after
+    let EndSent = false
+    const Stage = (Name: AsgoreUltStage, Data: CFrame, Value: number) => {
+        if(EndSent) return
+        const Over = Name == "End" or Cut.Skipped()
+        if(Over) EndSent = true
+        FireAll("AsgoreUlt", Id, Over ? "End" : Name, Player.Name, Target.Name, Data, workspace:GetServerTimeNow(), Value)
+    }
+    const PinPosition = Vector3.new(PinSpot.X, Ground + FootDepth(Target, TargetRoot) - PIN_SINK, PinSpot.Z)
+    const PinnedAt = CFrame.lookAt(PinPosition, PinPosition - Forward)
+
+    const Scene: UltScene = {
+        Player: Player,
+        Character: Character,
+        Target: Target,
+        Caster: Caster,
+        Held: Held,
+        Id: Id,
+        Forward: Forward,
+        CasterAt: CasterAt,
+        PinnedAt: PinnedAt,
+        Ground: Ground,
+        Now: Now,
+        Skipped: () => Cut.Skipped(),
+        WaitUntil: (At: number): boolean => {
+            while(Now() < At) {
+                if(Gone() or TargetGone()) return false
+                if(Cut.Skipped()) {
+                    -- Over at once: its clients told so the first time
+                    if(not EndSent) Stage("End", Root.CFrame, 0)
+                    Ahead += At - Now()
+                    break
+                }
+                RunService.Heartbeat:Wait()
+            }
+            return not Gone() and not TargetGone()
+        },
+        Stage: Stage,
+        Hit: (Amount: number, Defended?: boolean) => {
+            const Attack = GetEntity(Character)?.Stats.Attack ?? 100
+            const Info: DamageInfo = {
+                Damage: Amount * 100 / math.max(Attack, 1),
+                KR: false,
+                TrueDamage: Defended ~= true,
+                BreakBlock: false,
+                IgnoreBlock: true,
+                IgnoreInvulnerable: true,
+                NoUlt: true,
+            }
+            -- Off Dodge while any is left, shown a miss and not heard as a hurt
+            if(not Damage(Character, Target, Info).Dodged and not Cut.Skipped()) PlayHurtSound(Target)
+        },
+        After: nil,
+        Cleanup: nil,
+    }
+
+    const Result = pcall(() => {
+        -- Pinned in the ground under the spear, struggling to get up; the cutscene starts
+        TargetRoot.CFrame = PinnedAt
+        -- The first stage its clients hear: its CFrame gives them the way the caster faces, which
+        -- every shot of the camera goes by
+        Stage("Slam", CFrame.lookAt(Floor, Floor + Forward), 0)
+        PlayHurtSound(Target)
+        if(PinnedAnim) PlayAnimation(Target, PinnedAnim, Enum.AnimationPriority.Action4, 0.05, "None", "Restart")
+
+        -- The jars come up round where the caster steps back to, as it raises the spear
+        if(not Scene.WaitUntil(At(ULT_TIMES.Souls))) return
+        if(RaiseAnim) PlayAnimation(Character, RaiseAnim, Enum.AnimationPriority.Action2, 0.15, "None", "Restart")
+        const BackAt = Now()
+        const SlamAt = CasterAlong(FLIP_FORWARD)
+        Caster.Path = (Now: number) => SlamAt:Lerp(CasterAt, Smooth((Now - BackAt) / ULT_TIMES.StepBack))
+        const Feet = GroundUnder(CasterAt.Position)
+        Stage("Souls", Facing(Feet), 0)
+
+        -- Its soul, at once: its jar breaks, the rest go down
+        if(not Scene.WaitUntil(At(ULT_TIMES.Choose))) return
+        Caster.Path = nil
+        Root.CFrame = CasterAt
+        if(RaiseHoldAnim) PlayAnimation(Character, RaiseHoldAnim, Enum.AnimationPriority.Action2, 0.2, "None", "Restart")
+        if(SlamAnim) StopAnimations(Character, [SlamAnim], 0.1)
+        if(RaiseAnim) StopAnimations(Character, [RaiseAnim], 0.2)
+        Stage("Choose", CasterAt, Soul)
+        -- From here the rest can be skipped
+        Cut.SetSkippable(true)
+        const PickedAt = Now()
+        if(not Scene.WaitUntil(PickedAt + PICK_TIMES.Start)) return
+        if(RaiseHoldAnim) StopAnimations(Character, [RaiseHoldAnim], 0.15)
+        SoulPlays[Soul](Scene)
+    })
+
+    -- Everything back, however it ended. Skipped, the bodies were not moved on meanwhile: where
+    -- their paths have them at the end
+    if(Cut.Skipped()) MoveBodies()
+    Mover:Disconnect()
+    Stage("End", Root.CFrame, 0)
+    for(const Anim of [SlamAnim, RaiseAnim, RaiseHoldAnim]) {
+        if(Anim) StopAnimations(Character, [Anim], 0.2)
+    }
+    if(PinnedAnim) StopAnimations(Target, [PinnedAnim], 0.1)
+    if(Scene.Cleanup) pcall(Scene.Cleanup)
+    -- Not left sunk in the ground
+    if(not Scene.After and TargetRoot.Parent ~= nil and not TargetGone()) {
+        TargetRoot.CFrame = CFrame.lookAt(Vector3.new(TargetRoot.Position.X, Ground + FootDepth(Target, TargetRoot), TargetRoot.Position.Z), Vector3.new(TargetRoot.Position.X, Ground + FootDepth(Target, TargetRoot), TargetRoot.Position.Z) - Forward)
+    }
+    Caster.Release()
+    Held.Release()
+    Hold.Release()
+    ReleaseHold()
+    if(not Result.success) {
+        warn(`AsgoreUlt: ${Result.error}`)
+        return
+    }
+    const After = Scene.After
+    if(After and not Gone() and not TargetGone()) {
+        After()
+        if(not COMBO_AFTER[Soul]) HoldUntilUp(Character, Target)
+    }
+}
+
+-- Whether a soul leaves the one caught to be comboed on (Patience: let go stunned in front of the
+-- caster; Perseverance: nailed down). The rest knock it away and end the combo there, so the
+-- caster is held until it has got up (HoldUntilUp), and can't run after it and go on hitting
+const COMBO_AFTER: boolean[] = [false, false, false, true, false, false, true]
+-- The longest the caster is held for it, should the knockback somehow never end
+const HOLD_UNTIL_UP_MAX = 10
+
+-- Holds Character stunned (its own, which interrupts nothing) while Target is knocked back, from
+-- launch until it has got up and can move: both are let go together, neither ahead
+function HoldUntilUp(Character: Model, Target: Model) {
+    if(not IsKnockedBack(Target)) return
+    const Release = HoldStun(Character, true)
+    const From = os.clock()
+    while(os.clock() - From < HOLD_UNTIL_UP_MAX
+        and Character.Parent ~= nil and not IsDead(Character)
+        and Target.Parent ~= nil and not IsDead(Target)
+        and IsKnockedBack(Target)) {
+        RunService.Heartbeat:Wait()
+    }
+    Release()
+}
+
+-- The Souls page's skill for the Soul-th soul (1 to 7, SOULS' order)
+export function SoulUlt(Soul: number) {
+    return (Context: SkillContext) => PlaySoulUlt(Context, Soul)
+}

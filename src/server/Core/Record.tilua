@@ -1,0 +1,242 @@
+import type { ClassCounts, PlayerRecord } from "../../shared/State/RecordState"
+import { DUMMY_CLASS } from "../../shared/Classes/Stats"
+import { GetEntity } from "./Entity"
+import { IsPrivateServer } from "./Creator"
+import { FireAll, FireClient } from "./ClientSend"
+
+-- Kills and deaths as the PvP rules give them (server/Combat/PvP), kept for good in a DataStore,
+-- one key per player (their UserId), so they follow the player into every server. Each is
+-- counted by the class the player had when they got it: { Kills: { Sans: 3 }, Deaths: { ... } }.
+-- No total is kept: it is the sum of the classes.
+--
+-- ApplyKills and ApplyDeaths are the only way a count changes, so each one is written as it
+-- happens. What this server has counted and not written yet is Pending; what the store last
+-- answered is Saved. A write adds Pending to whatever the store holds (UpdateAsync) and never
+-- puts Saved back, so two servers writing the same player at once lose nothing. One read or
+-- write per player at a time: what's counted while one is under way goes in the next.
+--
+-- A player's record, Saved and Pending together, is sent to every client (Record) once Saved is
+-- read and on every change after; a player who joins is sent everyone's.
+--
+-- Nothing is counted in a private server, where its owner's commands (server/Core/Admin) could
+-- make any count; the records are still read and shown there.
+--
+-- In Studio the store needs Game Settings > Security > "Enable Studio Access to API Services";
+-- without it every read and write fails and the counts last this session only.
+-- Test players with no real account (UserId 0 or below) are never read or written
+
+const DataStoreService = game:GetService("DataStoreService")
+const Players = game:GetService("Players")
+
+const Store = DataStoreService:GetDataStore("Record")
+
+-- Reads of a joining player's record before giving up on it (their writes still go ahead)
+const READ_TRIES = 3
+-- Failed writes in a row before giving up; what's left goes with the player's next count
+const WRITE_TRIES = 3
+-- Seconds between two tries
+const RETRY_AFTER = 3
+-- How long the server's close waits for writes under way; Roblox gives it 30 seconds
+const CLOSE_TIMEOUT = 25
+
+-- By UserId
+const Saved: { [number]: PlayerRecord } = {}
+const Pending: { [number]: PlayerRecord } = {}
+-- A read or write for this player is under way
+const Busy: { [number]: boolean } = {}
+-- The player left this server: forgotten once nothing is under way or Pending
+const Left: { [number]: boolean } = {}
+
+function Empty(): PlayerRecord {
+    return { Kills: {}, Deaths: {} }
+}
+
+-- A stored map of counts: anything but a class name to a number is left out
+function CountsFromStore(Value: any): ClassCounts {
+    const Counts: ClassCounts = {}
+    if(typeof Value ~= "object") return Counts
+    for(const [Class, Count] of pairs(Value as { [any]: any })) {
+        if(typeof Class == "string" and typeof Count == "number") Counts[Class] = Count
+    }
+    return Counts
+}
+
+-- A stored value as a record: a missing one counts as nothing yet
+function FromStore(Value: any): PlayerRecord {
+    return { Kills: CountsFromStore(Value?.Kills), Deaths: CountsFromStore(Value?.Deaths) }
+}
+
+function AddCounts(A: ClassCounts, B: ClassCounts): ClassCounts {
+    const Sum: ClassCounts = {}
+    for(const [Class, Count] of pairs(A)) Sum[Class] = Count
+    for(const [Class, Count] of pairs(B)) Sum[Class] = (Sum[Class] ?? 0) + Count
+    return Sum
+}
+
+function AddRecords(A: PlayerRecord, B: PlayerRecord): PlayerRecord {
+    return { Kills: AddCounts(A.Kills, B.Kills), Deaths: AddCounts(A.Deaths, B.Deaths) }
+}
+
+function IsEmpty(Record: PlayerRecord): boolean {
+    return next(Record.Kills) == nil and next(Record.Deaths) == nil
+}
+
+function Stored(UserId: number): boolean {
+    return UserId > 0
+}
+
+function HasPending(UserId: number): boolean {
+    const Own = Pending[UserId]
+    return Own ~= nil and not IsEmpty(Own)
+}
+
+-- The player's record as it stands, once Saved is known
+function Current(UserId: number): PlayerRecord | nil {
+    const Base = Saved[UserId]
+    if(not Base) return nil
+    return AddRecords(Base, Pending[UserId] ?? Empty())
+}
+
+-- Sends the player's record to everyone, if they're here and it's known
+function Show(UserId: number) {
+    if(not Players:GetPlayerByUserId(UserId)) return
+    const Record = Current(UserId)
+    if(Record) FireAll("Record", UserId, Record)
+}
+
+function Forget(UserId: number) {
+    Saved[UserId] = nil
+    Pending[UserId] = nil
+    Left[UserId] = nil
+}
+
+-- A player who left, with nothing under way or Pending, is forgotten
+function ForgetIfDone(UserId: number) {
+    if(Left[UserId] and not Busy[UserId] and not HasPending(UserId)) Forget(UserId)
+}
+
+-- Reads the player's record into Saved, trying up to READ_TRIES times
+function Load(UserId: number) {
+    for(Try = 1, READ_TRIES) {
+        const Result = pcall(() => Store:GetAsync(`${UserId}`))
+        if(Result.success) {
+            -- GetAsync answers [value, DataStoreKeyInfo] as one array in tilua
+            const [Value] = Result.data
+            Saved[UserId] = FromStore(Value)
+            return
+        }
+        if(Try < READ_TRIES) task.wait(RETRY_AFTER)
+    }
+}
+
+-- Adds the player's Pending to the store; false if the write failed, with Pending put back
+function Write(UserId: number): boolean {
+    -- Taken out before the call yields: what's counted meanwhile goes to the next write
+    const Delta = Pending[UserId]
+    Pending[UserId] = Empty()
+    let Total: PlayerRecord | nil = nil
+    -- One value answered (the store keeps it), with no user ids or metadata
+    const Transform = (Old: any) => {
+        Total = AddRecords(FromStore(Old), Delta)
+        return Total
+    }
+    const Result = pcall(() => Store:UpdateAsync(`${UserId}`, Transform))
+    if(Result.success and Total) {
+        Saved[UserId] = Total
+        return true
+    }
+    Pending[UserId] = AddRecords(Delta, Pending[UserId])
+    return false
+}
+
+-- Reads the player's record if not yet read, then writes Pending until none is left
+function Sync(UserId: number) {
+    if(not Stored(UserId)) {
+        ForgetIfDone(UserId)
+        return
+    }
+    if(Busy[UserId]) return
+    Busy[UserId] = true
+    if(not Saved[UserId] and not Left[UserId]) {
+        Load(UserId)
+        Show(UserId)
+    }
+    let Failed = 0
+    while(HasPending(UserId) and Failed < WRITE_TRIES) {
+        if(Write(UserId)) {
+            Failed = 0
+        } else {
+            Failed++
+            if(Failed < WRITE_TRIES) task.wait(RETRY_AFTER)
+        }
+    }
+    Busy[UserId] = nil
+    ForgetIfDone(UserId)
+}
+
+-- The class Player is playing: their character's entity's. Nil with no character, or one not
+-- yet an entity
+function ClassOf(Player: Player): string | nil {
+    const Data = GetEntity(Player.Character)
+    if(not Data or Data.Class == DUMMY_CLASS) return nil
+    return Data.Class
+}
+
+-- Counts one more of Field for the player, under the class they're playing, and writes it
+function Add(Player: Player, Field: "Kills" | "Deaths") {
+    if(IsPrivateServer()) return
+    const Class = ClassOf(Player)
+    if(not Class) {
+        return
+    }
+    const UserId = Player.UserId
+    const Own = Pending[UserId] ?? Empty()
+    Pending[UserId] = Own
+    Own[Field][Class] = (Own[Field][Class] ?? 0) + 1
+    Show(UserId)
+    task.spawn(Sync, UserId)
+}
+
+-- Killer's kills, under the class they're playing, go up by one
+export function ApplyKills(Killer: Player) {
+    Add(Killer, "Kills")
+}
+
+-- Player's deaths, under the class they're playing, go up by one
+export function ApplyDeaths(Player: Player) {
+    Add(Player, "Deaths")
+}
+
+function OnJoin(Player: Player) {
+    -- Everyone else's record that's known; their own is sent to everyone once read
+    for(const Other of Players:GetPlayers()) {
+        if(Other == Player) continue
+        const Record = Current(Other.UserId)
+        if(Record) FireClient(Player, "Record", Other.UserId, Record)
+    }
+    const UserId = Player.UserId
+    Left[UserId] = nil
+    Pending[UserId] ??= Empty()
+    Sync(UserId)
+    -- Back while a write of theirs from before was still under way: send what that answered
+    Show(UserId)
+}
+
+Players.PlayerAdded:Connect(OnJoin)
+for(const Player of Players:GetPlayers()) task.spawn(OnJoin, Player)
+
+Players.PlayerRemoving:Connect((Player) => {
+    const UserId = Player.UserId
+    Left[UserId] = true
+    -- Deferred, so a death PvP gives the leaver from its own PlayerRemoving is counted first
+    task.defer(ForgetIfDone, UserId)
+})
+
+-- The server closing: waits up to CLOSE_TIMEOUT for the writes under way
+game:BindToClose(() => {
+    const Started = os.clock()
+    while(os.clock() - Started < CLOSE_TIMEOUT) {
+        if(next(Busy) == nil) return
+        task.wait(0.5)
+    }
+})

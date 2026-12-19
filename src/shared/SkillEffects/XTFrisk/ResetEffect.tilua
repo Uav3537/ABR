@@ -1,0 +1,99 @@
+import { CAMERA_RIG_AT, CAMERA_RIG_TURN, END } from "./ResetTimeline"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { IsViewer, TakeCamera } from "../../Effects/Cutscene"
+import { Blunt } from "../../Effects/HitEffects"
+import { SayOver } from "../../Effects/Speech"
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { GetConfig } from "../../Classes/ClassConfig"
+import { BASE_FOV } from "../../Camera/Fov"
+
+-- XTFrisk's Reset (Normal7) as each client sees it (server/Skills/XTFrisk/Reset), on the server's
+-- clock (ResetTimeline). The server moves and holds the two and plays their tracks; shown here:
+-- the punch's burst on the target, and, for the caster and the target alone, the camera as the
+-- original's (its CutScene's XFrisk6, seen live 2026-12-18): the head of a rig (Assets.Models.
+-- XTFrisk.CamDude) playing Normal/ResetCamera, stood beside him. Without the rig or its track, the
+-- camera holds the original's first shot. Also what he says as he saves and loads ("[SAVE - File
+-- N]"), in the original's orange
+
+const RunService = game:GetService("RunService")
+
+const CAMERA_BIND = "XTFriskResetCamera"
+const ORANGE = Color3.new(1, 0.502, 0)
+-- The original's first shot, from his root (studs at his own scale), turned this much left
+const FIRST_SHOT_AT = Vector3.new(0.91, 1.27, 4.8)
+const FIRST_SHOT_TURN = math.rad(5)
+
+-- Character says Text, in the orange and with his Phase's chat sound
+export function PlayXTFriskResetSay(Character: Model, Text: string, Phase: number) {
+    SayOver(Character, Text, ORANGE, GetConfig("XTFrisk", Phase)?.Chat.Sound)
+}
+
+-- The camera rig, cloned for this client alone, its root at At, scaled by Size and still: nil
+-- without the template
+function MakeRig(At: CFrame, Size: number): Model | nil {
+    const Template = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("CamDude")
+    if(not Template or not Template:IsA("Model") or not Template.PrimaryPart) return nil
+    const Rig = Template:Clone()
+    Rig:ScaleTo(Size)
+    for(const [_, Part] of ipairs(Rig:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Transparency = 1
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.Anchored = Part == Rig.PrimaryPart
+    }
+    Rig:PivotTo(At)
+    Rig.Parent = EffectsFolder
+    return Rig
+}
+
+-- The cutscene, Id's, started at StartedAt (the server's time) between CasterName and TargetName
+-- (Caster and Target: their models, if this client has them). Origin: his root as it began, Size
+-- his scale over his own
+export function PlayXTFriskReset(Id: number, StartedAt: number, CasterName: string, TargetName: string, Target: Model | nil, Origin: CFrame, Size: number, Phase: number) {
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(Now() > END) return
+    if(Target) Blunt(Target)
+    if(not IsViewer(CasterName, TargetName)) return
+
+    let Ended = false
+    let Rig: Model | nil = nil
+    let ReleaseCamera: (() => void) | nil = nil
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        ClearCancel(Id)
+        ReleaseCamera?.()
+        Rig?:Destroy()
+    }
+    OnCancel(Id, Finish)
+
+    Rig = MakeRig(Origin * CFrame.new(CAMERA_RIG_AT * Size) * CFrame.Angles(0, CAMERA_RIG_TURN, 0), Size)
+    const Head = Rig?:FindFirstChild("Head") as BasePart | nil
+    const Anim = FindPath(FindClassFolder("Animations", "XTFrisk", Phase), "Normal/ResetCamera")
+    const Animator = Rig?:FindFirstChildOfClass("Humanoid")?:FindFirstChildOfClass("Animator")
+    let Track: AnimationTrack | nil = nil
+    if(Anim and Anim:IsA("Animation") and Animator) {
+        Track = Animator:LoadAnimation(Anim)
+        Track.Priority = Enum.AnimationPriority.Action
+        Track.Looped = false
+        Track:Play(0)
+        Track.TimePosition = math.max(Now(), 0)
+    }
+    const FirstShot = Origin * CFrame.new(FIRST_SHOT_AT * Size) * CFrame.Angles(0, FIRST_SHOT_TURN, 0)
+
+    const Camera = workspace.CurrentCamera
+    ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+        if(Now() >= END) {
+            Finish()
+            return
+        }
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = Track and Head ? Head.CFrame : FirstShot
+        Camera.FieldOfView = BASE_FOV
+    })
+    -- Ended on time even with the camera's step held up
+    task.delay(math.max(END - Now(), 0), Finish)
+}

@@ -1,0 +1,92 @@
+import { IsCameraSuspended } from "./Camera"
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- The field of view standing still, and the one every cutscene frames its shots for
+export const BASE_FOV = 70
+
+const BIND_NAME = "SpeedFov"
+-- After the lock (Camera) and the shake, so nothing writes the field of view after it
+const BIND_PRIORITY = Enum.RenderPriority.Camera.Value + 2
+-- As the original: 70 plus a third of the root's speed, up to SPEED_FOV_MAX
+const SPEED_FOV_SHARE = 1 / 3
+const SPEED_FOV_MAX = 120
+-- Under this speed the view stays at BASE_FOV
+const MIN_SPEED = 1
+-- How fast the view eases to where it should be (per second), near the original's 0.2 s
+-- Quad Out tween redone every frame
+const EASE_RATE = 12
+
+type Punch = {
+    Amount: number,
+    Time: number,
+    Left: number
+}
+
+let Current = BASE_FOV
+let Punches: Punch[] = []
+let Started = false
+-- The player's Fov setting (client/Settings): off, the view stays at BASE_FOV whatever the speed
+-- or a punch, though a cutscene still sets its own
+let Enabled = true
+
+export function SetFovEnabled(On: boolean) {
+    Enabled = On
+    if(not On) Punches = []
+}
+
+-- What the speed asks for: BASE_FOV still, wider the faster the local character goes
+function SpeedFov(): number {
+    const Root = Players.LocalPlayer.Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(not Root or Root.Anchored) return BASE_FOV
+    const Speed = Root.AssemblyLinearVelocity.Magnitude
+    if(Speed <= MIN_SPEED) return BASE_FOV
+    return math.clamp(BASE_FOV + Speed * SPEED_FOV_SHARE, BASE_FOV, SPEED_FOV_MAX)
+}
+
+-- What every punch adds now, each fading out over its time, as they wear off
+function StepPunches(DeltaTime: number): number {
+    let Total = 0
+    const Kept: Punch[] = []
+    for(const Item of Punches) {
+        Item.Left -= DeltaTime
+        if(Item.Left > 0) {
+            const Alpha = Item.Left / Item.Time
+            Total += Item.Amount * Alpha * Alpha
+            Kept:push(Item)
+        }
+    }
+    Punches = Kept
+    return Total
+}
+
+function Step(DeltaTime: number) {
+    const Camera = workspace.CurrentCamera
+    -- A cutscene has the camera (SuspendCamera), its field of view included: the view eases
+    -- on from wherever it leaves it
+    if(IsCameraSuspended()) {
+        Punches = []
+        Current = Camera.FieldOfView
+        return
+    }
+    const Goal = Enabled ? SpeedFov() + StepPunches(DeltaTime) : BASE_FOV
+    Current += (Goal - Current) * (1 - math.exp(-EASE_RATE * DeltaTime))
+    Camera.FieldOfView = Current
+}
+
+-- Widens the view by Amount at once, easing back over Time (a dash, a hit). Each adds to the
+-- others; none while a cutscene has the camera
+export function PunchFov(Amount: number, Time: number) {
+    if(not Enabled or IsCameraSuspended() or Time <= 0) return
+    Punches:push({ Amount: Amount, Time: Time, Left: Time })
+}
+
+-- The local camera's field of view by speed and punches, from here on
+export function StartFov() {
+    if(RunService:IsServer()) throw "This Module Is For Client"
+    if(Started) return
+    Started = true
+    Current = workspace.CurrentCamera.FieldOfView
+    RunService:BindToRenderStep(BIND_NAME, BIND_PRIORITY, Step)
+}

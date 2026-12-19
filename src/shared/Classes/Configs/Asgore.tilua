@@ -1,0 +1,230 @@
+import type { ClassConfig, ClassInfo } from "../ClassConfig"
+import { ClassFolder, Assets } from "../../Common/AssetFolders"
+import { SOULS } from "../../SkillEffects/Asgore/UltTimeline"
+
+-- Asgore's Config, as Sans's (shared/Classes/Configs/Sans): what the client plays and what the
+-- server checks. What the menu and the HUD say of him is AsgoreInfo below.
+--
+-- It looks up what Studio holds: his animations and sounds (shared/Common/AssetFolders, no
+-- phases), and his Hitbox folder, falling back to Sans's while Studio has none. Values come from the original's Module
+-- (decompiled/ABR_dump/AsgoreControllerModule) where it has them; what is marked Placeholder is
+-- Sans's or a guess, to be tuned. The original's skill names are kept as comments: what each
+-- does is the server's, not written yet
+
+const Animations = ClassFolder("Animations", "Asgore")
+const Sounds = ClassFolder("Sounds", "Asgore")
+
+-- Asgore's own Hitbox folder, if Studio has one yet
+const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("Asgore")
+
+const Lmbs = Animations:WaitForChild("Lmbs")
+const Dashs = Animations:WaitForChild("Dashs")
+
+-- The character's scale. Placeholder
+const SIZE = 1
+
+-- What the menu and the HUD say of him (shared/Classes/ClassConfig's ClassInfos), from the
+-- original game's ReplicatedStorage.CharacterInfo
+export const AsgoreInfo = {
+    Name: "Asgore",
+    Image: 18756330949,
+    OldImage: 93513033455099,
+    Theme: 8852036661,
+    Desc: "The King of all monsters and protector of the Underground, willing to do anything to protect his kind and fulfill his duties as their leader. While not being evil in nature, his past actions aren't something ordinary that can redeemable, leaving him to be haunted by regret and his previous deeds. His objective is to harvest 7 Human Souls so that he can break the barrier and free all monsters.",
+    Shown: [
+        { Attack: 60, Defense: 240, Health: 280, Mana: 150, Stamina: 200, Dodge: 0 },
+    ],
+    -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos)
+    Scale: { Attack: 0.65, Defense: 0.46 },
+} as const satisfies ClassInfo
+
+export const AsgoreConfig = {
+    Anims: {
+        Idle: Animations:WaitForChild<Animation>("Idle"),
+        Walk: Animations:WaitForChild<Animation>("Walk"),
+        Run: Animations:WaitForChild<Animation>("Run"),
+        Block: Animations:WaitForChild<Animation>("Block"),
+        -- He has no block start of his own: the block itself
+        BlockStart: Animations:WaitForChild<Animation>("Block"),
+        Dash: {
+            W: Dashs:WaitForChild<Animation>("Forward"),
+            A: Dashs:WaitForChild<Animation>("Left"),
+            S: Dashs:WaitForChild<Animation>("Backward"),
+            D: Dashs:WaitForChild<Animation>("Right")
+        },
+        Melee: [
+            Lmbs:WaitForChild<Animation>("1"),
+            Lmbs:WaitForChild<Animation>("2"),
+            Lmbs:WaitForChild<Animation>("3"),
+            Lmbs:WaitForChild<Animation>("4"),
+            Lmbs:WaitForChild<Animation>("5")
+        ]
+    },
+    -- His Stamina is 200 (AsgoreInfo), against Sans's 100. Placeholder: Sans's
+    Stamina: {
+        DashCost: 10,
+        RunDrain: 10,
+        Regen: 15,
+        RegenDelay: 1
+    },
+    Music: Sounds:WaitForChild<Sound>("Theme"),
+    -- Placeholder colour: his own isn't known yet
+    Chat: {
+        Color: Color3.fromRGB(255, 190, 120),
+        Sound: Sounds:FindFirstChild("Chat") as Sound | nil
+    },
+    Sounds: {
+        Lmb: Sounds:WaitForChild<Sound>("Lmb"),
+        LmbHit: Sounds:WaitForChild<Sound>("LmbHit")
+        -- No dash sound, and no teleport (TeleportRange and TeleportMana are left out too)
+    },
+    -- The original's walkspeed and runspeed. Dash: as the original's (it has no dashspeed), it
+    -- is pushed at 90 studs a second by its Vel for its dashtime (0.2 s, Cooldown.DashTime),
+    -- on the ground or in the air, its run going on at Run
+    Speed: {
+        Walk: 9,
+        Run: 63.25,
+        Dash: 90
+    },
+    DashPush: true,
+    Size: SIZE,
+    -- The original's dashcd for Dash
+    DefaultCooldown: {
+        Dash: 0.7,
+        -- He has no teleport
+        Teleport: 0
+    },
+    JumpCooldown: 0.15 + 10.69,
+    Combo: {
+        -- The original's Comboamt, attackdebounce and combodebounce
+        Amount: 5,
+        AttackDebounce: 0.35,
+        Debounce: 2,
+        Reset: 1.5,
+        -- Placeholder
+        SwingTime: 0.475,
+        -- Nothing is held out for the swings, so this is not used
+        BoneTime: 0,
+        Hitbox: {
+            -- The original hits a sphere of radius 2.5, centred 2.5 studs in front
+            Shape: Hitboxes:WaitForChild("Lmb"),
+            Offset: 2.5,
+            Delay: 0.25,
+            Knockback: 8,
+            KnockbackTime: 0.8,
+            -- Placeholder: a hit goes by his Attack (60) and the victim's Defense, unlike Sans's
+            Damage: {
+                Damage: 1,
+                KR: false,
+                TrueDamage: false,
+                BreakBlock: false,
+                Melee: true
+            },
+            Stun: 0.9
+        },
+        Finisher: {
+            -- The original's Combodel
+            ExtraDelay: 0.22,
+            Up: 0,
+            Damage: {
+                Damage: 1,
+                KR: false,
+                TrueDamage: false,
+                BreakBlock: true,
+                Melee: true
+            },
+            Knockback: {
+                Strength: 60,
+                AirTime: 0.5,
+                SlideDivide: 1.03
+            }
+        }
+    },
+    Cooldown: {
+        -- The original's default dashtime
+        DashTime: 0.2,
+        Callback: () => {}
+    },
+    -- The original's pages and skills, by name. Mana not marked the original's is a placeholder;
+    -- Holdable is the original's (a key held aims, let go fires). HoldMax is a placeholder
+    Pages: [
+        {
+            Name: "Tridents",
+            Skills: [
+                -- SpearThrow: the original's cooldown, from the press. Held 1 s, it throws by
+                -- itself, charged (server/Skills/Asgore/Tridents). Mana is a placeholder
+                { Cooldown: 26, Ult: 0, Holdable: true, HoldMax: 1, Mana: 7.5 },
+                -- SpearHits: the original's cooldown, from the press. Mana is a placeholder. No
+                -- aim: its card uses it at once (as SpearBlock, SpearCharge, SpearFireCharge)
+                { Cooldown: 33.5, Ult: 0, Holdable: false, Mana: 20, NoAim: true },
+                -- SpearBlock: the original's cooldown and Mana, from the press. Let go of by
+                -- itself at HoldMax, when the original's went (server/Skills/Asgore/Tridents)
+                { Cooldown: 30, Ult: 0, Holdable: true, HoldMax: 4.77, Mana: 20, NoAim: true },
+                -- SpearCharge
+                { Cooldown: 30, Ult: 0, Holdable: false, Mana: 15, NoAim: true },
+                -- SpearTele: the cursor followed until it goes (its 1.015 s windup), so it goes
+                -- where the cursor is then
+                { Cooldown: 30, Ult: 0, Holdable: false, Mana: 20, AimTime: 1.1 },
+                -- SpearFireCharge
+                { Cooldown: 120, Ult: 0, Holdable: false, Mana: 25, NoAim: true }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Fire",
+            Skills: [
+                -- FireGroup: used 3 times before its cooldown, as Sans's Bone Wall
+                { Cooldown: 20, Ult: 0, Holdable: false, Mana: 5, Uses: 3 },
+                -- FireCircle: the original's cooldown and Mana, from the press. Each ring after the
+                -- first adds to both (server/Skills/Asgore/Fire); held past the third, it
+                -- summons no more, so HoldMax is just past it
+                { Cooldown: 38, Ult: 0, Holdable: true, HoldMax: 1.5, Mana: 15 },
+                -- Counter: the original's cooldown and Mana, from the press. No aim: its card
+                -- uses it at once
+                { Cooldown: 50, Ult: 0, Holdable: false, Mana: 7.5, NoAim: true },
+                -- Geyser: the original's cooldown and Mana, from the press. No aim: its card
+                -- uses it at once
+                { Cooldown: 28, Ult: 0, Holdable: false, Mana: 12, NoAim: true }
+            ],
+            OnChange: () => {}
+        },
+        {
+            -- The Soul Ult (server/Skills/Asgore/Ult, AsgoreUlt.txt), once a soul, in SOULS'
+            -- order (1 Determination, 2 Bravery, 3 Justice, 4 Patience, 5 Kindness, 6 Integrity,
+            -- 7 Perseverance): each goes straight to its soul, with no pick. Each takes 80% of the
+            -- Ult bar, and is back 120 s after; the others on the page 60 s after (PageCooldown).
+            -- A grab the way the caster faces, so none takes aim. Mana: the original's
+            -- FireBIGBIGBIG's
+            Name: "Souls",
+            Skills: [
+                -- Determination: 48 TrueDamage, knocked away (no combo after)
+                { Cooldown: 240, Ult: 80, Holdable: false, Mana: 40, NoAim: true, PageCooldown: 100, Outline: SOULS[1].Color, Label: SOULS[1].Name },
+                -- Bravery: 24 TrueDamage, knocked away; the caster's Attack and Defense +60 (shown) for 30 s
+                { Cooldown: 240, Ult: 80, Holdable: false, Mana: 40, NoAim: true, PageCooldown: 100, Outline: SOULS[2].Color, Label: SOULS[2].Name },
+                -- Justice: 72 before Defense, knocked away
+                { Cooldown: 240, Ult: 80, Holdable: false, Mana: 40, NoAim: true, PageCooldown: 100, Outline: SOULS[3].Color, Label: SOULS[3].Name },
+                -- Patience: 24 TrueDamage, let go stunned in front of the caster (a combo goes on)
+                { Cooldown: 240, Ult: 80, Holdable: false, Mana: 40, NoAim: true, PageCooldown: 100, Outline: SOULS[4].Color, Label: SOULS[4].Name },
+                -- Kindness: no damage, knocked away; heals 50, fills Mana and Stamina, readies every skill off this page
+                { Cooldown: 240, Ult: 80, Holdable: false, Mana: 40, NoAim: true, PageCooldown: 100, Outline: SOULS[5].Color, Label: SOULS[5].Name },
+                -- Integrity: 24 TrueDamage, knocked away, heavy (no teleport, walk only) for 30 s
+                { Cooldown: 240, Ult: 80, Holdable: false, Mana: 40, NoAim: true, PageCooldown: 100, Outline: SOULS[6].Color, Label: SOULS[6].Name },
+                -- Perseverance: 12 TrueDamage, nailed down 8 s (pink outline): stunned, hit by everything, moved by nothing; then 1 s of plain stun
+                { Cooldown: 240, Ult: 80, Holdable: false, Mana: 40, NoAim: true, PageCooldown: 100, Outline: SOULS[7].Color, Label: SOULS[7].Name }
+            ],
+            OnChange: () => {}
+        }
+    ],
+    -- The original's (observed): every swing's hit is Sword
+    LmbHitEffect: "Sword",
+    OnMelee: () => {},
+    Death: {
+        -- Placeholder: no death effect yet
+        Time: 3,
+        Play: () => {}
+    },
+    -- His dash shows nothing of its own: no fade, no ghost (Sans's alone), though it is as
+    -- untouchable as any
+    OnDash: () => {},
+    OnTeleport: () => {}
+} as const satisfies ClassConfig

@@ -1,0 +1,142 @@
+import { RigOf } from "../../Effects/PoseSequence"
+import type { PoseRig } from "../../Effects/PoseSequence"
+import { Blaster4Times as Times } from "./Blaster4Timeline"
+import { EaseOut, Smooth } from "../../Common/Math"
+
+-- Sans's poses in his Ult Blaster cutscene (Blaster4Cutscene), on his R15 stand-in, and the target's
+-- head. All of it is worked out here from cutscene time, with nothing published, and goes on the
+-- Motor6Ds' C0
+
+-- Each joint's turn in degrees in its parent part's axes: X + swings a limb forward (a torso back, a
+-- head up), Y + turns it left, Z + raises a right limb out to the side (a left one at -Z)
+type Pose = { [string]: Vector3 }
+const V = (X: number, Y: number, Z: number) => Vector3.new(X, Y, Z)
+const JOINTS: { [string]: string } = {
+    Waist: "UpperTorso",
+    Neck: "Head",
+    RShoulder: "RightUpperArm",
+    LShoulder: "LeftUpperArm",
+    RElbow: "RightLowerArm",
+    LElbow: "LeftLowerArm",
+    RWrist: "RightHand",
+    LWrist: "LeftHand",
+    RHip: "RightUpperLeg",
+    LHip: "LeftUpperLeg",
+    RKnee: "RightLowerLeg",
+    LKnee: "LeftLowerLeg",
+}
+
+-- Tired, his left hand at his collar
+const WEARY: Pose = {
+    Waist: V(-6, 4, 0), Neck: V(-4, -8, 6),
+    RShoulder: V(-4, 0, 8), RElbow: V(10, 0, 0),
+    LShoulder: V(15, 0, -32), LElbow: V(142, 0, 16), LWrist: V(10, 0, 0),
+    RHip: V(0, 0, 4), LHip: V(4, 0, -4),
+}
+-- Hands in his pockets, slouched, his head hanging
+const POCKETS: Pose = {
+    Waist: V(-7, 0, 0), Neck: V(-30, 0, 0),
+    RShoulder: V(-14, 0, 13), RElbow: V(34, 0, -34), LShoulder: V(-14, 0, -13), LElbow: V(34, 0, 34),
+    RHip: V(0, 0, 5), LHip: V(3, 0, -5),
+}
+-- Riding, looking down at the target
+const RIDING: Pose = {
+    Waist: V(-10, 0, 0), Neck: V(-16, 0, 0),
+    RShoulder: V(-14, 0, 13), RElbow: V(34, 0, -34), LShoulder: V(-14, 0, -13), LElbow: V(34, 0, 34),
+    RHip: V(10, 0, 8), RKnee: V(-12, 0, 0), LHip: V(-6, 0, -8), LKnee: V(-6, 0, 0),
+}
+-- His right hand up beside his face, ready to snap, his head on one side; then his head down over it,
+-- his eyes on the target; then snapped
+const READY: Pose = {
+    Waist: V(-4, -6, 0), Neck: V(-6, 4, -8),
+    RShoulder: V(40, 0, 42), RElbow: V(122, 0, 32), RWrist: V(0, 0, 0), LShoulder: V(-14, 0, -13), LElbow: V(34, 0, 34),
+    RHip: V(10, 0, 8), RKnee: V(-12, 0, 0), LHip: V(-6, 0, -8), LKnee: V(-6, 0, 0),
+}
+const GLARE: Pose = {
+    Waist: V(-9, -4, 0), Neck: V(-18, 2, 3),
+    RShoulder: V(44, 0, 42), RElbow: V(122, 0, 32), RWrist: V(8, 0, 0), LShoulder: V(-14, 0, -13), LElbow: V(34, 0, 34),
+    RHip: V(10, 0, 8), RKnee: V(-12, 0, 0), LHip: V(-6, 0, -8), LKnee: V(-6, 0, 0),
+}
+const SNAPPED: Pose = {
+    Waist: V(-9, -8, 0), Neck: V(-18, 5, 3),
+    RShoulder: V(52, 0, 46), RElbow: V(100, 0, 38), RWrist: V(-32, 0, 0), LShoulder: V(-14, 0, -13), LElbow: V(34, 0, 34),
+    RHip: V(10, 0, 8), RKnee: V(-12, 0, 0), LHip: V(-6, 0, -8), LKnee: V(-6, 0, 0),
+}
+-- His arm thrown out at the target
+const COMMAND: Pose = {
+    Waist: V(-16, 22, 0), Neck: V(-12, -20, 0),
+    RShoulder: V(88, 0, 22), RElbow: V(0, 0, 0), RWrist: V(0, 0, 0), LShoulder: V(-45, 0, -28), LElbow: V(40, 0, 10),
+    RHip: V(28, 0, 8), RKnee: V(-35, 0, 0), LHip: V(-26, 0, -8), LKnee: V(-8, 0, 0),
+}
+
+-- What he goes to, from At over Over
+const KEYS: { At: number, Over: number, Pose: Pose }[] = [
+    { At: 0, Over: 0, Pose: WEARY },
+    { At: Times.TargetShot, Over: 0, Pose: POCKETS },
+    { At: Times.LookUpShot, Over: 0, Pose: RIDING },
+    { At: Times.FaceShot - 0.3, Over: 0.5, Pose: READY },
+    { At: Times.Glare, Over: 0.35, Pose: GLARE },
+    { At: Times.Snap - 0.02, Over: 0.07, Pose: SNAPPED },
+    { At: Times.Fire - 0.12, Over: 0.14, Pose: COMMAND },
+]
+
+function Between(From: Pose, To: Pose, Alpha: number): Pose {
+    const Made: Pose = {}
+    for(const [Joint] of pairs(JOINTS)) {
+        Made[Joint] = ((From[Joint] as Vector3 | nil) ?? Vector3.zero):Lerp((To[Joint] as Vector3 | nil) ?? Vector3.zero, Alpha)
+    }
+    return Made
+}
+
+-- C0 as it was built (Base), turned about its parent part's axes
+function Turned(Base: CFrame, Turn: Vector3): CFrame {
+    return CFrame.new(Base.Position) * CFrame.Angles(math.rad(Turn.X), math.rad(Turn.Y), math.rad(Turn.Z)) * Base.Rotation
+}
+
+-- What poses Model, at the cutscene time it is given
+export function MakePoser(Model: Model): (Cut: number) => void {
+    const Rig: PoseRig = RigOf(Model)
+    return (Cut) => {
+        let Now: Pose = KEYS[1].Pose
+        for(const Key of KEYS) {
+            if(Cut < Key.At) break
+            Now = Between(Now, Key.Pose, Key.Over > 0 ? Smooth((Cut - Key.At) / Key.Over) : 1)
+        }
+        -- Never quite still: his breath, and his fingers at his collar
+        const Breath = math.sin(Cut * 2.1)
+        for(const [Joint, Part] of pairs(JOINTS)) {
+            const Motor = Rig.Motors[Part]
+            const Base = Rig.Base[Part]
+            if(not Motor or not Base) continue
+            let Turn = Now[Joint]
+            if(Joint == "Waist") Turn += V(1.2 * Breath, 0, 0)
+            if(Joint == "Neck") Turn += V(-0.8 * Breath, 1.5 * math.sin(Cut * 0.9), 0)
+            if(Joint == "LElbow" and Cut < Times.TargetShot) Turn += V(5 * math.sin(Cut * 15), 0, 0)
+            Motor.C0 = Turned(Base, Turn)
+        }
+    }
+}
+
+-- The target's head as it listens: hanging, up at him as he speaks, following him up, and held there.
+-- The target itself is shown, so only its neck is turned, over whatever it plays. Give it nil to put
+-- it back
+export function MakeTargetHead(Target: Model): (Cut: number | nil) => void {
+    const Head = Target:FindFirstChild("Head")
+    let Neck: Motor6D | nil = nil
+    for(const [_, Item] of ipairs(Target:GetDescendants())) {
+        if(Item:IsA("Motor6D") and Item.Part1 == Head) Neck = Item
+    }
+    const Found = Neck
+    if(not Head or not Found) return () => {}
+    const Was = Found.C0
+    return (Cut) => {
+        if(Cut == nil) {
+            Found.C0 = Was
+            return
+        }
+        const Raised = EaseOut((Cut - Times.LookAt) / 0.5)
+        const Followed = Smooth((Cut - Times.LookUpShot + 0.15) / 0.5)
+        const Pitch = -34 * (1 - Raised) + 40 * Followed
+        Found.C0 = Turned(Was, V(Pitch, 14 * (1 - Raised), 5 * (1 - Raised)))
+    }
+}

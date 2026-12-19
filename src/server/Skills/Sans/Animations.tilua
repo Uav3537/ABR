@@ -1,0 +1,32 @@
+import { ClassFolder } from "../../../shared/Common/AssetFolders"
+
+-- Sans's skill animations, decided by the server and played by every client (server/Core/Animation's PlaySkillAnimation),
+-- each in its page's folder (shared/Common/AssetFolders)
+
+-- Sans's Blaster animations, by skill
+const SansAnimations = ClassFolder("Animations", "Sans")
+const BlasterAnimations = SansAnimations:WaitForChild("Blasters")
+export const SansBlasterAnimations = {
+    Point1: BlasterAnimations:WaitForChild<Animation>("Point1"),
+    Point2: BlasterAnimations:WaitForChild<Animation>("Point2"),
+    Point3: BlasterAnimations:WaitForChild<Animation>("Point3"),
+}
+
+-- Sans's Bone animations, by skill
+const BoneAnimations = SansAnimations:WaitForChild("Bones")
+export const SansBoneAnimations = {
+    Stomp: BoneAnimations:WaitForChild<Animation>("Stomp"),
+}
+
+-- Sans's Telekinesis animations, by name
+const TelekinesisAnimations = SansAnimations:WaitForChild("Telekinesis")
+export const SansTelekinesisAnimations = {
+    Grab: TelekinesisAnimations:WaitForChild<Animation>("Grab"),
+    GrabFail: TelekinesisAnimations:WaitForChild<Animation>("GrabFail"),
+    Up: TelekinesisAnimations:WaitForChild<Animation>("Up"),
+    Down: TelekinesisAnimations:WaitForChild<Animation>("Down"),
+    Left: TelekinesisAnimations:WaitForChild<Animation>("Left"),
+    Right: TelekinesisAnimations:WaitForChild<Animation>("Right"),
+    -- Telekinesis2's lean back while it is armed (R6, animations/TeleCounterDodgeSetup)
+    CounterDodge: TelekinesisAnimations:WaitForChild<Animation>("CounterDodge"),
+}

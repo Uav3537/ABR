@@ -1,0 +1,65 @@
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- XTFrisk's two knives (server/Skills/XTFrisk/Weapons) turned red while he strikes with them, and
+-- back to their own colours after, as the original's server has every client tween them
+-- (observed/XTFrisk/Teleporto_Miss)
+
+const TweenService = game:GetService("TweenService")
+
+const RED = Color3.fromRGB(255, 0, 0)
+-- To red, and back. The blade's inside takes longer to go back
+const LIGHT_TIME = 0.25
+const INSIDE_BACK_TIME = 0.5
+const KNIVES = ["LKnife", "RKnife"]
+-- What GlowKnives turns the blades' insides
+const GLOW = Color3.fromRGB(239, 77, 255)
+
+-- Every part and light of Knife but its unseen handle, in Color, or in its own colour in Template
+function Tint(Knife: Instance, Template: Instance, Color?: Color3) {
+    for(const [_, Child] of ipairs(Knife:GetDescendants())) {
+        const Own = Template:FindFirstChild(Child.Name, true)
+        if(not Own) continue
+        const Time = Color == nil and Child.Name == "Inside" ? INSIDE_BACK_TIME : LIGHT_TIME
+        const Info = TweenInfo.new(Time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        if(Child:IsA("MeshPart") and Own:IsA("MeshPart")) {
+            TweenService:Create(Child, Info, { Color: Color ?? Own.Color }):Play()
+        } else if(Child:IsA("PointLight") and Own:IsA("PointLight")) {
+            TweenService:Create(Child, Info, { Color: Color ?? Own.Color }):Play()
+        }
+    }
+}
+
+-- Red for Time seconds, then back
+export function LightKnives(Character: Model, Time: number) {
+    const Folder = AssetModels:FindFirstChild("XTFrisk")
+    for(const Name of KNIVES) {
+        const Knife = Character:FindFirstChild(Name)
+        const Template = Folder?:FindFirstChild(Name)
+        if(not Knife or not Template) continue
+        Tint(Knife, Template, RED)
+        task.delay(Time, () => {
+            if(Knife.Parent ~= nil) Tint(Knife, Template)
+        })
+    }
+}
+
+-- The blade in his right hand and its inside turned red, or back, with its light, as the original's
+-- during Trescuchillos (observed/XTFrisk/Trescuchillos)
+export function RedKnife(Character: Model, On: boolean) {
+    const Knife = Character:FindFirstChild("RKnife")
+    const Template = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("RKnife")
+    if(Knife and Template) Tint(Knife, Template, On ? RED : nil)
+}
+
+-- The insides of the blades (black otherwise) turned bright purple, or back, as the original's
+-- during Run (observed/XTFrisk/Run): the rest keeps its own colour
+export function GlowKnives(Character: Model, On: boolean) {
+    const Folder = AssetModels:FindFirstChild("XTFrisk")
+    const Info = TweenInfo.new(INSIDE_BACK_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    for(const Name of KNIVES) {
+        const Inside = Character:FindFirstChild(Name)?:FindFirstChild("Inside", true)
+        const Own = Folder?:FindFirstChild(Name)?:FindFirstChild("Inside", true)
+        if(not Inside or not Inside:IsA("MeshPart") or not Own or not Own:IsA("MeshPart")) continue
+        TweenService:Create(Inside, Info, { Color: On ? GLOW : Own.Color }):Play()
+    }
+}

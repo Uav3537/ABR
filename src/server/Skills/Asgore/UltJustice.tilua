@@ -1,0 +1,253 @@
+import type { KnockbackInfo } from "../../../shared/Classes/Stats"
+import type { SpearSettings } from "./Spear"
+import type { UltScene } from "./Ult"
+import { JUSTICE_AHEAD, JUSTICE_HANG, JUSTICE_HOP_SIDES, JUSTICE_LAPS, JUSTICE_RING, JUSTICE_SHOTS, JUSTICE_TIMES, JusticeProgress, JusticeRate, JusticeShotAt, JusticeSlowed, KICK_TIMES } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { IsDead } from "../../Core/Entity"
+import { AnimationLength, PlayAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
+import { FootDepth, Knockback, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { AsgoreAnimation } from "./Animations"
+import { IsSpearLit, SPEAR_FIRE } from "./FireCharge"
+import { Burn } from "../../Combat/Burn"
+import { GroundUnder } from "./Geyser"
+import { ThrowSpear } from "./Spear"
+import { ClearAhead, PlaceCaster } from "./UltDetermination"
+import { FireAll } from "../../Core/ClientSend"
+import { Smooth } from "../../../shared/Common/Math"
+
+-- The Soul Ult's Justice (AsgoreUlt.txt, 3-3), on the server: the one pinned is kicked out of the
+-- ground and flies ahead, slowing, to hang in the air; the caster dashes after it, blinking left
+-- and right, and goes twice round it on a ring, shooting (its clients draw the gun, the shots and
+-- the slowing), time running slower and slower. Nothing is dealt meanwhile: as time comes back,
+-- all of it is dealt at once and it is thrown off ahead, then the charged spear (Tridents'
+-- SpearThrow) is thrown into it, setting it on fire, which ends it with one more throw
+
+-- As they come out (UltScene.Hit), all before its Defense (not TrueDamage): 72 in all
+const KICK_DAMAGE = 3
+const SHOTS_DAMAGE = 32
+const SPEAR_DAMAGE = 12
+-- The kick: the caster's root stops this far short of the one pinned, which was sunk this deep
+-- (Ult's PIN_SINK)
+const KICK_REACH = 2.8
+const PIN_SINK = 1.5
+-- Its flight ahead bulges up this high
+const KICK_ARC = 4
+-- Each shot jolts it this far about where it hangs (studs), easing back over JOLT_BACK (in its
+-- slowed time)
+const JOLT = 0.3
+const JOLT_TURN = 0.2
+const JOLT_BACK = 0.2
+-- Time back, it is thrown on ahead this far (less with a wall in the way) over BURST_FLY_TIME,
+-- slowing, dropping BURST_DROP on the way
+const BURST_FLY = 20
+const BURST_FLY_TIME = 0.8
+const BURST_DROP = 1.5
+-- The charged spear, Tridents' SpearThrow's (418 studs a second), from the right hand's side
+const SPEAR: SpearSettings = {
+    Speed: 418,
+    Lifetime: 1,
+    Size: Vector3.new(2, 2, 8),
+    StuckTime: 1.1,
+    StuckFadeTime: 1.8,
+}
+-- The held spear, hidden as it leaves (its clients'), fades back in this long after, as
+-- Tridents' SpearThrow summons the next
+const SPEAR_HAND = { HideFor: 1.163, ShowTime: 0.75 }
+-- Let go of once the spear is in: thrown off the way the caster faces
+const KNOCKBACK: KnockbackInfo = { Strength: 110, AirTime: 0.5, SlideDivide: 1.03 }
+const KNOCKBACK_UP = 0.3
+-- How often the slowing animations are told how fast to go
+const SPEED_EVERY = 0.2
+
+export function PlayJustice(Scene: UltScene) {
+    const From = Scene.Now()
+    const At = (Time: number) => From + Time
+    const Forward = Scene.Forward
+    const Left = Vector3.yAxis:Cross(Forward)
+    const Character = Scene.Character
+    const Target = Scene.Target
+    const TargetRoot = Scene.Held.Root
+    const CasterRoot = Scene.Caster.Root
+    Scene.Stage("Justice", Scene.CasterAt, 0)
+
+    const KickAnim = AsgoreAnimation("Fire/Ult", "Kick")
+    const DashAnim = AsgoreAnimation("Fire/Ult", "Dash")
+    const AimAnim = AsgoreAnimation("Fire/Ult", "GunAim")
+    const ShotAnim = AsgoreAnimation("Fire/Ult", "GunShot")
+    const ThrowAnim = AsgoreAnimation("Tridents", "SpearThrow")
+    const PinnedAnim = AsgoreAnimation("Fire/Ult", "Pinned")
+    const JuggledAnim = AsgoreAnimation("Fire/Ult", "Juggled")
+    -- Whether the spear was lit for this alone (its fire shown only for the throw)
+    let LitHere = false
+    Scene.Cleanup = () => {
+        for(const Anim of [KickAnim, DashAnim, AimAnim, ShotAnim, ThrowAnim]) {
+            if(Anim) StopAnimations(Character, [Anim], 0.2)
+        }
+        if(JuggledAnim) StopAnimations(Target, [JuggledAnim], 0.1)
+        if(LitHere and Character.Parent ~= nil and not IsSpearLit(Character)) FireAll("SpearLit", Character, false)
+    }
+    -- Ready to say how long each loop is, by the time it slows
+    if(AimAnim) AnimationLength(Character, AimAnim)
+    if(JuggledAnim) AnimationLength(Target, JuggledAnim)
+
+    const Foot = FootDepth(Target, TargetRoot)
+    const CasterFoot = FootDepth(Character, CasterRoot)
+    -- Standing at Spot (on the ground under it), facing Toward
+    const StandAt = (Spot: Vector3, Toward: Vector3): CFrame => {
+        const Feet = Vector3.new(Spot.X, GroundUnder(Vector3.new(Spot.X, Scene.Ground + 2, Spot.Z)).Y + CasterFoot, Spot.Z)
+        const Way = Vector3.new(Toward.X - Feet.X, 0, Toward.Z - Feet.Z)
+        return CFrame.lookAt(Feet, Feet + (Way.Magnitude > 1e-3 ? Way.Unit : Forward))
+    }
+    -- Facing the caster (toward where it came from)
+    const Facing = (Position: Vector3) => CFrame.lookAt(Position, Position - Forward)
+
+    -- Where it hangs: ahead of where it was pinned, up in the air
+    const Pinned = Scene.PinnedAt.Position
+    const Ahead = ClearAhead(Vector3.new(Pinned.X, Scene.Ground + 1.5, Pinned.Z), Forward, JUSTICE_AHEAD)
+    const HangSpot = Pinned + Forward * Ahead
+    const HangGround = GroundUnder(Vector3.new(HangSpot.X, Scene.Ground + 2, HangSpot.Z)).Y
+    const Hang = Vector3.new(HangSpot.X, HangGround + Foot + JUSTICE_HANG, HangSpot.Z)
+    -- The caster's place on the ring round it, Turned (radians) from straight behind it
+    const OnRing = (Turned: number): Vector3 => Hang + (-Forward * math.cos(Turned) + Left * math.sin(Turned)) * JUSTICE_RING
+
+    -- The kick: stepped up to it, and it is kicked out of the ground
+    if(KickAnim) PlayAnimation(Character, KickAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    const CasterFrom = Scene.CasterAt
+    const KickSpot = Pinned - Forward * KICK_REACH
+    const KickAt = CFrame.lookAt(Vector3.new(KickSpot.X, CasterFrom.Y, KickSpot.Z), Vector3.new(KickSpot.X, CasterFrom.Y, KickSpot.Z) + Forward)
+    Scene.Caster.Path = (Now: number) => CasterFrom:Lerp(KickAt, Smooth((Now - From) / KICK_TIMES.Step))
+    if(not Scene.WaitUntil(At(JUSTICE_TIMES.Kick))) return
+    if(PinnedAnim) StopAnimations(Target, [PinnedAnim], 0.05)
+    if(JuggledAnim) PlayAnimation(Target, JuggledAnim, Enum.AnimationPriority.Action4, 0.1, "None", "Restart")
+    Scene.Hit(KICK_DAMAGE, true)
+    PlayHurtAnimation(Target)
+    -- Off ahead, fast at first and slowing to a stop up there, over an arc
+    const Out = Pinned + Vector3.new(0, PIN_SINK, 0)
+    const FlyTime = JUSTICE_TIMES.Hang - JUSTICE_TIMES.Kick
+    Scene.Held.Path = (Now: number) => {
+        const Alpha = math.clamp((Now - At(JUSTICE_TIMES.Kick)) / FlyTime, 0, 1)
+        const Eased = 1 - (1 - Alpha) ^ 3
+        return Facing(Out:Lerp(Hang, Eased) + Vector3.new(0, KICK_ARC * math.sin(Eased * math.pi), 0))
+    }
+
+    -- The dash after it, blinking aside at each hop and onto the ring at last
+    if(not Scene.WaitUntil(At(JUSTICE_TIMES.Dash))) return
+    if(DashAnim) PlayAnimation(Character, DashAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    const DashFrom = KickAt.Position
+    const DashTo = OnRing(0)
+    const DashTime = JUSTICE_TIMES.Arrive - JUSTICE_TIMES.Dash
+    Scene.Caster.Path = (Now: number) => {
+        const Since = Now - At(JUSTICE_TIMES.Dash)
+        let Side = 0
+        for(const [Index, Hop] of ipairs(JUSTICE_TIMES.Hops)) {
+            if(Since + JUSTICE_TIMES.Dash >= Hop) Side = JUSTICE_HOP_SIDES[Index]
+        }
+        const Along = DashFrom:Lerp(DashTo, Smooth(Since / DashTime))
+        return StandAt(Along + Left * Side, Hang)
+    }
+
+    -- On the ring, the gun out (its clients'), and round it, shooting
+    if(not Scene.WaitUntil(At(JUSTICE_TIMES.Arrive))) return
+    if(DashAnim) StopAnimations(Character, [DashAnim], 0.05)
+    if(KickAnim) StopAnimations(Character, [KickAnim], 0.05)
+    if(AimAnim) PlayAnimation(Character, AimAnim, Enum.AnimationPriority.Action2, 0.05, "None", "Restart")
+    Scene.Caster.Path = (Now: number) => {
+        const Since = Now - At(JUSTICE_TIMES.Shoot)
+        return StandAt(OnRing(JusticeProgress(Since) * JUSTICE_LAPS * math.pi * 2), Hang)
+    }
+    -- Jolted about where it hangs by each shot, easing back in the slowed time
+    let Jolt = CFrame.identity
+    let JoltAt = 0
+    const Random_ = Random.new()
+    Scene.Held.Path = (Now: number) => {
+        const Slowed = JusticeSlowed(Now - At(JUSTICE_TIMES.Shoot))
+        const Back = 1 - Smooth((Slowed - JoltAt) / JOLT_BACK)
+        return CFrame.new(Hang + Jolt.Position * Back) * Facing(Vector3.zero) * Jolt.Rotation:Lerp(CFrame.identity, 1 - Back)
+    }
+    -- Every animation of the two slowed with time (its clients' tracks, Speed from where each has got to)
+    const AimFrom = JUSTICE_TIMES.Shoot - JUSTICE_TIMES.Arrive
+    const JuggleFrom = JUSTICE_TIMES.Shoot - JUSTICE_TIMES.Kick
+    const Loop = (Time: number, Length: number) => Length > 0 ? Time % Length : 0
+    const Slow = (Since: number) => {
+        const Rate = JusticeRate(Since)
+        const Slowed = JusticeSlowed(Since)
+        if(AimAnim) SetAnimationSpeed(Character, AimAnim, Rate, Loop(AimFrom + Slowed, AnimationLength(Character, AimAnim)))
+        if(JuggledAnim) SetAnimationSpeed(Target, JuggledAnim, Rate, Loop(JuggleFrom + Slowed, AnimationLength(Target, JuggledAnim)))
+    }
+
+    if(not Scene.WaitUntil(At(JUSTICE_TIMES.Shoot))) return
+    let NextShot = 1
+    let SlowedAt = -math.huge
+    while(true) {
+        const Since = Scene.Now() - At(JUSTICE_TIMES.Shoot)
+        if(Since >= JUSTICE_TIMES.ShootTime) break
+        if(Since - SlowedAt >= SPEED_EVERY and not Scene.Skipped()) {
+            SlowedAt = Since
+            Slow(Since)
+        }
+        while(NextShot <= JUSTICE_SHOTS and Since >= JusticeShotAt(NextShot)) {
+            NextShot += 1
+            Jolt = CFrame.new(Random_:NextUnitVector() * JOLT) * CFrame.Angles(Random_:NextNumber(-JOLT_TURN, JOLT_TURN), Random_:NextNumber(-JOLT_TURN, JOLT_TURN), Random_:NextNumber(-JOLT_TURN, JOLT_TURN))
+            JoltAt = JusticeSlowed(Since)
+            if(Scene.Skipped()) continue
+            if(ShotAnim) PlayAnimation(Character, ShotAnim, Enum.AnimationPriority.Action3, 0.03, "None", "Restart", math.max(JusticeRate(Since), 0.15))
+            PlayHurtSound(Target)
+        }
+        if(not Scene.WaitUntil(Scene.Now() + 1 / 60)) return
+    }
+
+    -- Time back: all of it at once, and thrown on ahead, slowing
+    if(not Scene.WaitUntil(At(JUSTICE_TIMES.Burst))) return
+    if(AimAnim) StopAnimations(Character, [AimAnim], 0.1)
+    if(JuggledAnim) SetAnimationSpeed(Target, JuggledAnim, 1, 0)
+    Scene.Hit(SHOTS_DAMAGE, true)
+    PlayHurtAnimation(Target)
+    const Fly = ClearAhead(Hang, Forward, BURST_FLY)
+    const BurstFrom = Scene.Now()
+    const Flown = (Now: number): Vector3 => {
+        const Alpha = math.clamp((Now - BurstFrom) / BURST_FLY_TIME, 0, 1)
+        return Hang + Forward * Fly * (1 - (1 - Alpha) * (1 - Alpha)) - Vector3.new(0, BURST_DROP * Alpha * Alpha, 0)
+    }
+    Scene.Held.Path = (Now: number) => Facing(Flown(Now)) * CFrame.Angles(-0.5 * Smooth((Now - BurstFrom) / 0.2), 0, 0)
+    -- Where the caster stands, it faces the way it flies
+    const Ringed = CasterRoot.CFrame.Position
+    Scene.Caster.Path = nil
+    CasterRoot.CFrame = StandAt(Ringed, Ringed + Forward)
+
+    -- The charged spear: lit (its fire shown) and thrown at where it will be as it gets there
+    if(not Scene.WaitUntil(At(JUSTICE_TIMES.Throw))) return
+    if(not IsSpearLit(Character) and not Scene.Skipped()) {
+        LitHere = true
+        FireAll("SpearLit", Character, true)
+    }
+    if(ThrowAnim) PlayAnimation(Character, ThrowAnim, Enum.AnimationPriority.Action2, 0.1, "Fade", "Restart")
+    if(not Scene.WaitUntil(At(JUSTICE_TIMES.Throw + JUSTICE_TIMES.ThrowOut))) return
+    const Hand = (CasterRoot.CFrame * CFrame.new(1.5, 0.5, -1)).Position
+    const Arrive = Scene.Now() + (Flown(Scene.Now()) - Hand).Magnitude / SPEAR.Speed
+    const Aim = Flown(Arrive)
+    -- Skipped, nothing is thrown: it is dealt as it would have struck
+    let Struck = Scene.Skipped()
+    if(not Struck) ThrowSpear(Character, Hand, Aim - Hand, SPEAR, (Victim) => {
+        -- Through anyone else, untouched: it is for the one shot alone
+        if(Victim ~= Target) return false
+        Struck = true
+        return true
+    }, SPEAR_HAND)
+    if(LitHere) {
+        LitHere = false
+        if(not IsSpearLit(Character)) FireAll("SpearLit", Character, false)
+    }
+    -- In it (or past the time it should have been): dealt, and over a moment later
+    while(not Struck and Scene.Now() < At(JUSTICE_TIMES.HitBy)) {
+        if(not Scene.WaitUntil(Scene.Now() + 1 / 60)) return
+    }
+    Scene.Hit(SPEAR_DAMAGE, true)
+    -- Charged, it sets it on fire, as Tridents' SpearThrow's (on top of the 60)
+    Burn(Character, Target, SPEAR_FIRE)
+    PlayHurtAnimation(Target)
+    Scene.Held.Path = nil
+    if(not Scene.WaitUntil(Scene.Now() + JUSTICE_TIMES.EndAfter)) return
+    PlaceCaster(Scene, CasterRoot.CFrame)
+    Scene.After = () => {
+        if(not IsDead(Target)) Knockback(Target, Forward.X, KNOCKBACK_UP, Forward.Z, KNOCKBACK)
+    }
+}

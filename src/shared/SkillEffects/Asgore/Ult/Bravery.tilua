@@ -1,0 +1,350 @@
+import { BIG_SPEAR_SCALE, BRAVERY_TIMES, SpearTip } from "../UltTimeline"
+import { StartShake, StopShake } from "../../../Camera/CameraShaker"
+import { EffectsFolder } from "../../../Common/Folders"
+import { FindClassFolder, Assets } from "../../../Common/AssetFolders"
+import { Smooth } from "../../../Common/Math"
+import { LAND_PUFFS, Now, RootOf, PartOf, Conceal, Reveal, FadeGloves, DustRing, Shake } from "./Common"
+import type { CloneBody, BraveryState, Playing } from "./Common"
+
+-- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Bravery's part
+
+const TweenService = game:GetService("TweenService")
+
+-- The copies of the caster, each drawn for one hit: this far from the one hit (from anywhere round
+-- it, this far under to this far over it, degrees), there this long before its hit, seen until
+-- CLONE_HOLD after it and fading out over CLONE_FADE; this many made, used in turn
+const CLONE_REACH = 3.6
+
+const CLONE_LOW = -25
+
+const CLONE_HIGH = 40
+
+const CLONE_LEAD = 0.08
+
+const CLONE_HOLD = 0.05
+
+const CLONE_FADE = 0.15
+
+const CLONE_POOL = 8
+
+-- How many of each glove's sparks burst out as it comes on
+const GLOVE_BURST = 15
+
+-- Dust thrown up where the big spear comes up, and where the one hit is driven down
+const SPEAR_PUFFS = 12
+
+const CRASH_PUFFS = 18
+
+-- Assets.Models.Asgore.Gloves put on Body's hands (each glove's joint with no Part0 joined to its
+-- arm), out of the way of anything
+function WearGloves(Body: Model): Model | nil {
+    const Template = Assets:FindFirstChild("Models")?:FindFirstChild("Asgore")?:FindFirstChild("Gloves")
+    if(not Template or not Template:IsA("Model")) return nil
+    const Gloves = Template:Clone()
+    for(const [_, Item] of ipairs(Gloves:GetDescendants())) {
+        if(Item:IsA("BasePart")) {
+            Item.Anchored = false
+            Item.CanCollide = false
+            Item.CanQuery = false
+            Item.CanTouch = false
+            Item.CastShadow = false
+            Item.Massless = true
+        }
+    }
+    for(const Side of [{ Glove: "Left", Arm: "Left Arm" }, { Glove: "Right", Arm: "Right Arm" }]) {
+        const Glove = Gloves:FindFirstChild(Side.Glove)
+        const Arm = PartOf(Body, Side.Arm)
+        if(not Glove or not Glove:IsA("BasePart") or not Arm) continue
+        for(const [_, Item] of ipairs(Glove:GetChildren())) {
+            if(Item:IsA("JointInstance") and Item.Part0 == nil and Item.Part1 == Glove) Item.Part0 = Arm
+        }
+    }
+    Gloves.Parent = EffectsFolder
+    return Gloves
+}
+
+-- The sparks out of the gloves, as they come on
+function BurstGloves(Gloves: Model | nil) {
+    if(not Gloves) return
+    for(const [_, Item] of ipairs(Gloves:GetDescendants())) {
+        if(Item:IsA("ParticleEmitter")) Item:Emit(GLOVE_BURST)
+    }
+}
+
+-- A copy of Caster as it looks (no spear, scripts, sparks or name), gloves on, unseen until it is
+-- drawn for a hit
+function MakeClone(Caster: Model): CloneBody | nil {
+    const Was = Caster.Archivable
+    Caster.Archivable = true
+    const Copy = Caster:Clone() as Model | nil
+    Caster.Archivable = Was
+    if(not Copy) return nil
+    Copy.Name = "AsgoreUltClone"
+    Copy:FindFirstChild("Spear")?:Destroy()
+    for(const Tag of Copy:GetTags()) Copy:RemoveTag(Tag)
+    for(const [_, Item] of ipairs(Copy:GetDescendants())) {
+        for(const Tag of Item:GetTags()) Item:RemoveTag(Tag)
+        if(Item:IsA("LuaSourceContainer") or Item:IsA("Sound") or Item:IsA("ParticleEmitter") or Item:IsA("Trail") or Item:IsA("Beam") or Item:IsA("Light") or Item:IsA("BillboardGui") or Item:IsA("ForceField") or Item:IsA("Highlight")) Item:Destroy()
+    }
+    const Root = RootOf(Copy)
+    const Humanoid = Copy:FindFirstChildOfClass("Humanoid")
+    if(not Root or not Humanoid) {
+        Copy:Destroy()
+        return nil
+    }
+    const Parts: BasePart[] = []
+    for(const [_, Item] of ipairs(Copy:GetDescendants())) {
+        if(Item:IsA("BasePart")) {
+            Item.Anchored = Item == Root
+            Item.CanCollide = false
+            Item.CanQuery = false
+            Item.CanTouch = false
+            Item.CastShadow = false
+            Item.Massless = true
+            Item.LocalTransparencyModifier = 1
+            Parts:push(Item)
+        }
+    }
+    Humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+    Humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+    Humanoid.EvaluateStateMachine = false
+    Humanoid.RequiresNeck = false
+    Copy.Parent = EffectsFolder
+    const Gloves = WearGloves(Copy)
+    if(Gloves) {
+        for(const [_, Item] of ipairs(Gloves:GetDescendants())) {
+            if(Item:IsA("Light")) {
+                Item:Destroy()
+            } else if(Item:IsA("BasePart")) {
+                Item.LocalTransparencyModifier = 1
+                Parts:push(Item)
+            }
+        }
+    }
+    let Animator = Humanoid:FindFirstChildOfClass("Animator")
+    if(not Animator) {
+        Animator = Instance.new("Animator")
+        Animator.Parent = Humanoid
+    }
+    const Tracks: (AnimationTrack | nil)[] = []
+    for(const Name of ["PunchL", "PunchR"]) {
+        const Anim = FindClassFolder("Animations", "Asgore")?:FindFirstChild("Fire")?:FindFirstChild("Ult")?:FindFirstChild(Name)
+        Tracks:push(Anim and Anim:IsA("Animation") ? Animator:LoadAnimation(Anim) : nil)
+    }
+    return { Model: Copy, Root: Root, Parts: Parts, Gloves: Gloves, Tracks: Tracks, HitAt: nil }
+}
+
+function SetSeen(Clone: CloneBody, Seen: number) {
+    for(const Part of Clone.Parts) Part.LocalTransparencyModifier = 1 - Seen
+}
+
+-- Where the copy for the Index-th hit stands, the same on every client: anywhere round Center,
+-- facing it
+function CloneSpot(Play: Playing, Index: number, Center: Vector3): CFrame {
+    const Pick = Random.new(Play.Id * 1000 + Index)
+    const Turn = Pick:NextNumber(0, math.pi * 2)
+    const Rise = math.rad(Pick:NextNumber(CLONE_LOW, CLONE_HIGH))
+    const Way = Vector3.new(math.cos(Turn) * math.cos(Rise), math.sin(Rise), math.sin(Turn) * math.cos(Rise))
+    return CFrame.lookAt(Center + Way * CLONE_REACH, Center)
+}
+
+-- Assets.Models.Asgore.Spear, BIG_SPEAR_SCALE times its size, under the ground at Floor
+function MakeBigSpear(): BasePart | nil {
+    let Mesh: Instance | nil = Assets:FindFirstChild("Models")?:FindFirstChild("Asgore")?:FindFirstChild("Spear")
+    if(Mesh and Mesh:IsA("Model")) Mesh = Mesh:FindFirstChild("Spear")
+    if(not Mesh or not Mesh:IsA("BasePart")) return nil
+    const Spear = Mesh:Clone()
+    Spear.Name = "AsgoreUltBigSpear"
+    Spear.Anchored = true
+    Spear.CanCollide = false
+    Spear.CanQuery = false
+    Spear.CanTouch = false
+    Spear.Size = Spear.Size * BIG_SPEAR_SCALE
+    for(const [_, Item] of ipairs(Spear:GetChildren())) {
+        if(Item:IsA("SpecialMesh")) Item.Scale = Item.Scale * BIG_SPEAR_SCALE
+    }
+    Spear.Parent = EffectsFolder
+    return Spear
+}
+
+export function StartBravery(Play: Playing, Floor: CFrame, Height: number): BraveryState {
+    const Caster = Play.Find(Play.Caster)
+    const Bravery: BraveryState = {
+        Floor: Floor,
+        Height: Height,
+        Gloves: nil,
+        Spear: nil,
+        Clones: [],
+        HeldSpear: nil,
+        Caster: nil,
+        Shake: nil,
+    }
+    if(not Caster) return Bravery
+    -- Made as it looks now, before anything of it is hidden
+    for(i = 1, CLONE_POOL) {
+        const Clone = MakeClone(Caster)
+        if(Clone) Bravery.Clones:push(Clone)
+    }
+    Bravery.Gloves = WearGloves(Caster)
+    BurstGloves(Bravery.Gloves)
+    -- The gloves take the spear's place
+    const Held = Caster:FindFirstChild("Spear")
+    if(Held) Bravery.HeldSpear = Conceal(Held)
+    return Bravery
+}
+
+-- The caster gone from sight (too fast to see), its gloves with it
+function HideCaster(Bravery: BraveryState, Caster: Model) {
+    BurstGloves(Bravery.Gloves)
+    if(not Bravery.Caster) Bravery.Caster = Conceal(Caster)
+    if(Bravery.Gloves) Bravery.Gloves.Parent = nil
+}
+
+-- And seen again
+function ShowCaster(Bravery: BraveryState) {
+    const Hidden = Bravery.Caster
+    if(not Hidden) return
+    Bravery.Caster = nil
+    Reveal(Hidden)
+    const Gloves = Bravery.Gloves
+    if(Gloves) {
+        Gloves.Parent = EffectsFolder
+        BurstGloves(Gloves)
+    }
+}
+
+function StopJuggleShake(Bravery: BraveryState, FadeTime: number) {
+    const Juggling = Bravery.Shake
+    if(not Juggling) return
+    Bravery.Shake = nil
+    StopShake(Juggling, FadeTime)
+}
+
+-- Bravery as everyone sees it, by how long since it started
+export function StepBravery(Play: Playing) {
+    const Bravery = Play.Bravery
+    if(not Bravery) return
+    const Since = Now() - (Play.StageAt["Bravery"] ?? Now())
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    const Caster = Play.Find(Play.Caster)
+    const Target = Play.Find(Play.Target)
+
+    -- The big spear up out of the ground where it lands, and back down
+    let Spear: BasePart | nil = Bravery.Spear
+    -- Thrown down onto the ground
+    if(Once("Landing", BRAVERY_TIMES.Land)) DustRing(Bravery.Floor.Position, LAND_PUFFS, 2)
+    if(Once("SpearUp", BRAVERY_TIMES.Spear)) {
+        Spear = MakeBigSpear()
+        Bravery.Spear = Spear
+        DustRing(Bravery.Floor.Position, SPEAR_PUFFS, 3)
+    }
+    if(Spear) {
+        if(Since >= BRAVERY_TIMES.SpearSink + BRAVERY_TIMES.SpearSinkTime) {
+            Spear:Destroy()
+            Bravery.Spear = nil
+        } else {
+            Spear.CFrame = Bravery.Floor * CFrame.new(0, SpearTip(Since) - Spear.Size.Y / 2, 0)
+        }
+    }
+
+    -- The caster gone (too fast to see), then over the one up there again
+    if(Once("Hide", BRAVERY_TIMES.Hide) and Caster) HideCaster(Bravery, Caster)
+    if(Once("Appear", BRAVERY_TIMES.Appear)) ShowCaster(Bravery)
+
+    -- A copy of the caster for each hit, from anywhere round it
+    const Clock = os.clock()
+    const TargetRoot = RootOf(Target)
+    if(TargetRoot and Bravery.Clones.length > 0) {
+        for(i = 1, BRAVERY_TIMES.Hits) {
+            const HitTime = BRAVERY_TIMES.Juggle + (i - 1) * BRAVERY_TIMES.HitEvery
+            if(Since < HitTime - CLONE_LEAD) break
+            const Key = `Clone${i}`
+            if(Play.Done[Key]) continue
+            Play.Done[Key] = true
+            -- Too late for it (come in partway)
+            if(Since > HitTime + CLONE_HOLD) continue
+            -- A free one, else the one whose hit was longest ago
+            let Clone = Bravery.Clones[1]
+            for(const Each of Bravery.Clones) {
+                if(Each.HitAt == nil) {
+                    Clone = Each
+                    break
+                }
+                if((Each.HitAt as number) < (Clone.HitAt ?? math.huge)) Clone = Each
+            }
+            Clone.Root.CFrame = CloneSpot(Play, i, TargetRoot.Position)
+            Clone.HitAt = Clock + (HitTime - Since)
+            for(const Track of Clone.Tracks) Track?:Stop(0)
+            const Track = Clone.Tracks[i % 2 + 1]
+            if(Track) {
+                Track:Play(0)
+                Track.TimePosition = math.max(Since - (HitTime - CLONE_LEAD), 0)
+            }
+            SetSeen(Clone, 1)
+        }
+    }
+    for(const Clone of Bravery.Clones) {
+        const HitAt = Clone.HitAt
+        if(HitAt == nil) continue
+        const Fade = Smooth((Clock - HitAt - CLONE_HOLD) / CLONE_FADE)
+        if(Fade >= 1) {
+            Clone.HitAt = nil
+            SetSeen(Clone, 0)
+            for(const Track of Clone.Tracks) Track?:Stop(0)
+        } else {
+            SetSeen(Clone, 1 - Fade)
+        }
+    }
+
+    -- Driven into the ground
+    if(Once("Crash", BRAVERY_TIMES.Landed)) DustRing(Bravery.Floor.Position, CRASH_PUFFS, 5)
+    -- The caster coming down after it, beside the hole
+    const CasterRoot = RootOf(Caster)
+    if(Once("CasterDown", BRAVERY_TIMES.CasterLand) and CasterRoot) DustRing(CasterRoot.Position, LAND_PUFFS, 2)
+}
+
+-- What only its two get: the camera's shakes
+export function StepBraveryView(Play: Playing) {
+    const Bravery = Play.Bravery
+    if(not Bravery) return
+    const Since = Now() - (Play.StageAt["Bravery"] ?? Now())
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    if(Once("ViewLand", BRAVERY_TIMES.Land)) Shake(1.5, 0.25)
+    if(Once("ViewSpear", BRAVERY_TIMES.Spear)) Shake(3, 0.4)
+    if(Once("ViewJuggle", BRAVERY_TIMES.Juggle)) Bravery.Shake = StartShake(1.2, 18, 0.1, Vector3.new(0.15, 0.15, 0.15), Vector3.new(1.5, 0.5, 1.5))
+    if(Once("ViewAppear", BRAVERY_TIMES.Appear)) StopJuggleShake(Bravery, 0.15)
+    if(Once("ViewSmash", BRAVERY_TIMES.Smash)) Shake(2.5, 0.3)
+    if(Once("ViewLanded", BRAVERY_TIMES.Landed)) Shake(6, 0.7)
+    if(Once("ViewCasterDown", BRAVERY_TIMES.CasterLand)) Shake(2, 0.3)
+}
+
+-- Everything of Bravery put back or taken away, however it ended
+export function EndBravery(Bravery: BraveryState) {
+    StopJuggleShake(Bravery, 0.2)
+    ShowCaster(Bravery)
+    const HeldSpear = Bravery.HeldSpear
+    if(HeldSpear) Reveal(HeldSpear)
+    Bravery.HeldSpear = nil
+    for(const Clone of Bravery.Clones) {
+        Clone.Gloves?:Destroy()
+        Clone.Model:Destroy()
+    }
+    Bravery.Clones = []
+    const Gloves = Bravery.Gloves
+    if(Gloves) FadeGloves(Gloves)
+    Bravery.Gloves = nil
+    const Spear = Bravery.Spear
+    if(Spear) {
+        Bravery.Spear = nil
+        TweenService:Create(Spear, TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { CFrame: Spear.CFrame * CFrame.new(0, -Spear.Size.Y, 0) }):Play()
+        task.delay(0.6, () => Spear:Destroy())
+    }
+}

@@ -1,0 +1,190 @@
+import type { UltScene } from "./Ult"
+import { KICK_TIMES, PATIENCE_ARC, PATIENCE_FLY, PATIENCE_TIMES, PatienceRate, PatienceReal, PatienceStory } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { IsDead } from "../../Core/Entity"
+import { AnimationLength, PlayAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { PlayHurtAnimation } from "../../Combat/Knockback"
+import { Stun } from "../../Combat/Stun"
+import { AsgoreAnimation, AsgoreSound } from "./Animations"
+import { ClearAhead, PlaceCaster } from "./UltDetermination"
+import { Smooth } from "../../../shared/Common/Math"
+
+-- The Soul Ult's Patience (AsgoreUlt.txt, 3-4), on the server: the one pinned is kicked out of
+-- the ground and flies ahead; the caster's rope (its clients') catches it on the way, and it is
+-- pulled back in, faster and faster, onto the tip of the spear the caster is bringing down at it,
+-- still in the hand. Time runs slow (PatienceStory) for the last of it until the spear goes in.
+-- Then the spear is drawn out and a spinning back kick knocks it a little ahead, where it is let
+-- go stunned (END_STUN), close enough for a combo to go on from it
+
+-- As they come out (UltScene.Hit), TrueDamage: 24 in all
+const KICK_DAMAGE = 2.4
+const SPEAR_DAMAGE = 15.6
+const SPIN_DAMAGE = 6
+-- The kick: the caster's root stops this far short of the one pinned, which was sunk this deep
+-- (Ult's PIN_SINK)
+const KICK_REACH = 2.8
+const PIN_SINK = 1.5
+-- Caught by the rope, it is carried on this far by its flight, stopping
+const CAUGHT_DRIFT = 1
+const CAUGHT_STOP = 0.12
+-- The held spear in Ult.Yank's last pose, from the caster's root (X right, Y up, Z back; from the
+-- R6 joints and HeldSpear's motor): its tip, and the way it points. On it, the root of the one
+-- pulled in is ON_TIP back along it, so the tip comes out of its back
+const TIP = Vector3.new(1.05, 1.07, -6.13)
+const SPEAR_WAY = Vector3.new(0.07, -0.12, -0.99)
+const ON_TIP = TIP - SPEAR_WAY * 2.2
+-- Pulled in, it comes the last of the way along the spear (its path bent toward this far out
+-- along it), so it runs straight onto the tip
+const ALONG_SPEAR = 8
+-- Drawn out of it as the caster spins: it sags to here (the caster's, before its step), where
+-- the heel (Ult.SpinKick at 0.22: (0.43, -0.06, -2.46) from the root) meets it, the caster
+-- stepping SPIN_STEP ahead meanwhile
+const SAGGED = Vector3.new(0.7, 0.4, -3.6)
+const SAG_FROM = 0.08
+const SPIN_STEP = 0.7
+-- Kicked a little ahead: carried this fast that way until it is let go, stunned this long
+const POP_SPEED = 20
+const END_STUN = 1.5
+-- How often the slowed animations are told how fast to go
+const SPEED_EVERY = 0.1
+
+export function PlayPatience(Scene: UltScene) {
+    const From = Scene.Now()
+    -- The server's clock when its own time is Time
+    const At = (Time: number) => From + PatienceReal(Time)
+    const Forward = Scene.Forward
+    const Character = Scene.Character
+    const Target = Scene.Target
+    Scene.Stage("Patience", Scene.CasterAt, 0)
+
+    const KickAnim = AsgoreAnimation("Fire/Ult", "Kick")
+    const RopeAnim = AsgoreAnimation("Fire/Ult", "RopeThrow")
+    const YankAnim = AsgoreAnimation("Fire/Ult", "Yank")
+    const SpinAnim = AsgoreAnimation("Fire/Ult", "SpinKick")
+    const PinnedAnim = AsgoreAnimation("Fire/Ult", "Pinned")
+    const JuggledAnim = AsgoreAnimation("Fire/Ult", "Juggled")
+    const RopedAnim = AsgoreAnimation("Fire/Ult", "Roped")
+    const ImpaledAnim = AsgoreAnimation("Fire/Ult", "Impaled")
+    Scene.Cleanup = () => {
+        for(const Anim of [KickAnim, RopeAnim, YankAnim, SpinAnim]) {
+            if(Anim) StopAnimations(Character, [Anim], 0.2)
+        }
+        for(const Anim of [JuggledAnim, RopedAnim, ImpaledAnim]) {
+            if(Anim) StopAnimations(Target, [Anim], 0.1)
+        }
+    }
+    -- Ready to say how long the loop is, by the time it slows
+    if(RopedAnim) AnimationLength(Target, RopedAnim)
+
+    -- Facing the caster (toward where it came from)
+    const Facing = (Position: Vector3) => CFrame.lookAt(Position, Position - Forward)
+
+    -- The kick: stepped up to it, and it is kicked out of the ground
+    if(KickAnim) PlayAnimation(Character, KickAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    const CasterFrom = Scene.CasterAt
+    const Pinned = Scene.PinnedAt.Position
+    const KickSpot = Pinned - Forward * KICK_REACH
+    const KickAt = CFrame.lookAt(Vector3.new(KickSpot.X, CasterFrom.Y, KickSpot.Z), Vector3.new(KickSpot.X, CasterFrom.Y, KickSpot.Z) + Forward)
+    Scene.Caster.Path = (Now: number) => CasterFrom:Lerp(KickAt, Smooth((Now - From) / KICK_TIMES.Step))
+    if(not Scene.WaitUntil(At(PATIENCE_TIMES.Kick))) return
+    if(PinnedAnim) StopAnimations(Target, [PinnedAnim], 0.05)
+    if(JuggledAnim) PlayAnimation(Target, JuggledAnim, Enum.AnimationPriority.Action4, 0.1, "None", "Restart")
+    Scene.Hit(KICK_DAMAGE)
+    PlayHurtAnimation(Target)
+
+    -- Off ahead, fast at first and slowing, over an arc: where it would be Since the kick, had
+    -- nothing caught it (it lands FlyTime after)
+    const Out = Pinned + Vector3.new(0, PIN_SINK, 0)
+    const Fly = ClearAhead(Out, Forward, PATIENCE_FLY)
+    const FlyTime = 2 * (PATIENCE_TIMES.Catch - PATIENCE_TIMES.Kick)
+    const Flown = (Since: number): Vector3 => {
+        const Alpha = math.clamp(Since / FlyTime, 0, 1)
+        return Out + Forward * Fly * (1 - (1 - Alpha) * (1 - Alpha)) + Vector3.new(0, PATIENCE_ARC * math.sin(Alpha * math.pi), 0)
+    }
+    -- Caught by the rope: carried on a little, stopping, then pulled in faster and faster onto
+    -- the tip, where the caster stands then
+    const Caught = Flown(PATIENCE_TIMES.Catch - PATIENCE_TIMES.Kick)
+    const Stopped = Caught + Forward * math.min(CAUGHT_DRIFT, math.max(Fly - (Caught - Out):Dot(Forward), 0))
+    const OnTip = (KickAt * CFrame.new(ON_TIP)).Position
+    const Bend = OnTip + KickAt:VectorToWorldSpace(SPEAR_WAY) * ALONG_SPEAR
+    Scene.Held.Path = (Now: number) => {
+        const Time = PatienceStory(Now - From)
+        if(Time < PATIENCE_TIMES.Catch) return Facing(Flown(Time - PATIENCE_TIMES.Kick))
+        if(Time < PATIENCE_TIMES.Pull) return Facing(Caught:Lerp(Stopped, 1 - (1 - math.clamp((Time - PATIENCE_TIMES.Catch) / CAUGHT_STOP, 0, 1)) ^ 2))
+        const Alpha = math.clamp((Time - PATIENCE_TIMES.Pull) / (PATIENCE_TIMES.Impale - PATIENCE_TIMES.Pull), 0, 1)
+        -- Faster and faster, along a curve ending on the spear's line
+        const S = Alpha * Alpha
+        return Facing(Stopped * ((1 - S) * (1 - S)) + Bend * (2 * (1 - S) * S) + OnTip * (S * S))
+    }
+
+    -- The rope whirled and thrown (its clients draw it), round it at Catch
+    if(not Scene.WaitUntil(At(PATIENCE_TIMES.Rope))) return
+    if(RopeAnim) PlayAnimation(Character, RopeAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    if(not Scene.WaitUntil(At(PATIENCE_TIMES.Catch))) return
+    if(KickAnim) StopAnimations(Character, [KickAnim], 0.05)
+    if(JuggledAnim) StopAnimations(Target, [JuggledAnim], 0.1)
+    if(RopedAnim) PlayAnimation(Target, RopedAnim, Enum.AnimationPriority.Action4, 0.1, "None", "Restart")
+    PlayHurtAnimation(Target)
+
+    -- Pulled in hard, the spear cocked and brought down as it comes
+    if(not Scene.WaitUntil(At(PATIENCE_TIMES.Yank))) return
+    if(YankAnim) PlayAnimation(Character, YankAnim, Enum.AnimationPriority.Action2, 0.08, "None", "Restart")
+    if(RopeAnim) StopAnimations(Character, [RopeAnim], 0.08)
+    -- Slowed with time, both of them: each track's Speed from where it has got to in its own time
+    const Loop = (Time: number, Length: number) => Length > 0 ? Time % Length : 0
+    let SlowedAt = -math.huge
+    let Slowing = false
+    const Impale = From + PatienceReal(PATIENCE_TIMES.Impale)
+    while(Scene.Now() < Impale) {
+        const Real = Scene.Now() - From
+        const Rate = PatienceRate(Real)
+        if((Rate < 1 or Slowing) and Real - SlowedAt >= SPEED_EVERY and not Scene.Skipped()) {
+            SlowedAt = Real
+            Slowing = true
+            const Time = PatienceStory(Real)
+            if(YankAnim) SetAnimationSpeed(Character, YankAnim, Rate, Time - PATIENCE_TIMES.Yank)
+            if(RopedAnim) SetAnimationSpeed(Target, RopedAnim, Rate, Loop(Time - PATIENCE_TIMES.Catch, AnimationLength(Target, RopedAnim)))
+        }
+        if(not Scene.WaitUntil(math.min(Scene.Now() + 1 / 60, Impale))) return
+    }
+
+    -- In: time back at once, the one pulled in on the spear's tip
+    Scene.Held.Path = nil
+    Scene.Held.Root.CFrame = Facing(OnTip)
+    if(YankAnim) SetAnimationSpeed(Character, YankAnim, 1, PATIENCE_TIMES.Impale - PATIENCE_TIMES.Yank)
+    if(RopedAnim) StopAnimations(Target, [RopedAnim], 0.05)
+    if(ImpaledAnim) PlayAnimation(Target, ImpaledAnim, Enum.AnimationPriority.Action4, 0.05, "None", "Restart")
+    Scene.Hit(SPEAR_DAMAGE)
+    const HitSound = AsgoreSound("Tridents", "SpearTeleHit")
+    if(HitSound and not Scene.Skipped()) PlaySound(HitSound, (KickAt * CFrame.new(TIP)).Position)
+
+    -- The spear drawn out as the caster spins round, the heel driven into it
+    if(not Scene.WaitUntil(At(PATIENCE_TIMES.Spin))) return
+    if(SpinAnim) PlayAnimation(Character, SpinAnim, Enum.AnimationPriority.Action3, 0.05, "None", "Restart")
+    if(YankAnim) StopAnimations(Character, [YankAnim], 0.05)
+    const SpinFrom = Scene.Now()
+    const SpinTime = PATIENCE_TIMES.SpinHit - PATIENCE_TIMES.Spin
+    const Stepped = KickAt + Forward * SPIN_STEP
+    Scene.Caster.Path = (Now: number) => KickAt:Lerp(Stepped, Smooth((Now - SpinFrom) / SpinTime))
+    const Sagged = (KickAt * CFrame.new(SAGGED)).Position
+    Scene.Held.Path = (Now: number) => Facing(OnTip:Lerp(Sagged, Smooth((Now - SpinFrom - SAG_FROM) / (SpinTime - SAG_FROM))))
+    if(not Scene.WaitUntil(At(PATIENCE_TIMES.SpinHit))) return
+    if(ImpaledAnim) StopAnimations(Target, [ImpaledAnim], 0.05)
+    if(JuggledAnim) PlayAnimation(Target, JuggledAnim, Enum.AnimationPriority.Action4, 0.05, "None", "Restart")
+    Scene.Hit(SPIN_DAMAGE)
+    PlayHurtAnimation(Target)
+    -- A little ahead, carried until it is let go
+    const LaunchFrom = Scene.Now()
+    const Launched = Scene.Held.Root.Position
+    Scene.Held.Path = (Now: number) => Facing(Launched + Forward * POP_SPEED * (Now - LaunchFrom))
+    Scene.Caster.Path = nil
+    Scene.Caster.Root.CFrame = Stepped
+
+    if(not Scene.WaitUntil(At(PATIENCE_TIMES.End))) return
+    Scene.Held.Path = nil
+    PlaceCaster(Scene, Stepped)
+    -- Let go stunned in front of the caster: a combo can go on from here
+    Scene.After = () => {
+        if(not IsDead(Target)) Stun(Target, END_STUN)
+    }
+}

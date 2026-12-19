@@ -1,0 +1,324 @@
+import { ActionPressed, PageTurned, SetPageIndex, SkillArmed, State, StateChanged, StateFor } from "../State/ClientState"
+import { Ratio } from "../Classes/Stats"
+import type { SkillCooldown } from "../Classes/Stats"
+import { ActionType, ClassConfig, GetConfig, PageLocked } from "../Classes/ClassConfig"
+import { AssetUIs } from "../Common/AssetFolders"
+import { IsMobile } from "../Classes/MobileControls"
+import { GetMobileSettings, MobileSettingsChanged } from "../State/SettingsState"
+import { PlaceBars, PlaceSkills as PlaceSkillsLayout, ReadProDefaults } from "./MobileLayout"
+
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const RunService = game:GetService("RunService")
+const Players = game:GetService("Players")
+
+if(RunService:IsServer()) throw "This Module Is For Client"
+
+-- How fast a bar closes on where it should be, every frame, as the name tags' (shared/UIs/
+-- DisplayBars): the share of the gap closed each second is 1 - e^-BAR_EASE_RATE
+const BAR_EASE_RATE = 12
+
+-- A bar easing toward Target, its share of full: Shown is what it shows now
+type Bar = { Level: Frame, Shown: number, Target: number }
+
+function NewBar(Level: Frame): Bar {
+    return { Level: Level, Shown: Level.Size.X.Scale, Target: Level.Size.X.Scale }
+}
+
+function StepBar(Bar: Bar, Alpha: number) {
+    if(Bar.Shown == Bar.Target) return
+    const Next = Bar.Shown + (Bar.Target - Bar.Shown) * Alpha
+    Bar.Shown = math.abs(Bar.Target - Next) < 1e-4 ? Bar.Target : Next
+    Bar.Level.Size = UDim2.new(UDim.new(Bar.Shown), UDim.new(1))
+}
+
+type ProGui =typeof ReplicatedStorage.Assets.UIs.Pro
+type DisplayGui = typeof ReplicatedStorage.Assets.Models.Display
+type SkillGui = typeof ReplicatedStorage.Assets.UIs.SkillContainer
+type PageConfig = ClassConfig["Pages"][number]
+
+-- How far the skill on page PageAt, at Index, is through its cooldown: 0 just used, 1 ready.
+-- The server keeps when it started and when it is ready again in GetServerTimeNow, which this
+-- client shares, so this follows it between the server's updates, whatever its length
+function CooldownProgress(PageAt: number, Index: number): number {
+    const Cooldowns = State?.Stats.Cooldowns as readonly { Skills: readonly SkillCooldown[] }[] | nil
+    const Cooldown = Cooldowns?.[PageAt]?.Skills[Index]
+    if(Cooldown == nil or Cooldown.Value <= Cooldown.Start) return 1
+    const Elapsed = workspace:GetServerTimeNow() - Cooldown.Start
+    return math.clamp(Elapsed / (Cooldown.Value - Cooldown.Start), 0, 1)
+}
+
+-- The card's Frame fills from the bottom as the cooldown runs out, as in the original game
+function DrawCooldown(Card: SkillGui, Progress: number) {
+    Card.Frame.Size = UDim2.new(UDim.new(1), UDim.new(Progress))
+}
+
+-- An Ult skill's card is outlined in purple while there is Ult enough for it, as in the
+-- original game, and plain otherwise. One with its own Outline (Asgore's souls) takes that
+-- colour in place of the purple everywhere on its card
+const ULT_READY_COLOR = Color3.fromRGB(200, 0, 255)
+const ULT_READY_THICKNESS = 4.5
+const ULT_COLOR = Color3.fromRGB(0, 0, 0)
+const ULT_THICKNESS = 1
+-- A skill's own outline (its Config's Outline)
+const OUTLINE_THICKNESS = 3
+-- An Ult skill's card is the plain one, filled with this gradient and marked "(Ult)"
+-- And its number and "(Ult)" are written in these, as in the original game
+const ULT_TEXT_COLOR = Color3.fromRGB(255, 0, 255)
+const ULT_TEXT_STROKE_COLOR = Color3.fromRGB(106, 12, 127)
+-- The number of a skill picked on mobile, waiting on a touch in the world to be used (MobileControls),
+-- in the colour of the mobile buttons waiting on one
+const ARMED_TEXT_COLOR = Color3.fromRGB(255, 213, 0)
+const UltGradient = AssetUIs:WaitForChild<UIGradient>("UltGradient")
+-- A coloured Ult card's fill: as the UltGradient, its light end tinted this far toward the colour
+const ULT_FILL_TINT = 0.4
+-- Its writing's stroke: the colour this dark
+const ULT_STROKE_DARK = 0.45
+-- Without Ult enough for it, its writing is this far toward grey, so a full bar shows at a glance
+const ULT_NOT_READY_GREY = Color3.fromRGB(110, 110, 110)
+const ULT_NOT_READY_FADE = 0.65
+
+-- How an Ult card is drawn: its colour, and its writing's colours when ready (nil: the purple ones)
+type UltLook = { Ready: Color3, Text: Color3, Stroke: Color3 }
+const PURPLE_LOOK: UltLook = { Ready: ULT_READY_COLOR, Text: ULT_TEXT_COLOR, Stroke: ULT_TEXT_STROKE_COLOR }
+function LookOf(Color: Color3 | nil): UltLook {
+    if(not Color) return PURPLE_LOOK
+    return { Ready: Color, Text: Color, Stroke: Color3.new(Color.R * ULT_STROKE_DARK, Color.G * ULT_STROKE_DARK, Color.B * ULT_STROKE_DARK) }
+}
+
+-- The UltGradient with its light end tinted toward Color
+function TintedFill(Color: Color3): ColorSequence {
+    const Keys = UltGradient.Color.Keypoints
+    const Light = Color3.new(1, 1, 1):Lerp(Color, ULT_FILL_TINT)
+    return ColorSequence.new(Keys:map((Key, i) => ColorSequenceKeypoint.new(Key.Time, i == 1 ? Light : Key.Value)))
+}
+
+-- Roblox's touch thumbsticks (PlayerModule's TouchGui): the dynamic one, and the classic one
+-- a player can pick in their settings. A skill card is kept this many pixels clear of it
+const THUMBSTICK_FRAMES = ["DynamicThumbstickFrame", "ThumbstickFrame"]
+const THUMBSTICK_MARGIN = 6
+
+-- Gives back the colour its number is now (unless picked on mobile)
+function DrawUlt(Card: SkillGui, Need: number, Look: UltLook): Color3 {
+    const Ready = (State?.Stats.Ult ?? 0) >= Need
+    Card.UIStroke.Color = Ready ? Look.Ready : ULT_COLOR
+    Card.UIStroke.Thickness = Ready ? ULT_READY_THICKNESS : ULT_THICKNESS
+    const Text = Ready ? Look.Text : Look.Text:Lerp(ULT_NOT_READY_GREY, ULT_NOT_READY_FADE)
+    for(const Label of [Card.TextLabel, Card.Holdable]) {
+        Label.TextColor3 = Text
+        Label.TextStrokeColor3 = Look.Stroke
+    }
+    return Text
+}
+
+export function Open(Pro: ProGui) {
+    const Container = Pro.Frame.Container
+    const Skills = Pro.Frame.Skills
+    -- Each eased toward the stats every frame, below
+    const ManaBar = NewBar(Container.Mana.Level)
+    const StaminaBar = NewBar(Container.Stamina.Level)
+    const UltBar = NewBar(Container.ULT.Level)
+
+    -- The class can't change while this Pro lives, so these fill in once
+    let Pages: readonly PageConfig[] = []
+    let PageIndex = 1
+    SetPageIndex(PageIndex)
+    let Cards: SkillGui[] = []
+    -- Each card's action and the colour its number is otherwise, and the action picked on mobile
+    type CardAction = { Card: SkillGui, Action: ActionType, Color: Color3 }
+    let CardActions: CardAction[] = []
+    -- The Ult each card's skill needs and how it is drawn, by card: only the Ult skills' cards.
+    -- Its number's colour changes with the Ult bar, so its CardAction is kept up with it
+    let UltCards: { Card: SkillGui, Need: number, Look: UltLook, Entry: CardAction }[] = []
+    let ArmedAction: ActionType | nil = nil
+
+    const DrawArmed = () => {
+        for(const Entry of CardActions) {
+            Entry.Card.TextLabel.TextColor3 = Entry.Action == ArmedAction ? ARMED_TEXT_COLOR : Entry.Color
+        }
+    }
+
+    const ShowPage = () => {
+        for(const Card of Cards) {
+            Card:Destroy()
+        }
+        Cards = []
+        UltCards = []
+        CardActions = []
+
+        const Page = Pages[PageIndex]
+        Pro.Frame.Page.Text = Page.Name
+        for(const [i, Skill] of Page.Skills:entries()) {
+            const Card = (AssetUIs:WaitForChild("SkillContainer") as typeof ReplicatedStorage.Assets.UIs.SkillContainer):Clone()
+            -- A skill is its place on the page, which is also its number key
+            Card.Name = tostring(i)
+            Card.LayoutOrder = i
+            Card.TextLabel.Text = tostring(i)
+            Card.Holdable.Visible = Skill.Holdable
+            if(Skill.Label ~= nil) {
+                Card.Holdable.Text = Skill.Label
+                Card.Holdable.Visible = true
+            }
+            if(Skill.Outline) {
+                Card.UIStroke.Color = Skill.Outline
+                Card.UIStroke.Thickness = OUTLINE_THICKNESS
+            }
+            if(Skill.Ult > 0) {
+                Card.Holdable.Text = Skill.Label ?? "(Ult)"
+                Card.Holdable.Visible = true
+                Card.Frame.UIGradient.Color = Skill.Outline ? TintedFill(Skill.Outline) : UltGradient.Color
+                DrawUlt(Card, Skill.Ult, LookOf(Skill.Outline))
+            }
+            DrawCooldown(Card, CooldownProgress(PageIndex, i))
+            -- The same as pressing its number key, which Controller checks and sends as it does the
+            -- key: a Holdable one is held while the button is. A tap on touch is a press too
+            const Action = `Skill${i}` as ActionType
+            const Entry: CardAction = { Card: Card, Action: Action, Color: Card.TextLabel.TextColor3 }
+            CardActions:push(Entry)
+            if(Skill.Ult > 0) UltCards:push({ Card: Card, Need: Skill.Ult, Look: LookOf(Skill.Outline), Entry: Entry })
+            let Down = false
+            Card.TextButton.MouseButton1Down:Connect(function() {
+                Down = true
+                ActionPressed:Fire({ Action: Action, Down: true })
+            })
+            const Up = () => {
+                if(not Down) return
+                Down = false
+                ActionPressed:Fire({ Action: Action, Down: false })
+            }
+            Card.TextButton.MouseButton1Up:Connect(Up)
+            Card.TextButton.MouseLeave:Connect(Up)
+            Card.Parent = Skills
+            Cards:push(Card)
+        }
+        DrawArmed()
+    }
+
+    -- On touch screens, Roblox's thumbstick takes every touch that starts in its area (the bottom
+    -- left of the screen), so a card under it can't be pressed: the row (or column) moves right
+    -- until every card down by it is clear of it
+    const Touch = IsMobile()
+    let SkillsPosition = Skills.Position
+    let Shift = 0
+    let Thumbstick: GuiObject | nil = nil
+    const FindThumbstick = (): GuiObject | nil => {
+        if(Thumbstick and Thumbstick:IsDescendantOf(Players.LocalPlayer)) return Thumbstick
+        Thumbstick = nil
+        const TouchGui = Players.LocalPlayer:FindFirstChild("PlayerGui")?:FindFirstChild("TouchGui")
+        if(not TouchGui) return nil
+        for(const Name of THUMBSTICK_FRAMES) {
+            const Frame = TouchGui:FindFirstChild(Name, true)
+            if(Frame and Frame:IsA("GuiObject")) {
+                Thumbstick = Frame
+                return Frame
+            }
+        }
+        return nil
+    }
+    const PlaceSkills = () => {
+        const Stick = FindThumbstick()
+        let Wanted = 0
+        if(Stick) {
+            const StickRight = Stick.AbsolutePosition.X + Stick.AbsoluteSize.X + THUMBSTICK_MARGIN
+            for(const Card of Cards) {
+                const CardLeft = Card.AbsolutePosition.X - Shift
+                const CardBottom = Card.AbsolutePosition.Y + Card.AbsoluteSize.Y
+                if(CardBottom > Stick.AbsolutePosition.Y) Wanted = math.max(Wanted, math.ceil(StickRight - CardLeft))
+            }
+        }
+        if(Wanted == Shift) return
+        Shift = Wanted
+        Skills.Position = SkillsPosition + UDim2.fromOffset(Shift, 0)
+    }
+
+    -- On touch screens, the player's own layout (shared/UIs/MobileLayout): the cards and the bars
+    -- where they put them, as it changes too
+    const Defaults = ReadProDefaults(Skills, Pro.Frame.Page)
+    const ApplyLayout = () => {
+        const Layout = GetMobileSettings().Layout
+        PlaceSkillsLayout(Layout, Defaults, Skills, Pro.Frame.Page)
+        PlaceBars(Layout, Container)
+        SkillsPosition = Skills.Position
+        Shift = 0
+    }
+    const LayoutConnection = Touch ? MobileSettingsChanged:Connect(ApplyLayout) : nil
+    if(Touch) ApplyLayout()
+
+    const TurnPage = (By: number) => {
+        if(Pages.length == 0) return
+        -- Past any page still locked at the character's Health (PageLocked): the first page
+        -- never is, so this always stops
+        const Own = StateFor(Pro)?.Stats
+        const Health = Own?.Health ?? 0
+        let Next = PageIndex
+        for(_ = 1, Pages.length) {
+            Next = (Next - 1 + By) % Pages.length + 1
+            if(not PageLocked(Pages[Next], Health)) break
+        }
+        if(Next == PageIndex) return
+        PageIndex = Next
+        SetPageIndex(PageIndex)
+        ShowPage()
+        Pages[PageIndex].OnChange?.()
+    }
+
+    const Draw = () => {
+        -- Not the last character's state, still there until this one's first comes
+        const Own = StateFor(Pro)
+        if(not Own) return
+        const Stats = Own.Stats
+
+        if(Pages.length == 0) {
+            Pages = GetConfig(Own.Class, Own.Phase)?.Pages ?? []
+            ShowPage()
+        }
+
+        -- Where the bars go: they ease there every frame, below, as Stamina changes every server
+        -- step while running
+        ManaBar.Target = Ratio(Stats.Mana, Stats.MaxMana)
+        StaminaBar.Target = Ratio(Stats.Stamina, Stats.MaxStamina)
+        UltBar.Target = Ratio(Stats.Ult, Stats.MaxUlt)
+        for(const Entry of UltCards) {
+            Entry.Entry.Color = DrawUlt(Entry.Card, Entry.Need, Entry.Look)
+        }
+        if(UltCards.length > 0) DrawArmed()
+        Container.Attack.Text = `Att: ${Stats.ShownAttack}`
+        Container.Defense.Text = `Def: ${Stats.ShownDefense}`
+    }
+
+    const PageConnection = PageTurned:Connect(TurnPage)
+    const ArmedConnection = SkillArmed:Connect(function(Action: ActionType | nil) {
+        ArmedAction = Action
+        DrawArmed()
+    })
+
+    -- Every frame, so a cooldown and the bars run smoothly between the server's updates
+    const CooldownConnection = RunService.RenderStepped:Connect(function(Delta: number) {
+        if(Pro.Parent == nil) {
+            CooldownConnection:Disconnect()
+            return
+        }
+        const Alpha = 1 - math.exp(-BAR_EASE_RATE * Delta)
+        StepBar(ManaBar, Alpha)
+        StepBar(StaminaBar, Alpha)
+        StepBar(UltBar, Alpha)
+        if(Touch) PlaceSkills()
+        const Page = Pages[PageIndex]
+        if(not Page) return
+        for(const [i, Card] of Cards:entries()) {
+            DrawCooldown(Card, CooldownProgress(PageIndex, i))
+        }
+    })
+
+    Draw()
+    -- Open runs once per Pro, so the bars follow State from here
+    const Connection = StateChanged:Connect(function() {
+        if(Pro.Parent == nil) {
+            Connection:Disconnect()
+            PageConnection:Disconnect()
+            ArmedConnection:Disconnect()
+            LayoutConnection?:Disconnect()
+            return
+        }
+        Draw()
+    })
+}

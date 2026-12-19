@@ -1,0 +1,618 @@
+import { Clamp01, EaseOut, Smooth } from "../../Common/Math"
+
+-- XTFrisk's Rewrite (phase 2's Overwrite4, ABR's own, the user's), shared by the server (server/
+-- Skills/XTFrisk/Rewrite), which holds both, hits and throws, and every client (RewriteEffect),
+-- which shows it with R6 copies of the two (server/Core/StandIn's SnapshotStandIn), posed joint by
+-- joint as this says. Times are seconds from the punch landing. Places are in studs at scale 1,
+-- from the ground under the caster as he punched (Origin), facing the target: X right, Y up, Z
+-- back, so the target goes off toward -Z. A root's place is given from where it stands at its own
+-- height (each client adds that height, scaled). The story is the user's (2026-12-19), its staging
+-- redone the same day (no reused swings, every attack its own move):
+--   0 to Roll: his punch, held on the blow; to Stop: the target rolls off on its long axis, slower
+--   and slower until time stops with it hanging limp in the air, Roll studs off;
+--   Dash to Arrive: he blinks after it, left and right;
+--   then eight attacks (PLANS), each wound up, landed, held, then undone: he slams his RESET button
+--   and it all runs backwards. The first four are shown whole, the last four come in a rush;
+--   Attacks to ButtonOut: stillness, the target unhurt; then he slams OVERWRITE (Pressed);
+--   Ghosts: the seven after the first come back one by one as afterimages, each poised to strike;
+--   they strike one after another, faster and faster (GhostHitAt);
+--   Chamber to End: his own flying kick, held where it lands KICK_HOLD; then time runs again
+--   (Resume) and the target is sent flying.
+
+-- One joint turned in code: Turn in degrees about its parent's axes (+X swings a limb forward, +Z
+-- the right limbs out, -Z the left ones), Move in studs
+export type RewriteJoint = { Turn: Vector3, Move: Vector3 }
+-- By the part each moves: the R6 limbs and Head, and the knives' Handle2 (right) and Handle (left),
+-- whose blade goes on from the arm at -90 about X
+export type RewriteJoints = { [string]: RewriteJoint }
+-- One of them Cut seconds in: its root's place (from where it stands), its turn and its joints
+export type RewriteFrame = { At: Vector3, Turn: CFrame, Joints: RewriteJoints }
+
+export const XTFriskRewriteTimes = {
+    -- The punch held on the blow until Roll; time stops at Stop
+    Roll: 0.18,
+    Stop: 1.2,
+    -- His dash after it, a blink aside at each of Hops
+    Dash: 1.5,
+    Hops: [1.5, 1.64, 1.78],
+    Arrive: 1.92,
+    -- The eight attacks run from Arrive to Attacks (ATTACKS)
+    Attacks: 0,
+    -- His OVERWRITE button out at ButtonOut, his arm up from Press, down on it at Pressed
+    ButtonOut: 0,
+    Press: 0,
+    Pressed: 0,
+    -- The afterimages coming in from Ghosts, striking from Strike, gone from Fade to Faded
+    Ghosts: 0,
+    Strike: 0,
+    Fade: 0,
+    Faded: 0,
+    -- His kick wound up from Chamber, landing at Kick and held there; time runs again at Resume
+    -- (KICK_HOLD after), the target thrown
+    Chamber: 0,
+    Kick: 0,
+    Resume: 0,
+    -- The camera goes back to where it was; at End he is himself again
+    Return: 0,
+    End: 0,
+}
+const Times = XTFriskRewriteTimes
+
+-- Where the target is as the punch lands, and how far it rolls at most and at least (the server
+-- has it shorter with a wall in the way)
+export const TARGET_START = 3.2
+export const ROLL_MAX = 18
+export const ROLL_MIN = 6
+-- How many times round its roll goes, and how far round (radians) it is when it stops: its front up
+const ROLL_TURNS = 2
+const ROLL_REST = math.pi / 2
+-- How long it takes to go from on its feet to lying across the way it goes
+const ROLL_TIP = 0.14
+-- How sharply the roll slows: its distance is 1 - (1 - t)^ROLL_EASE of the way
+const ROLL_EASE = 2.4
+
+-- The ground under the target once it has stopped, Roll studs off
+export function TargetSpot(Roll: number): Vector3 {
+    return Vector3.new(0, 0, -(TARGET_START + Roll))
+}
+
+-- Poses ----------------------------------------------------------------------------------------
+
+type PoseSpec = { RA?: Vector3, LA?: Vector3, RL?: Vector3, LL?: Vector3, H?: Vector3, K?: number, Hips?: Vector3 }
+const V = Vector3.new
+-- K: how far both blades are turned from pointing forward to pointing on from the arm (90: all the
+-- way). Hips: both legs' tops moved, to crouch on R6's straight legs
+function MakePose(Spec: PoseSpec): RewriteJoints {
+    const Joint = (Turn: Vector3 | nil, Move: Vector3 | nil = nil): RewriteJoint => ({ Turn: Turn ?? Vector3.zero, Move: Move ?? Vector3.zero })
+    const Blade = V(-(Spec.K ?? 0), 0, 0)
+    return {
+        ["Right Arm"]: Joint(Spec.RA),
+        ["Left Arm"]: Joint(Spec.LA),
+        ["Right Leg"]: Joint(Spec.RL, Spec.Hips),
+        ["Left Leg"]: Joint(Spec.LL, Spec.Hips),
+        Head: Joint(Spec.H),
+        Handle2: Joint(Blade),
+        Handle: Joint(Blade),
+    }
+}
+
+function BlendPose(From: RewriteJoints, To: RewriteJoints, Alpha: number): RewriteJoints {
+    const Made: RewriteJoints = {}
+    for(const [Name, A] of pairs(From)) {
+        const B = To[Name] ?? A
+        Made[Name] = { Turn: A.Turn:Lerp(B.Turn, Alpha), Move: A.Move:Lerp(B.Move, Alpha) }
+    }
+    return Made
+}
+
+const STAND = MakePose({ RA: V(-6, 0, 10), LA: V(-6, 0, -10), RL: V(0, 0, 4), LL: V(0, 0, -4), H: V(-8, 0, 0) })
+const READY = MakePose({ RA: V(-40, 0, 25), LA: V(35, 0, -30), RL: V(-28, 0, 8), LL: V(38, 0, -6), H: V(8, 0, 0), K: 40 })
+const PUNCH = MakePose({ RA: V(112, 0, -8), LA: V(-55, 0, -25), RL: V(-40, 0, 6), LL: V(52, 0, -6), H: V(18, 0, 0) })
+const PUNCHED = MakePose({ RA: V(118, 0, 6), LA: V(-75, 0, -35), RL: V(-52, 0, 8), LL: V(58, 0, -6), H: V(22, 0, 0) })
+const BLINK = MakePose({ RA: V(-70, 0, 28), LA: V(-70, 0, -28), RL: V(-35, 0, 0), LL: V(70, 0, 0), H: V(35, 0, 0), K: 75 })
+-- His arm up over the button, then down on it
+const PRESS_UP = MakePose({ RA: V(205, 0, 14), LA: V(-25, 0, -30), RL: V(-22, 0, 8), LL: V(28, 0, -8), H: V(-18, 0, 0) })
+const PRESS_DOWN = MakePose({ RA: V(88, 0, -6), LA: V(-65, 0, -40), RL: V(-30, 0, 10), LL: V(58, 0, -8), H: V(10, 0, 0) })
+const ARMS_OPEN = MakePose({ RA: V(-12, 0, 42), LA: V(-12, 0, -42), RL: V(0, 0, 10), LL: V(0, 0, -10), H: V(6, 0, 0), K: 60 })
+
+-- The target's: limp, as it hangs; folded round a blow from over it; bent back by one from under
+-- it; swept aside, its limbs left behind; doubled over on its feet by his punch
+const LIMP = MakePose({ RA: V(212, 0, 22), LA: V(-48, 0, -18), RL: V(-18, 0, 4), LL: V(-42, 0, -8), H: V(42, 0, 0) })
+const FOLD = MakePose({ RA: V(112, 0, 24), LA: V(88, 0, -30), RL: V(82, 0, 8), LL: V(62, 0, -10), H: V(-42, 0, 0) })
+const ARCH = MakePose({ RA: V(250, 0, 35), LA: V(-88, 0, -40), RL: V(-62, 0, 14), LL: V(-78, 0, -16), H: V(58, 0, 0) })
+const SWEPT = MakePose({ RA: V(60, 0, -50), LA: V(40, 0, -95), RL: V(22, 0, -42), LL: V(-8, 0, -62), H: V(10, 0, 32) })
+const GUT = MakePose({ RA: V(78, 0, 18), LA: V(88, 0, -18), RL: V(38, 0, 8), LL: V(24, 0, -8), H: V(-40, 0, 0) })
+
+-- Moves ----------------------------------------------------------------------------------------
+
+type EaseName = "In" | "Out" | "Smooth" | "Linear"
+function Eased(Alpha: number, Ease: EaseName): number {
+    if(Ease == "In") return Alpha * Alpha * Alpha
+    if(Ease == "Out") return EaseOut(Alpha)
+    if(Ease == "Smooth") return Smooth(Alpha)
+    return Alpha
+}
+
+-- A pose of a move at T, eased into from the one before by Ease. At: from the target's spot, +Z
+-- the side he comes from; Turn: degrees, X his lean (- forward), Y his turn (+ to his left), Z his
+-- tilt; more than a whole turn is a flip or a spin
+type Key = { T: number, At: Vector3, Turn: Vector3, Pose: RewriteJoints, Ease: EaseName }
+type Move = { At: Vector3, Turn: Vector3, Pose: RewriteJoints }
+
+function SampleKeys(Keys: Key[], T: number): Move {
+    let From = Keys[1]
+    if(T <= From.T) return From
+    for(const To of Keys) {
+        if(T < To.T) {
+            const Alpha = Eased((T - From.T) / (To.T - From.T), To.Ease)
+            return { At: From.At:Lerp(To.At, Alpha), Turn: From.Turn:Lerp(To.Turn, Alpha), Pose: BlendPose(From.Pose, To.Pose, Alpha) }
+        }
+        From = To
+    }
+    return From
+}
+
+function TurnOf(Turn: Vector3): CFrame {
+    return CFrame.Angles(0, math.rad(Turn.Y), 0) * CFrame.Angles(math.rad(Turn.X), 0, 0) * CFrame.Angles(0, 0, math.rad(Turn.Z))
+}
+
+-- What lands: a cut (a line across the target, a cut left on it), a stab or a blow
+export type HitKind = "Cut" | "Stab" | "Blow"
+-- One of the eight. Rot: degrees round the target his side (+Z in Keys, Push and the camera's shot)
+-- is turned, + toward its head. Keys: T 0 to 1 coming in and striking, 1 the blow, to 2 through it.
+-- Poised: the T its afterimage hangs at before it strikes. Push, Tilt (degrees, about the world's
+-- axes) and Pose: what the blow does to the target. Line: the cut's slant across it, degrees.
+-- Wind, Hold, Press and Rewind: how long it takes to land, is held, is undone by his button, and
+-- runs back; Stuck: how long of Hold the two are locked on the blow before it goes through.
+-- Quick: he slaps the button in passing
+export type RewritePlan = {
+    Rot: number,
+    Keys: Key[],
+    Poised: number,
+    Push: Vector3,
+    Tilt: Vector3,
+    Pose: RewriteJoints,
+    Kind: HitKind,
+    Line: number,
+    Wind: number,
+    Hold: number,
+    Stuck: number,
+    Press: number,
+    Rewind: number,
+    Quick: boolean,
+}
+
+const OVERHEAD = MakePose({ RA: V(208, 0, 10), LA: V(208, 0, -10), RL: V(-25, 0, 6), LL: V(35, 0, -6), H: V(-12, 0, 0), K: 60 })
+const CHOP = MakePose({ RA: V(112, 0, -12), LA: V(112, 0, 12), RL: V(-12, 0, 8), LL: V(70, 0, -6), H: V(14, 0, 0), K: 85 })
+const CHOPPED = MakePose({ RA: V(62, 0, -14), LA: V(62, 0, 14), RL: V(-5, 0, 10), LL: V(92, 0, -6), H: V(24, 0, 0), K: 85 })
+const TUCK = MakePose({ RA: V(70, 0, 0), LA: V(70, 0, 0), RL: V(115, 0, 0), LL: V(105, 0, 0), H: V(-30, 0, 0), K: 20 })
+const DIVE = MakePose({ RA: V(195, 0, 18), LA: V(195, 0, -18), RL: V(35, 0, 22), LL: V(-35, 0, -22), H: V(-15, 0, 0), K: 90 })
+const IMPALE = MakePose({ RA: V(60, 0, -8), LA: V(60, 0, 8), RL: V(75, 0, 30), LL: V(20, 0, -35), H: V(5, 0, 0), K: 90 })
+const RUN_A = MakePose({ RA: V(-60, 0, 15), LA: V(50, 0, -15), RL: V(65, 0, 0), LL: V(-45, 0, 0), H: V(18, 0, 0), K: 50 })
+const RUN_B = MakePose({ RA: V(50, 0, 15), LA: V(-60, 0, -15), RL: V(-45, 0, 0), LL: V(65, 0, 0), H: V(18, 0, 0), K: 50 })
+const COILED = MakePose({ RA: V(40, 0, 55), LA: V(40, 0, -55), RL: V(118, 0, 6), LL: V(118, 0, -6), H: V(-25, 0, 0) })
+const DROPKICK = MakePose({ RA: V(-20, 0, 95), LA: V(-20, 0, -95), RL: V(4, 0, 0), LL: V(4, 0, 0), H: V(-35, 0, 0) })
+const CROUCH = MakePose({ RA: V(95, 0, 25), LA: V(95, 0, -25), RL: V(105, 0, 10), LL: V(-15, 0, -8), H: V(45, 0, 0), K: 20, Hips: V(0, 0.4, 0) })
+const RISING_KICK = MakePose({ RA: V(-75, 0, 30), LA: V(-75, 0, -30), RL: V(118, 0, 0), LL: V(25, 0, -8), H: V(-25, 0, 0) })
+const SPRINT_COIL = MakePose({ RA: V(-75, 0, -20), LA: V(60, 0, 30), RL: V(-40, 0, 5), LL: V(95, 0, -5), H: V(42, 0, 0), K: 80, Hips: V(0, 0.3, 0) })
+const SLICE = MakePose({ RA: V(70, 0, 60), LA: V(-70, 0, -25), RL: V(-50, 0, 0), LL: V(80, 0, 0), H: V(38, 0, 0), K: 90 })
+const SLICED = MakePose({ RA: V(65, 0, 100), LA: V(-60, 0, -40), RL: V(-38, 0, 12), LL: V(82, 0, -8), H: V(20, 0, 0), K: 90 })
+const WHIRL = MakePose({ RA: V(0, 0, 92), LA: V(0, 0, -92), RL: V(-25, 0, 8), LL: V(45, 0, -8), H: V(5, 0, 0), K: 90 })
+const CROSSED = MakePose({ RA: V(165, 0, -42), LA: V(165, 0, 42), RL: V(80, 0, 8), LL: V(-35, 0, -8), H: V(-10, 0, 0), K: 80 })
+const CROSS_CUT = MakePose({ RA: V(92, 0, 20), LA: V(92, 0, -20), RL: V(40, 0, 10), LL: V(-30, 0, -10), H: V(10, 0, 0), K: 90 })
+const CROSS_OPEN = MakePose({ RA: V(45, 0, 70), LA: V(45, 0, -70), RL: V(55, 0, 12), LL: V(-25, 0, -12), H: V(15, 0, 0), K: 90 })
+const DRAWN = MakePose({ RA: V(-80, 0, 12), LA: V(75, 0, 10), RL: V(-35, 0, 8), LL: V(62, 0, -5), H: V(15, 0, 0), K: 90 })
+const THRUST = MakePose({ RA: V(122, 0, -12), LA: V(-55, 0, -35), RL: V(-55, 0, 6), LL: V(85, 0, -5), H: V(25, 0, 0), K: 90 })
+
+const PLANS: RewritePlan[] = [
+    -- Both knives brought down from over his head
+    {
+        Rot: 0, Poised: 0.8, Kind: "Cut", Line: 78, Quick: false,
+        Keys: [
+            { T: 0, At: V(0, -0.2, 4), Turn: V(-12, 0, 0), Pose: READY, Ease: "Linear" },
+            { T: 0.5, At: V(0, 0.1, 4.4), Turn: V(22, 0, 0), Pose: OVERHEAD, Ease: "Out" },
+            { T: 0.84, At: V(0, 0.2, 4.5), Turn: V(28, 0, 0), Pose: OVERHEAD, Ease: "Smooth" },
+            { T: 1, At: V(0, -0.35, 2.7), Turn: V(-30, 0, 0), Pose: CHOP, Ease: "In" },
+            { T: 2, At: V(0, -0.7, 2.4), Turn: V(-48, 0, 0), Pose: CHOPPED, Ease: "Out" },
+        ],
+        Push: V(0, -0.9, -0.2), Tilt: V(0, 0, 0), Pose: FOLD,
+        Wind: 0.72, Hold: 0.4, Stuck: 0.12, Press: 0.52, Rewind: 0.36,
+    },
+    -- Out of the air from behind, a flip down onto it, both blades driving it to the ground
+    {
+        Rot: 180, Poised: 0.8, Kind: "Stab", Line: 0, Quick: false,
+        Keys: [
+            { T: 0, At: V(0, 6.8, 5), Turn: V(0, 0, 0), Pose: TUCK, Ease: "Linear" },
+            { T: 0.55, At: V(0, 7, 2.2), Turn: V(-320, 0, 0), Pose: TUCK, Ease: "Linear" },
+            { T: 0.8, At: V(0, 6.5, 1.4), Turn: V(-350, 0, 0), Pose: DIVE, Ease: "Out" },
+            { T: 1, At: V(0, 2.9, 0.9), Turn: V(-385, 0, 0), Pose: IMPALE, Ease: "In" },
+            { T: 2, At: V(0, 1, 0.9), Turn: V(-395, 0, 0), Pose: IMPALE, Ease: "Out" },
+        ],
+        Push: V(0, -1.9, 0), Tilt: V(0, 0, 0), Pose: FOLD,
+        Wind: 0.74, Hold: 0.42, Stuck: 0.06, Press: 0.42, Rewind: 0.3,
+    },
+    -- A run and a drop kick, the target carried off before his feet
+    {
+        Rot: -35, Poised: 0.8, Kind: "Blow", Line: 0, Quick: false,
+        Keys: [
+            { T: 0, At: V(0, -0.2, 11), Turn: V(-22, 0, 0), Pose: RUN_A, Ease: "Linear" },
+            { T: 0.28, At: V(0, 0, 8.6), Turn: V(-22, 0, 0), Pose: RUN_B, Ease: "Linear" },
+            { T: 0.52, At: V(0, 0.1, 6.6), Turn: V(-8, 0, 0), Pose: RUN_A, Ease: "Linear" },
+            { T: 0.84, At: V(0, 1.5, 4.8), Turn: V(62, 0, 0), Pose: COILED, Ease: "Out" },
+            { T: 1, At: V(0, 0.55, 3.3), Turn: V(82, 0, 0), Pose: DROPKICK, Ease: "In" },
+            { T: 2, At: V(0, 0.5, 2.1), Turn: V(88, 0, 0), Pose: DROPKICK, Ease: "Out" },
+        ],
+        Push: V(0, 0.3, -3.4), Tilt: V(-15, 25, 0), Pose: SWEPT,
+        Wind: 0.6, Hold: 0.34, Stuck: 0.1, Press: 0.32, Rewind: 0.22,
+    },
+    -- Down under it, and a kick straight up
+    {
+        Rot: 150, Poised: 0.6, Kind: "Blow", Line: 0, Quick: false,
+        Keys: [
+            { T: 0, At: V(0, -0.2, 4.2), Turn: V(-15, 0, 0), Pose: READY, Ease: "Linear" },
+            { T: 0.6, At: V(0, -1.1, 2.4), Turn: V(-45, 0, 0), Pose: CROUCH, Ease: "Out" },
+            { T: 1, At: V(0, -1.25, 1.35), Turn: V(58, 0, 0), Pose: RISING_KICK, Ease: "In" },
+            { T: 2, At: V(0, 0.3, 1.2), Turn: V(72, 0, 0), Pose: RISING_KICK, Ease: "Out" },
+        ],
+        Push: V(0, 2.6, -0.3), Tilt: V(0, 0, 14), Pose: ARCH,
+        Wind: 0.46, Hold: 0.3, Stuck: 0.08, Press: 0.24, Rewind: 0.17,
+    },
+    -- Through it at a dash, one long cut
+    {
+        Rot: 195, Poised: 0.6, Kind: "Cut", Line: 12, Quick: true,
+        Keys: [
+            { T: 0, At: V(0, -0.3, 8.6), Turn: V(-25, 0, 0), Pose: READY, Ease: "Linear" },
+            { T: 0.6, At: V(0, -0.7, 9), Turn: V(-40, -25, 0), Pose: SPRINT_COIL, Ease: "Out" },
+            { T: 1, At: V(0, -0.4, 0.8), Turn: V(-48, 0, 0), Pose: SLICE, Ease: "In" },
+            { T: 1.3, At: V(0, -0.6, -4.6), Turn: V(-28, 25, 0), Pose: SLICED, Ease: "Out" },
+            { T: 2, At: V(0, -0.65, -5.2), Turn: V(-25, 30, 0), Pose: SLICED, Ease: "Out" },
+        ],
+        Push: V(0, 0.6, -0.8), Tilt: V(-35, 0, -10), Pose: ARCH,
+        Wind: 0.38, Hold: 0.24, Stuck: 0.03, Press: 0.1, Rewind: 0.13,
+    },
+    -- Spinning through it, both arms out
+    {
+        Rot: 55, Poised: 0.55, Kind: "Cut", Line: -20, Quick: true,
+        Keys: [
+            { T: 0, At: V(0, -0.2, 7), Turn: V(-10, -40, 0), Pose: READY, Ease: "Linear" },
+            { T: 0.55, At: V(0, -0.4, 7.4), Turn: V(-12, -85, 0), Pose: WHIRL, Ease: "Out" },
+            { T: 1, At: V(0, 0.1, 1.2), Turn: V(-12, 250, 0), Pose: WHIRL, Ease: "In" },
+            { T: 1.4, At: V(0, -0.2, -4), Turn: V(-14, 380, 0), Pose: WHIRL, Ease: "Out" },
+            { T: 2, At: V(0, -0.3, -4.6), Turn: V(-16, 395, 0), Pose: SLICED, Ease: "Out" },
+        ],
+        Push: V(0, 0.2, -1), Tilt: V(0, 40, 0), Pose: SWEPT,
+        Wind: 0.32, Hold: 0.2, Stuck: 0.03, Press: 0.07, Rewind: 0.1,
+    },
+    -- A leap in and a cross cut opened over it
+    {
+        Rot: 0, Poised: 0.5, Kind: "Cut", Line: 45, Quick: true,
+        Keys: [
+            { T: 0, At: V(0, 1.5, 6.2), Turn: V(0, 0, 0), Pose: RUN_A, Ease: "Linear" },
+            { T: 0.5, At: V(0, 3.4, 4.6), Turn: V(20, 0, 0), Pose: CROSSED, Ease: "Out" },
+            { T: 1, At: V(0, 0.9, 2.7), Turn: V(-30, 0, 0), Pose: CROSS_CUT, Ease: "In" },
+            { T: 2, At: V(0, 0.1, 2.5), Turn: V(-38, 0, 0), Pose: CROSS_OPEN, Ease: "Out" },
+        ],
+        Push: V(0, -0.8, -0.5), Tilt: V(0, -12, 0), Pose: FOLD,
+        Wind: 0.28, Hold: 0.18, Stuck: 0.04, Press: 0.05, Rewind: 0.08,
+    },
+    -- A lunge, his blade run through it
+    {
+        Rot: 22, Poised: 0.5, Kind: "Stab", Line: 0, Quick: true,
+        Keys: [
+            { T: 0, At: V(0, -0.4, 7.4), Turn: V(-10, -30, 0), Pose: READY, Ease: "Linear" },
+            { T: 0.5, At: V(0, -0.55, 7.8), Turn: V(-12, -50, 0), Pose: DRAWN, Ease: "Out" },
+            { T: 1, At: V(0, -0.45, 3.2), Turn: V(-28, 12, 0), Pose: THRUST, Ease: "In" },
+            { T: 2, At: V(0, -0.5, 2.6), Turn: V(-32, 14, 0), Pose: THRUST, Ease: "Out" },
+        ],
+        Push: V(0, 0.3, -1.6), Tilt: V(-20, 10, 0), Pose: FOLD,
+        Wind: 0.28, Hold: 0.24, Stuck: 0.05, Press: 0.07, Rewind: 0.12,
+    },
+]
+
+-- One of the eight as it plays: when it starts, lands (Hit), is let go of for the button (Button),
+-- is undone (Reset: his hand on it) and starts running back (Back), and how long it all takes
+export type RewriteAttack = { Index: number, Plan: RewritePlan, Start: number, Length: number, Hit: number, Button: number, Reset: number, Back: number }
+-- How far through Press his hand comes down
+const PRESS_DOWN_AT = 0.58
+function MakeAttacks(): RewriteAttack[] {
+    const Made: RewriteAttack[] = []
+    let Start = Times.Arrive
+    for(const [i, Plan] of PLANS:entries()) {
+        const Button = Start + Plan.Wind + Plan.Hold
+        const Back = Button + Plan.Press
+        const Length = Plan.Wind + Plan.Hold + Plan.Press + Plan.Rewind
+        Made:push({ Index: i, Plan: Plan, Start: Start, Length: Length, Hit: Start + Plan.Wind, Button: Button, Reset: Button + Plan.Press * PRESS_DOWN_AT, Back: Back })
+        Start += Length
+    }
+    Times.Attacks = Start
+    return Made
+}
+export const ATTACKS = MakeAttacks()
+-- How many come back as afterimages: all but the first
+export const GHOST_COUNT = ATTACKS.length - 1
+
+-- The user's: the kick lands, and the one kicked is sent off this long after
+export const KICK_HOLD = 0.5
+-- Each afterimage this long after the one before; their blows, from Strike, closer and closer
+const GHOST_IN = 0.085
+const GHOST_HITS = [0.2, 0.5, 0.76, 0.97, 1.12, 1.23, 1.32]
+-- How long one takes from poised to its blow, and to go through it after
+const GHOST_STRIKE = 0.13
+const GHOST_THROUGH = 0.2
+Times.ButtonOut = Times.Attacks + 0.6
+Times.Press = Times.ButtonOut + 0.15
+Times.Pressed = Times.Press + 0.6
+Times.Ghosts = Times.Pressed + 0.2
+Times.Strike = Times.Ghosts + GHOST_IN * GHOST_COUNT + 0.35
+-- Gone as soon as the last has landed: piled up on the target they hid what they did to it
+Times.Fade = Times.Strike + GHOST_HITS[GHOST_COUNT] + 0.14
+Times.Faded = Times.Fade + 0.25
+Times.Chamber = Times.Faded + 0.3
+Times.Kick = Times.Chamber + 0.7
+Times.Resume = Times.Kick + KICK_HOLD
+-- The camera after the one sent flying this long
+Times.Return = Times.Resume + 0.9
+Times.End = Times.Return + 0.5
+
+-- When the Index-th afterimage (from 1: the second attack's) comes in, and lands
+export function GhostInAt(Index: number): number {
+    return Times.Ghosts + GHOST_IN * (Index - 1)
+}
+export function GhostHitAt(Index: number): number {
+    return Times.Strike + GHOST_HITS[Index]
+}
+
+-- The attack under way Cut seconds in, nil before the first and after the last
+export function AttackAt(Cut: number): RewriteAttack | nil {
+    if(Cut < Times.Arrive) return nil
+    for(const Attack of ATTACKS) {
+        if(Cut < Attack.Start + Attack.Length) return Attack
+    }
+    return nil
+}
+
+-- Whether his RESET button is out Cut seconds in, and for which attack
+export function ResetButtonOut(Cut: number): RewriteAttack | nil {
+    const Attack = AttackAt(Cut)
+    return Attack and Cut >= Attack.Button and Cut < Attack.Back + 0.1 ? Attack : nil
+}
+
+-- A place round the target as Plan's Keys have it, from Origin
+export function AroundTarget(Plan: RewritePlan, At: Vector3, Roll: number): Vector3 {
+    return TargetSpot(Roll) + CFrame.Angles(0, math.rad(Plan.Rot), 0):VectorToWorldSpace(At)
+}
+
+-- Where Plan's move is Since seconds after it starts, as its Keys' T: locked on the blow for Stuck,
+-- then through it
+function MoveTime(Plan: RewritePlan, Since: number): number {
+    if(Since < Plan.Wind) return math.max(Since, 0) / Plan.Wind
+    const Through = Since - Plan.Wind - Plan.Stuck
+    return 1 + Clamp01(Through / (Plan.Hold - Plan.Stuck))
+}
+
+-- The same for a whole attack: forward, then, undone, back to its start
+function AttackSince(Attack: RewriteAttack, Cut: number): number {
+    const Plan = Attack.Plan
+    const Full = Plan.Wind + Plan.Hold
+    if(Cut < Attack.Back) return math.min(Cut - Attack.Start, Full)
+    return Full * (1 - Smooth((Cut - Attack.Back) / Plan.Rewind))
+}
+
+function FrameOf(Plan: RewritePlan, Made: Move, Roll: number): RewriteFrame {
+    return { At: AroundTarget(Plan, Made.At, Roll), Turn: CFrame.Angles(0, math.rad(Plan.Rot), 0) * TurnOf(Made.Turn), Joints: Made.Pose }
+}
+
+-- Pressing a button, Share (0 to 1) of the way: his arm up, then down on it and held
+function PressMove(At: Vector3, Yaw: number, Share: number): Move {
+    const Keys: Key[] = [
+        { T: 0, At: At, Turn: V(0, Yaw, 0), Pose: READY, Ease: "Linear" },
+        { T: PRESS_DOWN_AT * 0.62, At: At + V(0, 0.1, 0), Turn: V(12, Yaw, 0), Pose: PRESS_UP, Ease: "Out" },
+        { T: PRESS_DOWN_AT, At: At + V(0, -0.35, 0), Turn: V(-30, Yaw, 0), Pose: PRESS_DOWN, Ease: "In" },
+        { T: 1, At: At + V(0, -0.4, 0), Turn: V(-32, Yaw, 0), Pose: PRESS_DOWN, Ease: "Linear" },
+    ]
+    return SampleKeys(Keys, Share)
+}
+
+-- Where he presses RESET after one shown whole: back from the target, side on to it
+const PRESS_AT = V(0, 0, 5.4)
+function PressYaw(Attack: RewriteAttack): number {
+    return Attack.Index % 2 == 1 ? -70 : 70
+}
+
+-- Degrees brought to -180..180, for a turn blended out of after a whole flip
+function Unwound(Degrees: number): number {
+    return (Degrees + 180) % 360 - 180
+}
+
+function AttackFrame(Attack: RewriteAttack, Roll: number, Cut: number): RewriteFrame {
+    const Plan = Attack.Plan
+    const Made = SampleKeys(Plan.Keys, MoveTime(Plan, AttackSince(Attack, Cut)))
+    if(Cut < Attack.Button) return FrameOf(Plan, Made, Roll)
+    if(Plan.Quick) {
+        -- His left hand down on it where he ended up
+        const Share = Clamp01((Cut - Attack.Button) / (Attack.Reset - Attack.Button))
+        const Out = Cut < Attack.Back ? 1 : 1 - Smooth((Cut - Attack.Back) / (Plan.Rewind * 0.5))
+        const Slap: RewriteJoints = {}
+        for(const [Name, Joint] of pairs(Made.Pose)) Slap[Name] = Joint
+        const Hand = V(170, 0, -10):Lerp(V(70, 0, 5), Share * Share)
+        Slap["Left Arm"] = { Turn: Made.Pose["Left Arm"].Turn:Lerp(Hand, Out), Move: Vector3.zero }
+        return FrameOf(Plan, { At: Made.At, Turn: Made.Turn, Pose: Slap }, Roll)
+    }
+    const Pressing = PressMove(PRESS_AT, PressYaw(Attack), Clamp01((Cut - Attack.Button) / Plan.Press))
+    if(Cut < Attack.Back) return FrameOf(Plan, Pressing, Roll)
+    -- Drawn back into the move as it runs backwards
+    const Into = Smooth((Cut - Attack.Back) / (Plan.Rewind * 0.35))
+    const Turn = Into < 1 ? V(Unwound(Made.Turn.X), Made.Turn.Y, Made.Turn.Z) : Made.Turn
+    return FrameOf(Plan, { At: Pressing.At:Lerp(Made.At, Into), Turn: Pressing.Turn:Lerp(Turn, Into), Pose: BlendPose(Pressing.Pose, Made.Pose, Into) }, Roll)
+}
+
+-- His dash: set aside at each hop, and how much of the way each takes him
+const HOP_SIDES = [-3.6, 3.2, 0]
+const HOP_ALONG = [0.34, 0.68, 1]
+
+-- Where he stands for OVERWRITE, clear of every afterimage, and where his kick leaves him (the
+-- server too)
+const OVERWRITE_AT = V(0, 0, 10.5)
+export function KickSpot(Roll: number): Vector3 {
+    return TargetSpot(Roll) + V(0, 0, 3)
+}
+const KICK_WIND = MakePose({ RA: V(-55, 0, 20), LA: V(60, 0, -25), RL: V(-48, 0, 8), LL: V(98, 0, -6), H: V(38, 0, 0), K: 40, Hips: V(0, 0.35, 0) })
+const KICK_LEAP = MakePose({ RA: V(60, 0, 30), LA: V(-50, 0, -40), RL: V(112, 0, 0), LL: V(75, 0, -5), H: V(5, 0, 0), K: 40 })
+const FLYING_KICK = MakePose({ RA: V(-45, 0, 55), LA: V(50, 0, -70), RL: V(62, 0, 0), LL: V(112, 0, -10), H: V(-28, 0, 0), K: 40 })
+const KICK_LAND = MakePose({ RA: V(-35, 0, 50), LA: V(45, 0, -45), RL: V(78, 0, 10), LL: V(-35, 0, -10), H: V(15, 0, 0), K: 60, Hips: V(0, 0.2, 0) })
+-- From Chamber to the blow (T 0 to 1), and on from Resume (KICK_AFTER seconds a T)
+const KICK_AFTER = 0.5
+const KICK_KEYS: Key[] = [
+    { T: 0, At: OVERWRITE_AT, Turn: V(0, 0, 0), Pose: ARMS_OPEN, Ease: "Linear" },
+    { T: 0.4, At: V(0, -0.75, 10.9), Turn: V(-36, 0, 0), Pose: KICK_WIND, Ease: "Out" },
+    { T: 0.68, At: V(0, -0.85, 11), Turn: V(-40, 0, 0), Pose: KICK_WIND, Ease: "Linear" },
+    { T: 0.86, At: V(0, 1.1, 6.4), Turn: V(5, 0, 0), Pose: KICK_LEAP, Ease: "Linear" },
+    { T: 1, At: V(0, 1.05, 3.1), Turn: V(32, 0, 0), Pose: FLYING_KICK, Ease: "In" },
+    { T: 1.3, At: V(0, 0.8, 1.6), Turn: V(26, 0, 0), Pose: FLYING_KICK, Ease: "Out" },
+    { T: 1.62, At: V(0, -0.5, 2.4), Turn: V(-22, 0, 0), Pose: KICK_LAND, Ease: "In" },
+    { T: 2.1, At: V(0, -0.45, 3), Turn: V(-18, 0, 0), Pose: KICK_LAND, Ease: "Out" },
+    { T: 2.8, At: V(0, 0, 3), Turn: V(0, 0, 0), Pose: STAND, Ease: "Smooth" },
+]
+-- His hand up and down on OVERWRITE, from Press (0) to Pressed (1)
+const OVERWRITE_KEYS: Key[] = [
+    { T: 0, At: OVERWRITE_AT, Turn: V(0, 0, 0), Pose: READY, Ease: "Linear" },
+    { T: 0.45, At: OVERWRITE_AT, Turn: V(16, 0, 0), Pose: PRESS_UP, Ease: "Out" },
+    { T: 0.86, At: OVERWRITE_AT, Turn: V(20, 0, 0), Pose: PRESS_UP, Ease: "Linear" },
+    { T: 1, At: OVERWRITE_AT + V(0, -0.4, 0), Turn: V(-32, 0, 0), Pose: PRESS_DOWN, Ease: "In" },
+]
+
+-- How he is Cut seconds in, the target having rolled Roll studs
+export function CasterRewrite(Cut: number, Roll: number): RewriteFrame {
+    const Spot = TargetSpot(Roll)
+    if(Cut < Times.Dash) {
+        -- The blow, then its follow-through slowing with the world, and him straightening up
+        const Through = EaseOut((Cut - Times.Roll) / (Times.Stop - Times.Roll))
+        const Up = Smooth((Cut - Times.Stop + 0.2) / (Times.Dash - Times.Stop))
+        const Pose = BlendPose(BlendPose(PUNCH, PUNCHED, Through), READY, Up)
+        return { At: V(0, -0.3, -0.9 - 0.5 * Through), Turn: TurnOf(V(-24 - 10 * Through + 12 * Up, 18, 0)), Joints: Pose }
+    }
+    if(Cut < Times.Arrive) {
+        let Hop = 1
+        for(const [i, At] of Times.Hops:entries()) {
+            if(Cut >= At) Hop = i
+        }
+        const From = V(0, -0.5, -1.4)
+        const To = Spot + V(0, -0.5, 4.6)
+        -- Still sliding on a little after each blink
+        const Slide = math.max(0, 1.4 - (Cut - Times.Hops[Hop]) * 14)
+        return { At: From:Lerp(To, HOP_ALONG[Hop]) + V(HOP_SIDES[Hop], 0, Slide), Turn: TurnOf(V(-38, 0, HOP_SIDES[Hop] * 4)), Joints: BLINK }
+    }
+    const Attack = AttackAt(Cut)
+    if(Attack) return AttackFrame(Attack, Roll, Cut)
+    const Stand = Spot + OVERWRITE_AT
+    if(Cut < Times.Press) {
+        -- Still, then setting himself as the button comes out
+        const Up = Smooth((Cut - Times.ButtonOut) / 0.15)
+        return { At: Stand, Turn: CFrame.identity, Joints: BlendPose(STAND, READY, Up) }
+    }
+    if(Cut < Times.Ghosts) {
+        const Made = SampleKeys(OVERWRITE_KEYS, (Cut - Times.Press) / (Times.Pressed - Times.Press))
+        return { At: Spot + Made.At, Turn: TurnOf(Made.Turn), Joints: Made.Pose }
+    }
+    if(Cut < Times.Chamber) {
+        const Open = Smooth((Cut - Times.Ghosts) / 0.45)
+        return { At: Stand + V(0, -0.4 * (1 - Open), 0), Turn: TurnOf(V(-32 * (1 - Open), 0, 0)), Joints: BlendPose(PRESS_DOWN, ARMS_OPEN, Open) }
+    }
+    let T = 1
+    if(Cut < Times.Kick) {
+        T = (Cut - Times.Chamber) / (Times.Kick - Times.Chamber)
+    } elseif(Cut >= Times.Resume) {
+        T = 1 + (Cut - Times.Resume) / KICK_AFTER
+    }
+    const Made = SampleKeys(KICK_KEYS, T)
+    return { At: Spot + Made.At, Turn: TurnOf(Made.Turn), Joints: Made.Pose }
+}
+
+-- The Index-th afterimage Cut seconds in, nil when it isn't there: hanging poised, then through
+-- its own attack's blow
+export function GhostRewrite(Index: number, Cut: number, Roll: number): RewriteFrame | nil {
+    if(Cut < GhostInAt(Index) or Cut >= Times.Faded) return nil
+    const Plan = ATTACKS[Index + 1].Plan
+    const Since = Cut - GhostHitAt(Index)
+    let T = Plan.Poised
+    if(Since >= 0) {
+        T = 1 + Clamp01(Since / GHOST_THROUGH)
+    } elseif(Since > -GHOST_STRIKE) {
+        T = Plan.Poised + (1 - Plan.Poised) * (1 + Since / GHOST_STRIKE)
+    }
+    return FrameOf(Plan, SampleKeys(Plan.Keys, T), Roll)
+}
+
+-- How far the afterimages have faded (0 to 1)
+export function GhostFade(Cut: number): number {
+    return Clamp01((Cut - Times.Fade) / (Times.Faded - Times.Fade))
+}
+
+-- The target ------------------------------------------------------------------------------------
+
+-- Lying on the air across the way it goes (its head to his right, its front to him), rolled Spin
+-- about its long axis the way it goes (its top going ahead); Tip (0 to 1) of the way from on its
+-- feet facing him
+function Lying(Spin: number, Tip: number): CFrame {
+    return CFrame.Angles(-Spin, 0, 0) * CFrame.Angles(0, 0, -math.pi / 2 * Tip) * CFrame.Angles(0, math.pi, 0)
+}
+-- Its head a little lower than its feet
+const HANG = CFrame.Angles(0, 0, math.rad(-9))
+const RESTING = HANG * Lying(ROLL_TURNS * 2 * math.pi + ROLL_REST, 1)
+
+-- How a blow has it: moved and turned (degrees about the world's axes) from where it hangs
+type Struck = { At: Vector3, Tilt: Vector3, Pose: RewriteJoints }
+const UNHURT: Struck = { At: Vector3.zero, Tilt: Vector3.zero, Pose: LIMP }
+function BlendStruck(From: Struck, To: Struck, Alpha: number): Struck {
+    return { At: From.At:Lerp(To.At, Alpha), Tilt: From.Tilt:Lerp(To.Tilt, Alpha), Pose: BlendPose(From.Pose, To.Pose, Alpha) }
+}
+function StruckBy(Plan: RewritePlan, Share: number): Struck {
+    return { At: CFrame.Angles(0, math.rad(Plan.Rot), 0):VectorToWorldSpace(Plan.Push) * Share, Tilt: Plan.Tilt * Share, Pose: Plan.Pose }
+}
+function StruckFrame(Hit: Struck, Roll: number): RewriteFrame {
+    const Tilt = CFrame.Angles(math.rad(Hit.Tilt.X), math.rad(Hit.Tilt.Y), math.rad(Hit.Tilt.Z))
+    return { At: TargetSpot(Roll) + Hit.At, Turn: Tilt * RESTING, Joints: Hit.Pose }
+}
+
+-- How far a blow has gone into it, Since seconds after it lands: its body giving a little at once,
+-- locked there for Stuck, then thrown the rest of the way
+function Given(Since: number, Stuck: number): number {
+    if(Since <= 0) return 0
+    if(Since < Stuck) return 0.35 * EaseOut(Since / 0.03)
+    return 0.35 + 0.65 * EaseOut((Since - Stuck) / 0.16)
+}
+
+const KICKED: Struck = { At: V(0, 0.15, -0.8), Tilt: V(-18, 0, 0), Pose: SWEPT }
+
+-- How the target is Cut seconds in: punched, rolling off, hanging in the air, struck and undone;
+-- the server lets it go at Resume
+export function TargetRewrite(Cut: number, Roll: number): RewriteFrame {
+    if(Cut < Times.Roll) {
+        const In = EaseOut(Cut / 0.04)
+        return { At: V(0, 0.15 * In, -(TARGET_START + 0.35 * In)), Turn: CFrame.Angles(0, math.pi, 0) * CFrame.Angles(math.rad(-34) * In, 0, 0), Joints: BlendPose(STAND, GUT, In) }
+    }
+    if(Cut < Times.Stop) {
+        const Along = Clamp01((Cut - Times.Roll) / (Times.Stop - Times.Roll))
+        const Rolled = 1 - (1 - Along) ^ ROLL_EASE
+        const Tip = Smooth((Cut - Times.Roll) / ROLL_TIP)
+        const At = V(0, 0.15 + 0.7 * math.sin(Along * math.pi) - 0.15 * Along, -(TARGET_START + 0.35 + (Roll - 0.35) * Rolled))
+        const Hang = CFrame.identity:Lerp(HANG, Rolled)
+        return { At: At, Turn: Hang * Lying((ROLL_TURNS * 2 * math.pi + ROLL_REST) * Rolled, Tip), Joints: BlendPose(GUT, LIMP, Smooth(Along * 1.4)) }
+    }
+    if(Cut >= Times.Kick) return StruckFrame(BlendStruck(UNHURT, KICKED, Given(Cut - Times.Kick, 0.1)), Roll)
+    const Attack = AttackAt(Cut)
+    if(Attack) {
+        const Plan = Attack.Plan
+        const Share = Given(AttackSince(Attack, Cut) - Plan.Wind, Plan.Stuck)
+        return StruckFrame(BlendStruck(UNHURT, StruckBy(Plan, 1), Share), Roll)
+    }
+    -- The afterimages' blows, each throwing it out of the last one's
+    let Now = UNHURT
+    for(i = 1, GHOST_COUNT) {
+        const Since = Cut - GhostHitAt(i)
+        if(Since < 0) break
+        Now = BlendStruck(Now, StruckBy(ATTACKS[i + 1].Plan, 0.6), EaseOut(Since / 0.09))
+    }
+    if(Cut >= Times.Faded) Now = BlendStruck(Now, UNHURT, Smooth((Cut - Times.Faded) / 0.6))
+    return StruckFrame(Now, Roll)
+}

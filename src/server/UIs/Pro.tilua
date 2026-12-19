@@ -1,0 +1,23 @@
+import { AssetUIs } from "../../shared/Common/AssetFolders"
+
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- Class and Phase are the character's it is for: the client waits for that class's state, in
+-- that phase, before it opens anything by it (shared/State/ClientState's StateFor). A change
+-- of phase is a new Pro, which the client starts over from
+export function StartPro(Player: Player, Class: string, Phase: number = 1) {
+    const PlayerGui = Player:WaitForChild("PlayerGui")
+    ClosePro(Player)
+
+    const Menu = (AssetUIs:WaitForChild("Pro") as typeof ReplicatedStorage.Assets.UIs.Pro):Clone()
+    Menu.ResetOnSpawn = false
+    -- Main.client opens it once this many have reached the client
+    Menu:SetAttribute("Descendants", Menu:GetDescendants().length)
+    Menu:SetAttribute("Class", Class)
+    Menu:SetAttribute("Phase", Phase)
+    Menu.Parent = PlayerGui
+}
+
+export function ClosePro(Player: Player) {
+    Player:FindFirstChild("PlayerGui")?:FindFirstChild("Pro")?:Destroy()
+}

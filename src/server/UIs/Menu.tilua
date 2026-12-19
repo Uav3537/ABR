@@ -1,0 +1,27 @@
+import { AssetUIs } from "../../shared/Common/AssetFolders"
+
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+export function StartMenu(Player: Player) {
+    const PlayerGui = Player:WaitForChild("PlayerGui")
+    CloseMenu(Player)
+
+    const Menu = (AssetUIs:WaitForChild("Menu") as typeof ReplicatedStorage.Assets.UIs.Menu):Clone()
+    Menu.ResetOnSpawn = false
+    -- Main.client opens it once this many have reached the client
+    Menu:SetAttribute("Descendants", Menu:GetDescendants().length)
+    Menu.Parent = PlayerGui
+}
+
+export function CloseMenu(Player: Player) {
+    Player:FindFirstChild("PlayerGui")?:FindFirstChild("Menu")?:Destroy()
+}
+
+-- Takes the Menu there now away after Delay, so its white can fade off the new
+-- character first (shared/UIs/MenuModule, Select); the client drops its own copy then too
+export function CloseMenuAfter(Player: Player, Delay: number) {
+    const Menu = Player:FindFirstChild("PlayerGui")?:FindFirstChild("Menu")
+    task.delay(Delay, function() {
+        Menu?:Destroy()
+    })
+}

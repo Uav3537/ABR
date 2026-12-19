@@ -1,0 +1,174 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { CheckGuard } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { HoldBody } from "../../Core/Cutscene"
+import { PlayAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { MapParams } from "../GTGaster/Normal"
+import { XTFriskAnimation, XTFriskSound } from "./Animations"
+import { FindInBall, FlatFacing, HoldBefore, OWN_SCALE } from "./Catch"
+
+-- XTFrisk's DownSlam (Normal, his first skill): a grab. He reaches out where he stands, and
+-- GRAB_AT after the press takes hold of one in the ball before him:
+--   missed, or blocked, he is left open until MISS_TIME after;
+--   caught: both held where they are (the animations carry the bodies, not the roots), the one
+--   caught is thrown over him onto the ground behind him at SLAM_AT, cut at each of SLASHES, and
+--   sent off behind him by the last.
+-- Hit meanwhile, it is all called off and the one caught let go. Times, places, damage and throw
+-- are the original's, seen live (observed/XTFrisk/DownSlam). Who it takes and what stops it are
+-- the user's (2026-12-18): one only, the locked one first, as a swing; a block holds against it as
+-- against a swing, but never perfectly (so it is not Melee); one with Dodge left is caught, cut and thrown all the same, the
+-- cuts coming off their Dodge
+
+-- From the press, in seconds
+const GRAB_AT = 0.4
+-- The ball it grabs in: its radius, centred this far before his root
+export const GRAB_RADIUS = 5
+export const GRAB_FORWARD = 5
+-- The one caught is put this far before him, facing him
+const HOLD_AT = 4
+-- He reaches out slowly, then goes on at CAUGHT_SPEED from the grab, CAUGHT_POSITION into it
+const REACH_SPEED = 0.4
+const CAUGHT_SPEED = 0.9
+const CAUGHT_POSITION = 0.165
+-- Missed: the recovery's speed, and how long after the grab he is let go
+const MISS_SPEED = 0.5
+const MISS_TIME = 0.6
+
+-- From the grab, in seconds: on the ground, SLAM_BEHIND behind him
+const SLAM_AT = 0.417
+const SLAM_BEHIND = 4
+-- How far under him the ground is looked for
+const SLAM_GROUND_REACH = 12
+-- Each cut, from the grab, and his release
+const SLASHES = [0.831, 1.149, 1.467]
+const RELEASE_AT = 1.68
+
+-- What a block that meets the grab has to pay for: the three cuts together
+const GRAB: DamageInfo = { Damage: 6, KR: false, BreakBlock: false }
+-- A cut, twice a swing's hit. Held, the one caught has no block to raise
+const SLASH: DamageInfo = { Damage: 2, KR: false, BreakBlock: false, IgnoreBlock: true }
+
+-- Sent off by the last cut from here (behind him, and up), up by THROW_UP of the way back
+const THROW_BEHIND = 3
+const THROW_LIFT = 0.5
+const THROW_UP = 0.35
+const THROW: KnockbackInfo = { Strength: 60, AirTime: 0.28, SlideDivide: 1.03 }
+
+-- Whether the grab gets hold of Victim: not through its block, which is paid for and shown as a
+-- hit's (server/Combat/Damage)
+function Grabs(Character: Model, Victim: Model): boolean {
+    const Guard = CheckGuard(Character, Victim, GRAB)
+    if(Guard == "Blocked") FireAll("DamageNumber", Victim.Name, 0, "Blocked")
+    return Guard == "Open"
+}
+
+-- The ground under At shaken as a knockback landing on it, heard from From
+function SlamGround(At: Vector3, Size: number, Phase: number, From: BasePart) {
+    const Ground = workspace:Raycast(At, Vector3.new(0, -SLAM_GROUND_REACH * Size, 0), MapParams())
+    if(Ground) {
+        const Part = Ground.Instance:IsA("BasePart") ? Ground.Instance : nil
+        FireAll("KnockbackImpact", "Ground", CFrame.lookAt(Ground.Position, Ground.Position + Ground.Normal), Part)
+    }
+    for(const Name of ["DownSlamHit", "DownSlamCrack"]) {
+        const Sound = XTFriskSound(Phase, "Normal", Name)
+        if(Sound) PlaySound(Sound, From)
+    }
+}
+
+export function DownSlam(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = XTFriskAnimation(Phase, "Normal", "DownSlam")
+    const MissAnim = XTFriskAnimation(Phase, "Normal", "DownSlamMiss")
+    const GrabbedAnim = XTFriskAnimation(Phase, "Normal", "DownSlamGrabbed")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while it casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or IsDead(Character)
+    const Finish = (Fade: number) => {
+        if(Anim) StopAnimations(Character, [Anim], Fade)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action2, 0.1, "Hold", "Restart", REACH_SPEED)
+    if(not WaitUnlessInterrupted(GRAB_AT, Watch) or Gone()) {
+        Finish(0.1)
+        return
+    }
+
+    const Victim = FindInBall(Character, Root.CFrame, GRAB_FORWARD * Size, GRAB_RADIUS * Size, Context.Target)
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or not Grabs(Character, Victim)) {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        -- It plays on to its end as he is let go, under whatever he does next
+        if(MissAnim) PlayAnimation(Character, MissAnim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart", MISS_SPEED)
+        const Whole = WaitUnlessInterrupted(MISS_TIME, Watch)
+        if(not Whole and MissAnim) StopAnimations(Character, [MissAnim], 0.1)
+        Finish(0.1)
+        return
+    }
+
+    -- Caught: knocked back at the time, it is taken out of it. Both stay where they are from
+    -- here, or the two animations would come apart
+    const Way = FlatFacing(Root)
+    const HeldCaster = HoldBody(Character, Root)
+    Watch.OnInterrupt(HeldCaster.Release)
+    const ReleaseVictim = HoldBefore(Root, Way, HOLD_AT * Size, Victim, VictimRoot)
+    if(Anim) SetAnimationSpeed(Character, Anim, CAUGHT_SPEED, CAUGHT_POSITION)
+    if(GrabbedAnim) PlayAnimation(Victim, GrabbedAnim, Enum.AnimationPriority.Action4, 0.05, "Hold", "Restart")
+
+    const GrabbedAt = os.clock()
+    let Let = false
+    const LetGo = () => {
+        if(Let) return
+        Let = true
+        if(GrabbedAnim) StopAnimations(Victim, [GrabbedAnim], 0.1)
+        ReleaseVictim()
+    }
+    -- Until Time after the grab: false, everything let go, if it was called off meanwhile
+    const WaitFor = (Time: number): boolean => {
+        if(WaitUnlessInterrupted(GrabbedAt + Time - os.clock(), Watch) and not Gone() and (Let or (Victim.Parent ~= nil and not IsDead(Victim)))) return true
+        LetGo()
+        HeldCaster.Release()
+        Finish(0.1)
+        return false
+    }
+
+    if(not WaitFor(SLAM_AT)) return
+    SlamGround(Root.Position - Way * SLAM_BEHIND * Size, Size, Phase, VictimRoot)
+
+    for(const [i, At] of SLASHES:entries()) {
+        if(not WaitFor(At)) return
+        const Last = i == SLASHES.length
+        if(Last) {
+            -- Its body lies behind him: its root put there as it is let go, for the throw to
+            -- start from where it is seen
+            const From = Root.Position - Way * THROW_BEHIND * Size + Vector3.new(0, THROW_LIFT * Size, 0)
+            VictimRoot.CFrame = OpenTeleportGoal(Victim, VictimRoot, CFrame.lookAt(From, From + Way))
+            LetGo()
+        }
+        const Cut = Damage(Character, Victim, SLASH)
+        if(Cut.Blocked) continue
+        -- The look and sound of his swing's hit
+        FireAll("LmbHit", Victim.Name, "XTFrisk", Phase, 1)
+        if(not Cut.Dodged) PlayHurtSound(Victim)
+        if(Last) Knockback(Victim, -Way.X, THROW_UP, -Way.Z, THROW)
+    }
+
+    if(not WaitFor(RELEASE_AT)) return
+    HeldCaster.Release()
+    Finish(0.2)
+}

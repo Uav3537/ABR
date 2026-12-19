@@ -1,0 +1,62 @@
+import { PlaySound } from "../Common/Sound"
+
+-- What a character says over its head, in the Label of the Speech gui the server put on its Head
+-- over the name tag (shared/Common/NameTag): typed out a character each BLIP_INTERVAL in Color,
+-- Sound blipping from its root for each (the original's, tools/ObserveHits), then held for
+-- SPEECH_HOLD and faded over SPEECH_FADE. A newer line on the same character takes over.
+-- Chat messages (client/Chat) and cutscene lines said aloud (GTFrisk's Awakening) both go here
+
+const TweenService = game:GetService("TweenService")
+
+-- Between two blips of a chat sound: the original's, measured (tools/ObserveHits)
+const BLIP_INTERVAL = 0.0415
+-- Placeholders: how long what is said stays over the head once typed out, and fades
+const SPEECH_HOLD = 3
+const SPEECH_FADE = 0.5
+
+-- What each character is saying now: a newer one takes over its name tag's Speech
+const Speaking: { [Model]: number } = {}
+let NextSpeech = 0
+
+-- Says Text over Character's head. Nothing without a Head. Sound may be a list: one of it at
+-- random for each blip (the original's GTGaster)
+export function SayOver(Character: Model, Text: string, Color: Color3, Sound: Sound | readonly Sound[] | nil) {
+    const Head = Character:FindFirstChild("Head") as BasePart | nil
+    const Root = Character:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(not Head) return
+    const Label = Head:FindFirstChild("Speech")?:FindFirstChild("Label") as TextLabel | nil
+
+    NextSpeech++
+    const Id = NextSpeech
+    Speaking[Character] = Id
+    if(Label) {
+        Label.Text = Text
+        Label.TextColor3 = Color
+        Label.TextTransparency = 0
+        Label.TextStrokeTransparency = 0
+        Label.MaxVisibleGraphemes = 0
+        Label.Visible = true
+    }
+    -- Still the one said: not taken over by a newer one, nor gone with the character
+    const Current = () => Speaking[Character] == Id and Head.Parent ~= nil
+
+    task.spawn(() => {
+        let Shown = 0
+        for(const [_, Code] of utf8.codes(Text)) {
+            if(not Current()) return
+            Shown++
+            if(Label) Label.MaxVisibleGraphemes = Shown
+            const Blip = typeof Sound == "array" ? (Sound as readonly Sound[])[math.random(1, (Sound as readonly Sound[]).length)] : Sound as Sound | nil
+            if(Blip and Root and Root.Parent ~= nil and Code ~= 32) PlaySound(Blip, Root)
+            task.wait(BLIP_INTERVAL)
+        }
+        if(Label) Label.MaxVisibleGraphemes = -1
+        task.wait(SPEECH_HOLD)
+        if(not Current()) return
+        if(Label) TweenService:Create(Label, TweenInfo.new(SPEECH_FADE), { TextTransparency: 1, TextStrokeTransparency: 1 }):Play()
+        task.wait(SPEECH_FADE)
+        if(not Current()) return
+        Speaking[Character] = nil
+        if(Label) Label.Visible = false
+    })
+}

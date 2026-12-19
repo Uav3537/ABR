@@ -1,0 +1,101 @@
+-- Keeps a scaled R6 character's FileMeshes (its head, its accessories) at the size
+-- server/Core/Ingame's ScaleCharacter gave them. Their Scale is absolute, not relative to the part,
+-- and the engine puts it back to the avatar's own now and then (after Sans's Ult, after a
+-- respawn): the head came back unscaled, too big for the body. Each mesh carries the Scale and
+-- Offset it should have (SCALE_ATTRIBUTE, OFFSET_ATTRIBUTE) and is set back to them whenever
+-- they change. A FileMesh added later (the engine putting a new head mesh in) is scaled by the
+-- character's MESH_SIZE_ATTRIBUTE. Run on the server and on every client: a change the engine
+-- makes on a client alone never reaches the server
+
+const Players = game:GetService("Players")
+
+-- On the character: how much its FileMeshes were scaled
+export const MESH_SIZE_ATTRIBUTE = "MeshSize"
+-- On each mesh: the Scale and Offset it is kept at
+const SCALE_ATTRIBUTE = "ScaledScale"
+const OFFSET_ATTRIBUTE = "ScaledOffset"
+const EPSILON = 1e-4
+
+function IsFileMesh(Item: Instance): boolean {
+    return Item:IsA("SpecialMesh") and Item.MeshType == Enum.MeshType.FileMesh
+}
+
+-- The character's own: in one of its parts, or in the Handle of one of its accessories. Not
+-- the copies effects make of them (shared/Effects/EffectParts' Overlay puts its in a model in
+-- the character, a little bigger)
+function IsOwnMesh(Character: Model, Mesh: Instance): boolean {
+    if(not IsFileMesh(Mesh)) return false
+    const Part = Mesh.Parent
+    if(not Part or not Part:IsA("BasePart")) return false
+    const Holder = Part.Parent
+    if(Holder == Character) return true
+    return Holder ~= nil and Holder:IsA("Accessory") and Holder.Parent == Character
+}
+
+function Differs(A: Vector3, B: Vector3): boolean {
+    return (A - B).Magnitude > EPSILON
+}
+
+-- Mesh's Scale and Offset times Size, kept there from now
+export function ScaleMesh(Mesh: SpecialMesh, Size: number) {
+    const Scale = Mesh.Scale * Size
+    const Offset = Mesh.Offset * Size
+    Mesh:SetAttribute(SCALE_ATTRIBUTE, Scale)
+    Mesh:SetAttribute(OFFSET_ATTRIBUTE, Offset)
+    Mesh.Scale = Scale
+    Mesh.Offset = Offset
+}
+
+-- Mesh kept at its Scale and Offset as they are now
+export function HoldMesh(Mesh: SpecialMesh) {
+    Mesh:SetAttribute(SCALE_ATTRIBUTE, Mesh.Scale)
+    Mesh:SetAttribute(OFFSET_ATTRIBUTE, Mesh.Offset)
+}
+
+-- Back to what it is kept at, if it has drifted
+function Restore(Mesh: SpecialMesh) {
+    const Scale = Mesh:GetAttribute(SCALE_ATTRIBUTE)
+    if(typeof Scale == "Vector3" and Differs(Mesh.Scale, Scale)) Mesh.Scale = Scale
+    const Offset = Mesh:GetAttribute(OFFSET_ATTRIBUTE)
+    if(typeof Offset == "Vector3" and Differs(Mesh.Offset, Offset)) Mesh.Offset = Offset
+}
+
+function Watch(Character: Model, Item: Instance) {
+    if(not IsOwnMesh(Character, Item)) return
+    const Mesh = Item as SpecialMesh
+    const Check = () => {
+        if(not IsOwnMesh(Character, Mesh)) return
+        if(Mesh:GetAttribute(SCALE_ATTRIBUTE) == nil) {
+            -- New since the character was scaled: its own size, scaled here
+            const Size = Character:GetAttribute(MESH_SIZE_ATTRIBUTE)
+            if(typeof Size == "number" and math.abs(Size - 1) > EPSILON) ScaleMesh(Mesh, Size)
+            return
+        }
+        Restore(Mesh)
+    }
+    Mesh:GetPropertyChangedSignal("Scale"):Connect(Check)
+    Mesh:GetPropertyChangedSignal("Offset"):Connect(Check)
+    Check()
+}
+
+-- Every FileMesh of Character, now and to come
+export function KeepMeshScale(Character: Model) {
+    Character.DescendantAdded:Connect((Item) => Watch(Character, Item))
+    for(const [_, Item] of ipairs(Character:GetDescendants())) Watch(Character, Item)
+    -- Meshes there before it was scaled are checked again once it is
+    Character:GetAttributeChangedSignal(MESH_SIZE_ATTRIBUTE):Connect(() => {
+        for(const [_, Item] of ipairs(Character:GetDescendants())) {
+            if(IsOwnMesh(Character, Item)) Restore(Item as SpecialMesh)
+        }
+    })
+}
+
+-- Every player's characters, from now on
+export function StartMeshScale() {
+    const Track = (Player: Player) => {
+        Player.CharacterAdded:Connect(KeepMeshScale)
+        if(Player.Character) KeepMeshScale(Player.Character)
+    }
+    Players.PlayerAdded:Connect(Track)
+    for(const Player of Players:GetPlayers()) Track(Player)
+}

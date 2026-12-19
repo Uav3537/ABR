@@ -1,0 +1,215 @@
+import type { KnockbackInfo } from "../../../shared/Classes/Stats"
+import type { UltScene } from "./Ult"
+import { EYES_BEHIND, DETERMINATION_TIMES } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { IsDead } from "../../Core/Entity"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FootDepth, Knockback, PlayHurtAnimation } from "../../Combat/Knockback"
+import { AsgoreAnimation } from "./Animations"
+import { GroundUnder } from "./Geyser"
+import { MoveByServer, OpenTeleportGoal } from "../../Movement/Movement"
+import { PlayerState } from "../../Core/Ingame"
+import { CommonFolder } from "../../../shared/Common/AssetFolders"
+import { Smooth } from "../../../shared/Common/Math"
+
+-- The Soul Ult's Determination (AsgoreUlt.txt, 3-1), on the server: the caster steps up to the
+-- one pinned, pulls it out of the ground by the hand, swings it back and throws it straight
+-- ahead, dragged along the ground until it stops. In the dark, the eyes and the slash its two
+-- clients see (shared/SkillEffects/Asgore/UltCutscene), it is hit for HIT_DAMAGE, and once let
+-- go flies back the way from the caster, behind it where the eyes were
+
+
+-- As it comes out (UltScene.Hit)
+const HIT_DAMAGE = 48
+-- The caster's root stops this far short of the one pinned, which is lifted this high over the
+-- caster's root, where it was (straight up out of the ground)
+const GRAB_REACH = 2.4
+const LIFT_UP = 1
+-- Pitched as a baseball, with the left hand (Ult.Throw): cocked up behind the caster's left
+-- shoulder (its root this far back, left and up from the caster's), then let go in front of it
+const WIND_BACK = 1.6
+const WIND_LEFT = 1.5
+const WIND_UP = 1.5
+const RELEASE_FORWARD = 2.6
+const RELEASE_LEFT = 0.8
+const RELEASE_UP = 0.3
+-- Thrown this far along the ground (fastest at first), stopping this short of a wall in the way
+const THROW_DISTANCE = 40
+const WALL_GAP = 2
+-- Rolling along the ground on its side, its root this high over it; about this far a turn (a
+-- whole number of turns in all, so it stops on its side as it started)
+const ROLL_HEIGHT = 1.2
+const ROLL_TURN = 8
+-- Let go of, it flies the way from the caster (standing where the eyes were) to it
+const KNOCKBACK: KnockbackInfo = { Strength: 110, AirTime: 0.6, SlideDivide: 1.03 }
+const KNOCKBACK_UP = 0.2
+
+const Sounds = CommonFolder("Sounds")
+
+-- What is in the way along the ground from From, Distance studs Way: the map, not anyone on it
+export function ClearAhead(From: Vector3, Way: Vector3, Distance: number): number {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Excluded: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Excluded:push(Entities)
+    Params.FilterDescendantsInstances = Excluded
+    const Hit = workspace:Raycast(From, Way * (Distance + WALL_GAP), Params)
+    return Hit ? math.max(Hit.Distance - WALL_GAP, 0) : Distance
+}
+
+-- The caster put at Goal by the server as a teleport (never into a wall), its movement check told
+-- so: set by itself, the check would pull it back to where its client last was
+export function PlaceCaster(Scene: UltScene, Goal: CFrame) {
+    const Root = Scene.Caster.Root
+    const Open = OpenTeleportGoal(Scene.Character, Root, Goal)
+    const State = PlayerState[Scene.Player]
+    if(State and State.Type == "ingame") {
+        MoveByServer(Scene.Player, State.Movement, Root, Open)
+    } else {
+        Root.CFrame = Open
+    }
+}
+
+-- Picked up and pitched (Determination's, and Bravery's): the caster steps up to the one pinned,
+-- pulls it straight up out of the ground by the hand, cocks it up behind its left shoulder and
+-- brings it over the top, until DETERMINATION_TIMES.Throw from From. Plays Ult.Grab and Ult.Throw on the
+-- caster and Ult.Held on the one held (the caller's Cleanup stops them). The point it is let go
+-- at, or nil if it had to end on the way
+export function PitchFromGround(Scene: UltScene, From: number): Vector3 | nil {
+    const At = (Time: number) => From + Time
+    const Forward = Scene.Forward
+    const Target = Scene.Target
+    const CasterRoot = Scene.Caster.Root
+    const GrabAnim = AsgoreAnimation("Fire/Ult", "Grab")
+    const ThrowAnim = AsgoreAnimation("Fire/Ult", "Throw")
+    const PinnedAnim = AsgoreAnimation("Fire/Ult", "Pinned")
+    const HeldAnim = AsgoreAnimation("Fire/Ult", "Held")
+    if(GrabAnim) PlayAnimation(Scene.Character, GrabAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+
+    -- Facing the caster wherever it is
+    const Facing = (Position: Vector3) => CFrame.lookAt(Position, Position - Forward)
+    const Pinned = Scene.PinnedAt.Position
+    const CasterFrom = Scene.CasterAt
+    const GrabSpot = Pinned - Forward * GRAB_REACH
+    const GrabAt = CFrame.lookAt(Vector3.new(GrabSpot.X, CasterFrom.Y, GrabSpot.Z), Vector3.new(GrabSpot.X, CasterFrom.Y, GrabSpot.Z) + Forward)
+    const Lifted = Vector3.new(Pinned.X, GrabAt.Y + LIFT_UP, Pinned.Z)
+    const Left = Vector3.yAxis:Cross(Forward)
+    const WindAt = GrabAt.Position - Forward * WIND_BACK + Left * WIND_LEFT + Vector3.new(0, WIND_UP, 0)
+    const ReleaseAt = GrabAt.Position + Forward * RELEASE_FORWARD + Left * RELEASE_LEFT + Vector3.new(0, RELEASE_UP, 0)
+
+    -- Stepping up to it, bending down
+    Scene.Caster.Path = (Now: number) => CasterFrom:Lerp(GrabAt, Smooth((Now - From) / DETERMINATION_TIMES.Lift))
+
+    -- Pulled straight up out of the ground into the hand
+    if(not Scene.WaitUntil(At(DETERMINATION_TIMES.Lift))) return nil
+    Scene.Caster.Path = nil
+    CasterRoot.CFrame = GrabAt
+    if(PinnedAnim) StopAnimations(Target, [PinnedAnim], 0.1)
+    if(HeldAnim) PlayAnimation(Target, HeldAnim, Enum.AnimationPriority.Action4, 0.1, "None", "Restart")
+    const LiftAt = Scene.Now()
+    const LiftTime = DETERMINATION_TIMES.Held - DETERMINATION_TIMES.Lift
+    Scene.Held.Path = (Now: number) => Facing(Pinned:Lerp(Lifted, Smooth((Now - LiftAt) / LiftTime)))
+
+    -- Pitched: cocked up behind the shoulder with the arm, then brought over the top, faster and
+    -- faster, to the release
+    if(not Scene.WaitUntil(At(DETERMINATION_TIMES.Held))) return nil
+    if(ThrowAnim) PlayAnimation(Scene.Character, ThrowAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    const WindTime = DETERMINATION_TIMES.WindBack - DETERMINATION_TIMES.Held
+    const SwingTime = DETERMINATION_TIMES.Throw - DETERMINATION_TIMES.WindBack
+    -- Over the top: the way from behind to in front bulges up
+    const Over = Vector3.new(0, 1.5, 0)
+    Scene.Held.Path = (Now: number) => {
+        const Since = Now - At(DETERMINATION_TIMES.Held)
+        if(Since < WindTime) return Facing(Lifted:Lerp(WindAt, Smooth(Since / WindTime)))
+        const Alpha = math.clamp((Since - WindTime) / SwingTime, 0, 1)
+        const Swing = Alpha * Alpha
+        return Facing(WindAt:Lerp(ReleaseAt, Swing) + Over * math.sin(Swing * math.pi))
+    }
+    if(not Scene.WaitUntil(At(DETERMINATION_TIMES.Throw))) return nil
+    if(GrabAnim) StopAnimations(Scene.Character, [GrabAnim], 0.1)
+    if(HeldAnim) StopAnimations(Target, [HeldAnim], 0.1)
+    return ReleaseAt
+}
+
+export function PlayDetermination(Scene: UltScene) {
+    const From = Scene.Now()
+    const At = (Time: number) => From + Time
+    const Forward = Scene.Forward
+    const Target = Scene.Target
+    const TargetRoot = Scene.Held.Root
+    const CasterRoot = Scene.Caster.Root
+    Scene.Stage("Determination", Scene.CasterAt, 0)
+
+    const GrabAnim = AsgoreAnimation("Fire/Ult", "Grab")
+    const ThrowAnim = AsgoreAnimation("Fire/Ult", "Throw")
+    const HeldAnim = AsgoreAnimation("Fire/Ult", "Held")
+    -- Thrown: rolling along the ground, then stopped on its knees, facing the caster
+    const TumbleAnim = AsgoreAnimation("Fire/Ult", "Tumble")
+    const KneelAnim = AsgoreAnimation("Fire/Ult", "Kneel")
+    const SlideSound = Sounds:FindFirstChild("Slide")
+    -- However it ends, nothing of its own left playing
+    Scene.Cleanup = () => {
+        for(const Anim of [GrabAnim, ThrowAnim]) {
+            if(Anim) StopAnimations(Scene.Character, [Anim], 0.2)
+        }
+        for(const Anim of [HeldAnim, TumbleAnim, KneelAnim]) {
+            if(Anim) StopAnimations(Target, [Anim], 0.1)
+        }
+    }
+    const Facing = (Position: Vector3) => CFrame.lookAt(Position, Position - Forward)
+    const ReleaseAt = PitchFromGround(Scene, From)
+    if(not ReleaseAt) return
+
+    -- Let go: straight ahead, down onto the ground at once, rolling along it on its side, slowing
+    -- to a stop
+    if(TumbleAnim) PlayAnimation(Target, TumbleAnim, Enum.AnimationPriority.Action4, 0.1, "None", "Restart")
+    const Foot = FootDepth(Target, TargetRoot)
+    const Floor = GroundUnder(ReleaseAt).Y
+    const Distance = ClearAhead(Vector3.new(ReleaseAt.X, Floor + 1.5, ReleaseAt.Z), Forward, THROW_DISTANCE)
+    -- Rolled about the axis across the way it goes (the body lies along it), as a wheel would
+    const Axis = Vector3.yAxis:Cross(Forward)
+    const Lying = Facing(Vector3.zero) * CFrame.Angles(0, 0, math.pi / 2)
+    const Turns = math.max(math.floor(Distance / ROLL_TURN + 0.5), 1)
+    const ThrowAt = Scene.Now()
+    const Rolled = (Since: number): CFrame => {
+        const Alpha = math.clamp(Since / DETERMINATION_TIMES.SlideTime, 0, 1)
+        const Along = Distance * (1 - (1 - Alpha) * (1 - Alpha))
+        const Flat = ReleaseAt + Forward * Along
+        const Ground = GroundUnder(Flat).Y + ROLL_HEIGHT
+        const Down = Smooth(Since / DETERMINATION_TIMES.LandTime)
+        const Position = Vector3.new(Flat.X, Flat.Y + (Ground - Flat.Y) * Down, Flat.Z)
+        const Angle = Distance > 0 ? Along / Distance * Turns * math.pi * 2 : 0
+        return CFrame.new(Position) * CFrame.fromAxisAngle(Axis, Angle) * Lying
+    }
+    Scene.Held.Path = (Now: number) => Rolled(Now - ThrowAt)
+    if(not Scene.WaitUntil(At(DETERMINATION_TIMES.Throw + DETERMINATION_TIMES.LandTime))) return
+    if(SlideSound and SlideSound:IsA("Sound") and not Scene.Skipped()) PlaySound(SlideSound, TargetRoot)
+
+    -- Stopped on its side, it comes up onto its knees where it is, facing the caster
+    if(not Scene.WaitUntil(At(DETERMINATION_TIMES.Kneel))) return
+    const Stopped = Rolled(DETERMINATION_TIMES.SlideTime)
+    const Spot = Stopped.Position
+    const Kneeling = Facing(Vector3.new(Spot.X, GroundUnder(Spot).Y + Foot, Spot.Z))
+    const KneelAt = Scene.Now()
+    if(KneelAnim) PlayAnimation(Target, KneelAnim, Enum.AnimationPriority.Action4, DETERMINATION_TIMES.KneelTime, "None", "Restart")
+    if(TumbleAnim) StopAnimations(Target, [TumbleAnim], DETERMINATION_TIMES.KneelTime)
+    Scene.Held.Path = (Now: number) => Stopped:Lerp(Kneeling, Smooth((Now - KneelAt) / DETERMINATION_TIMES.KneelTime))
+
+    -- The slash's hit, in the dark
+    if(not Scene.WaitUntil(At(DETERMINATION_TIMES.Hit))) return
+    Scene.Hit(HIT_DAMAGE)
+    PlayHurtAnimation(Target)
+
+    if(not Scene.WaitUntil(At(DETERMINATION_TIMES.End))) return
+    -- Over: the caster stands where the eyes were, behind it, facing it, and knocks it back the
+    -- way from there to it (toward where it was thrown from)
+    const Behind = TargetRoot.Position + Forward * ClearAhead(TargetRoot.Position, Forward, EYES_BEHIND)
+    const Stand = Vector3.new(Behind.X, GroundUnder(Behind).Y + FootDepth(Scene.Character, CasterRoot), Behind.Z)
+    PlaceCaster(Scene, CFrame.lookAt(Stand, Stand - Forward))
+    Scene.After = () => {
+        if(not IsDead(Target)) Knockback(Target, -Forward.X, KNOCKBACK_UP, -Forward.Z, KNOCKBACK)
+    }
+}

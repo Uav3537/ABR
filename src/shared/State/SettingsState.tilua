@@ -1,0 +1,172 @@
+import { z } from "zod"
+-- A player's settings (client/Settings), kept by the server (server/Core/Settings): the volume of
+-- the Theme and Effects SoundGroups, each from 0 to 1, and whether the field of view moves with
+-- speed and dashes (Fov, shared/Camera/Fov) and the camera shakes (Shake, shared/Camera/CameraShaker).
+-- Then, on a phone, the original's mobile settings (decompiled/ABL_dump/RealSettings) for the touch
+-- buttons (shared/Classes/MobileControls): whether melee is an LMB button rather than a tap in the
+-- world (MobileLmb), whether a swipe dashes in place of the Dash button (MobileSwipeDash), whether
+-- there is a Run button (MobileRun) and a Jump button of the game's own in place of Roblox's
+-- (MobileJump), and where everything is (MobileLayout, client/MobileLayoutEditor). Last, the
+-- original's "Preferred Friend ID" (FriendId): whose avatar the player's friend stand-in wears
+-- (server/Core/StandIn), 0 for a friend of theirs at random
+
+-- Every part the layout places: the touch buttons, by their title, then the skill cards' row and
+-- the bars (Pro's Frame.Skills and Frame.Container, shared/UIs/MobileLayout)
+export const LayoutPartSchema = z.enum([
+    "Lock", "Teleport", "Dash", "Block", "Next", "Last", "LMB", "Run", "Jump", "Special", "Skills", "Bars",
+])
+export type LayoutPart = z.infer<typeof LayoutPartSchema>
+
+-- A UDim2 as { X scale, X offset, Y scale, Y offset }, kept to sizes that stay near the screen
+const ScaleSchema = z.number():min(-1):max(2)
+const OffsetSchema = z.number():min(-4000):max(4000)
+export const UDimSchema = z.tuple([ScaleSchema, OffsetSchema, ScaleSchema, OffsetSchema])
+export type UDimTuple = z.infer<typeof UDimSchema>
+
+-- A touch button's side in pixels, as the original lets it be pinched to
+export const MIN_BUTTON_SIZE = 20
+export const MAX_BUTTON_SIZE = 150
+
+-- The highest UserId FriendId may be: past it a number no longer counts every whole one
+export const MAX_FRIEND_ID = 2 ^ 53
+
+export const MobileLayoutSchema = z.object({
+    Positions: z.record(LayoutPartSchema, UDimSchema),
+    ButtonSize: z.number():min(MIN_BUTTON_SIZE):max(MAX_BUTTON_SIZE),
+    -- The skill cards in a column rather than a row
+    SkillsVertical: z.boolean(),
+})
+export type MobileLayout = z.infer<typeof MobileLayoutSchema>
+
+export const PlayerSettingsSchema = z.object({
+    Theme: z.number():min(0):max(1),
+    Effects: z.number():min(0):max(1),
+    Fov: z.boolean(),
+    Shake: z.boolean(),
+    MobileLmb: z.boolean(),
+    MobileSwipeDash: z.boolean(),
+    MobileRun: z.boolean(),
+    MobileJump: z.boolean(),
+    MobileLayout: MobileLayoutSchema,
+    FriendId: z.number():min(0):max(MAX_FRIEND_ID),
+})
+export type PlayerSettings = z.infer<typeof PlayerSettingsSchema>
+
+-- Where each part is at first: the buttons where the original puts them (RealSettings' defaults;
+-- Special is its Special1), the cards' row and the bars where Assets.UIs.Pro has them
+const DEFAULT_POSITIONS: { [K in LayoutPart]: UDimTuple } = {
+    Lock: [0.884, -50, 0.132, 0],
+    Teleport: [0.884, -50, 0.432, 0],
+    Dash: [0.884, -50, 0.589, 0],
+    Block: [0.884135127, 0, 0.589189172, 0],
+    Next: [0.021, 50, 0.4, 0],
+    Last: [0.0206216145, 0, 0.4, 0],
+    LMB: [0.884, -50, 0.76, 0],
+    Run: [0.884135127, 0, 0.432432413, 0],
+    Jump: [0.884, 0, 0.76, 0],
+    Special: [0.884114563, 0, 0.277999997, 0],
+    Skills: [0.5, 0, 0.875, -2],
+    Bars: [-0.000576, 0, 0.89332, 0],
+}
+const DEFAULT_BUTTON_SIZE = 45
+
+export function DefaultLayout(): MobileLayout {
+    const Positions = {} as { [K in LayoutPart]: UDimTuple }
+    for(const [Part, At] of pairs(DEFAULT_POSITIONS)) Positions[Part] = [At[1], At[2], At[3], At[4]]
+    return { Positions: Positions, ButtonSize: DEFAULT_BUTTON_SIZE, SkillsVertical: false }
+}
+
+-- What a player has before the server has sent theirs, and with none saved
+export function DefaultSettings(): PlayerSettings {
+    return {
+        Theme: 1, Effects: 1, Fov: true, Shake: true,
+        MobileLmb: false, MobileSwipeDash: false, MobileRun: false, MobileJump: false,
+        MobileLayout: DefaultLayout(),
+        FriendId: 0,
+    }
+}
+
+export function CopyLayout(From: MobileLayout): MobileLayout {
+    const Positions = {} as { [K in LayoutPart]: UDimTuple }
+    for(const [Part, At] of pairs(From.Positions)) Positions[Part] = [At[1], At[2], At[3], At[4]]
+    return { Positions: Positions, ButtonSize: From.ButtonSize, SkillsVertical: From.SkillsVertical }
+}
+
+export function SameLayout(A: MobileLayout, B: MobileLayout): boolean {
+    if(A.ButtonSize ~= B.ButtonSize or A.SkillsVertical ~= B.SkillsVertical) return false
+    for(const [Part, At] of pairs(DEFAULT_POSITIONS)) {
+        const From = A.Positions[Part] ?? At
+        const To = B.Positions[Part] ?? At
+        for(i = 1, 4) {
+            if(From[i] ~= To[i]) return false
+        }
+    }
+    return true
+}
+
+export function CopySettings(From: PlayerSettings): PlayerSettings {
+    return {
+        Theme: From.Theme, Effects: From.Effects, Fov: From.Fov, Shake: From.Shake,
+        MobileLmb: From.MobileLmb, MobileSwipeDash: From.MobileSwipeDash, MobileRun: From.MobileRun, MobileJump: From.MobileJump,
+        MobileLayout: CopyLayout(From.MobileLayout),
+        FriendId: From.FriendId,
+    }
+}
+
+export function SameSettings(A: PlayerSettings, B: PlayerSettings): boolean {
+    return A.Theme == B.Theme and A.Effects == B.Effects and A.Fov == B.Fov and A.Shake == B.Shake
+        and A.MobileLmb == B.MobileLmb and A.MobileSwipeDash == B.MobileSwipeDash
+        and A.MobileRun == B.MobileRun and A.MobileJump == B.MobileJump
+        and SameLayout(A.MobileLayout, B.MobileLayout) and A.FriendId == B.FriendId
+}
+
+-- A layout's UDim2s
+export function ToUDim2(At: UDimTuple): UDim2 {
+    return UDim2.new(At[1], At[2], At[3], At[4])
+}
+
+export function FromUDim2(At: UDim2): UDimTuple {
+    return [At.X.Scale, At.X.Offset, At.Y.Scale, At.Y.Offset]
+}
+
+-- Part's place in Layout, or its default if the layout has none for it
+export function LayoutPosition(Layout: MobileLayout, Part: LayoutPart): UDim2 {
+    return ToUDim2(Layout.Positions[Part] ?? DEFAULT_POSITIONS[Part])
+}
+
+-- This client's mobile settings as they stand now (client/Settings sets them), for the touch
+-- buttons and the Pro's layout
+export type MobileSettings = {
+    Lmb: boolean,
+    SwipeDash: boolean,
+    Run: boolean,
+    Jump: boolean,
+    Layout: MobileLayout,
+}
+
+function MobileFrom(From: PlayerSettings): MobileSettings {
+    return {
+        Lmb: From.MobileLmb,
+        SwipeDash: From.MobileSwipeDash,
+        Run: From.MobileRun,
+        Jump: From.MobileJump,
+        Layout: CopyLayout(From.MobileLayout),
+    }
+}
+
+let Mobile: MobileSettings = MobileFrom(DefaultSettings())
+-- Fired as any of them changes
+export const MobileSettingsChanged = Signal.new()
+
+export function GetMobileSettings(): MobileSettings {
+    return Mobile
+}
+
+export function SetMobileSettings(From: PlayerSettings) {
+    const Next = MobileFrom(From)
+    const Same = Next.Lmb == Mobile.Lmb and Next.SwipeDash == Mobile.SwipeDash and Next.Run == Mobile.Run
+        and Next.Jump == Mobile.Jump and SameLayout(Next.Layout, Mobile.Layout)
+    if(Same) return
+    Mobile = Next
+    MobileSettingsChanged:Fire()
+}

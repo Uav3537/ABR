@@ -1,0 +1,1117 @@
+import type { AsgoreUltStage } from "./UltTimeline"
+import { BRAVERY_TIMES, INTEGRITY_TIMES, IntegrityStory, EYES_BEHIND, JAR_DEPTH, JAR_RISE_TIME, JAR_SPOTS, JUSTICE_LAPS, JUSTICE_TIMES, JusticeProgress, KINDNESS_TIMES, PATIENCE_SLOW_FROM, PATIENCE_SLOW_REAL, PATIENCE_TIMES, PERSEVERANCE_TIMES, PatienceStory, SOULS, SOUL_FLY_TIME, ULT_TIMES, DETERMINATION_TIMES } from "./UltTimeline"
+import { CloseScreen, IsViewer, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import { BASE_FOV } from "../../Camera/Fov"
+import { EffectsFolder } from "../../Common/Folders"
+import { PlaySound } from "../../Common/Sound"
+import { CloseSoulChoice } from "../../UIs/SoulChoice"
+import { Assets } from "../../Common/AssetFolders"
+import { Smooth } from "../../Common/Math"
+import { LAND_PUFFS, CHAIN_SEEN, FindSound, Over, Now, RootOf, PartOf, MapParams, Puff, Shake } from "./Ult/Common"
+import type { Shard, Jar, Blind, Playing, Shot } from "./Ult/Common"
+import { StartBravery, StepBravery, StepBraveryView, EndBravery } from "./Ult/Bravery"
+import { StepJustice, StepJusticeView, EndJustice } from "./Ult/Justice"
+import { StepPatience, StepPatienceView, EndPatience } from "./Ult/Patience"
+import { StepKindness, StepKindnessView, EndKindness } from "./Ult/Kindness"
+import { StepIntegrity, StepIntegrityView, EndIntegrity } from "./Ult/Integrity"
+import { StepPerseverance, StepPerseveranceView, EndPerseverance } from "./Ult/Perseverance"
+
+-- Asgore's Soul Ult as each client sees it (AsgoreUlt.txt), from the stages the server sends
+-- (server/Skills/Asgore/Ult, UltDetermination, UltBravery, UltJustice, UltPatience, UltKindness, UltIntegrity,
+-- UltPerseverance). Everyone sees the jars, the
+-- souls, the bodies the server moves, Bravery's gloves, big spear and copies of the caster, and
+-- Justice's afterimages, gun and shots, Patience's rope and the spear going in, Kindness's light,
+-- heal and shockwave, Integrity's chain, Perseverance's chains and nails (PerseveranceTether's bound chains); the caster and the target alone (the viewers) also get the
+-- letterbox, the camera, Determination's dark, eyes and slash and Justice's and Patience's greyed slow time. Everything goes by the server's time each stage
+-- started, so a late packet only skips ahead
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+const Lighting = game:GetService("Lighting")
+const ContentProvider = game:GetService("ContentProvider")
+
+-- The images, put in Studio (animations/AsgoreUltSetup.luau): the eyes' and Undertale's slash's
+-- frames, one ImageLabel a frame in ReplicatedStorage.Assets.UIs.AsgoreUlt.Eyes and .Slash,
+-- named 1, 2, 3... in order. Those with no Image are skipped; none at all, a stand-in drawn
+-- here shows instead
+const UI_FOLDER = "AsgoreUlt"
+
+-- The slash's height on the screen (its share of the screen's height), in the middle of it
+const SLASH_HEIGHT = 0.7
+
+-- Its camera's RenderStep binding (shared/Effects/Cutscene's TakeCamera)
+const CAMERA_BIND = "AsgoreUltCamera"
+
+-- How long without a stage before it is taken as over (the End lost)
+const STALE_TIME = 30
+
+-- The shots, in studs. Before the jars: from the side of the two
+const SIDE_DISTANCE = 16
+
+const SIDE_HEIGHT = 4
+
+-- Over the shoulder of the one pinned at the caster, pushed in as the pick runs
+const SHOULDER_DISTANCE = 7
+
+const SHOULDER_HEIGHT = 3.5
+
+const SHOULDER_PUSH = 3
+
+const SHOULDER_LOOK_UP = 2.5
+
+-- The soul going to the hand: from in front of the caster and low, looking up at it
+const HAND_DISTANCE = 5.5
+
+const HAND_HEIGHT = -1.2
+
+-- The throw, watched from behind the caster, over its right shoulder, as the one thrown flies off
+const BEHIND_DISTANCE = 7
+
+const BEHIND_HEIGHT = 4
+
+const BEHIND_SIDE = 2.5
+
+-- Then the rush to the face: from there to this far in front of it, fast at first and slowing as
+-- it gets there (DETERMINATION_TIMES' CloseUp, over CloseTime), the field of view closing in to CLOSE_FOV
+const CLOSE_DISTANCE = 3.2
+
+const CLOSE_FOV = 45
+
+const CLOSE_EASE = 4
+
+-- Once there, how fast it follows the face (eased, not stuck to it)
+const FACE_RATE = 5
+
+-- How fast the point it looks at follows the head (eased, so a head rolling round doesn't whirl it)
+const FACE_EASE = 6
+
+-- The dark: a black box this wide round the face (seen from inside), with the fog closing in to
+-- FOG_END, as Minecraft's blindness
+const SHELL_SIZE = 36
+
+const FOG_START = 2
+
+const FOG_END = 18
+
+-- The eyes (a shockwave out of each, its frames): EYES_BEHIND behind the face (away from the
+-- camera), this much higher, this big (studs). High enough to show over the head: the camera,
+-- 3.2 in front of the face, sees the head cover anything less than about 11 degrees over it, and
+-- 3.2 up at 12 away is 15
+const EYES_UP = 3.2
+
+const EYES_SIZE = Vector2.new(3, 1.1)
+
+-- Each eye's place across it (0 left, 1 right) and its share of its width (as high as it)
+const EYE_SPOTS = [0.2, 0.8]
+
+const EYE_WIDTH = 0.37
+
+-- Out of each eye, WAVES shockwaves (the frames played through once, over WAVE_TIME), one every
+-- FlashTime / WAVES as the Bling rings; before and after, the first frame (the red dot) stays
+const WAVES = 3
+
+const WAVE_TIME = 0.33
+
+const EYES_FADE = 0.3
+
+-- The black over the whole screen goes in this long, once the slash is over
+const BLACK_FADE = 0.15
+
+-- Dragged along the ground (Determination): a puff of dust off it every DUST_EVERY, and the
+-- groove it leaves, there for GROOVE_TIME then fading out over GROOVE_FADE
+const DUST_EVERY = 0.03
+
+const GROOVE_WIDTH = 1.3
+
+const GROOVE_TIME = 2.5
+
+const GROOVE_FADE = 1.5
+
+-- A soul flying to the hand grows to this much its size, and hangs this far over it
+const SOUL_SCALE = 2.5
+
+const SOUL_OVER_HAND = 1.8
+
+const SOUL_SPIN = 2
+
+const SOUL_ABSORB_TIME = 0.3
+
+-- The glass of a broken jar
+const SHARDS = 14
+
+const SHARD_SPEED = 14
+
+const SHARD_LIFE = 0.9
+
+-- Bravery: up there, the camera goes round the one hit this far from it, this much under it, this
+-- fast (radians a second), easing after it as it is jolted about
+const ORBIT_DISTANCE = 14
+
+const ORBIT_LOW = 1.5
+
+const ORBIT_SPEED = 0.35
+
+const ORBIT_RATE = 10
+
+-- Then pulled back from it (the way it last looked from) and down to the ground, far enough that
+-- the ground to WIDE_OVER over the top fills the screen's height (with WIDE_MARGIN to spare)
+const WIDE_OVER = 10
+
+const WIDE_MARGIN = 1.15
+
+const WIDE_UP = 3
+
+-- The camera while it shoots: round the one shot this far out (pushed in to SHOOT_NEAR as it
+-- slows), this much ahead of the caster round the ring (radians), this high over it
+const SHOOT_FAR = 16
+
+const SHOOT_NEAR = 10
+
+const SHOOT_AHEAD = 1.75
+
+const SHOOT_UP = 2
+
+-- The camera: the slow time from the side, low, this far out (pushed in to PATIENCE_NEAR); the
+-- spin kick from further out
+const PATIENCE_FAR = 12
+
+const PATIENCE_NEAR = 8
+
+const PATIENCE_WIDE = 16
+
+-- The camera: low, in front of the caster and to its right, pushed in as the light gathers; then,
+-- as the wave goes, high behind the caster to see the ring run out
+const KIND_AHEAD = 4.5
+
+const KIND_SIDE = 3.5
+
+const KIND_LOW = -0.5
+
+const KIND_PUSH = 0.25
+
+const KIND_BACK = 22
+
+const KIND_WIDE_SIDE = 14
+
+const KIND_WIDE_UP = 18
+
+const KIND_LOOK_AHEAD = 10
+
+-- The one thrown followed from behind it (toward where it came from), this far back and up,
+-- this far out to the side the caster started on
+const CHASE_BACK = 12
+
+const CHASE_UP = 3.5
+
+const CHASE_SIDE = 5
+
+const FLIP_SIDE = 17
+
+const FLIP_HIGH = 2.5
+
+-- Perseverance's shots: the nails pitched, from the side of the two, this far out and up; the leap,
+-- from this far behind and beside the one laid down, low, this much wider; the hammers, from this
+-- far behind the caster up there, this much higher and to its right; nailed down, from beside its
+-- head, this far out and up
+const NAIL_SIDE = 26
+const NAIL_SIDE_UP = 7
+const LEAP_BACK = 13
+const LEAP_SIDE = 6
+const LEAP_LOW = 0.5
+const LEAP_FOV = 10
+const HAMMER_BACK = 6
+const HAMMER_UP = 4
+const HAMMER_SIDE = 3
+const NAILED_SIDE = 9
+const NAILED_UP = 3
+
+const Plays: { [number]: Playing } = {}
+
+-- The hand of the caster's raised arm (its R6 arm's far end), where the soul goes
+function HandOf(Model: Model | nil): Vector3 | nil {
+    const Arm = PartOf(Model, "Right Arm")
+    if(not Arm) return nil
+    return (Arm.CFrame * Vector3.new(0, -Arm.Size.Y / 2, 0))
+}
+
+function BuildJar(Index: number, Ground: CFrame): Jar | nil {
+    const Template = Assets:FindFirstChild("Models")?:FindFirstChild("Asgore")?:FindFirstChild("Soul")
+    if(not Template or not Template:IsA("Model")) return nil
+    const Body = Template:Clone()
+    const Cylinder = Body:FindFirstChild("Cylinder")
+    const Soul = Body:FindFirstChild("Soul")
+    const Main = Soul?:FindFirstChild("Main")
+    if(not Cylinder or not Cylinder:IsA("BasePart") or not Soul or not Soul:IsA("Model") or not Main or not Main:IsA("BasePart")) {
+        Body:Destroy()
+        return nil
+    }
+    const Color = SOULS[Index].Color
+    const Glass: BasePart[] = []
+    const Emitters: ParticleEmitter[] = []
+    for(const [_, Item] of ipairs(Body:GetDescendants())) {
+        if(Item:IsA("JointInstance") or Item:IsA("WeldConstraint")) {
+            Item:Destroy()
+        } else if(Item:IsA("BasePart")) {
+            Item.Anchored = true
+            Item.CanCollide = false
+            Item.CanQuery = false
+            Item.CanTouch = false
+            Item.CastShadow = false
+            if(Item.Name == "Heart1" or Item.Name == "Heart2" or Item.Name == "GlassTint" or Item.Name == "Neon") Item.Color = Color
+            if(Item.Name == "Glass" or Item.Name == "GlassTint" or Item.Name == "Neon") Glass:push(Item)
+        } else if(Item:IsA("PointLight")) {
+            Item.Color = Color
+        } else if(Item:IsA("ParticleEmitter")) {
+            Item.Color = ColorSequence.new(Color)
+            Emitters:push(Item)
+        }
+    }
+    const SoulOffset = Cylinder.CFrame:ToObjectSpace(Main.CFrame)
+    -- Pivoted on the parts themselves: the model's Cylinder has a pivot turned 90 degrees (and
+    -- moved), which laid the jar on its side, off the ground
+    Cylinder.PivotOffset = CFrame.identity
+    Main.PivotOffset = CFrame.identity
+    Body.PrimaryPart = Cylinder
+    Soul.PrimaryPart = Main
+    Soul.Parent = EffectsFolder
+    const Up = Ground * CFrame.new(0, Cylinder.Size.Y / 2, 0)
+    Body:PivotTo(Up * CFrame.new(0, -JAR_DEPTH, 0))
+    Soul:PivotTo(Up * CFrame.new(0, -JAR_DEPTH, 0) * SoulOffset)
+    Body.Parent = EffectsFolder
+    return { Index: Index, Body: Body, Soul: Soul, SoulOffset: SoulOffset, Up: Up, Glass: Glass, Emitters: Emitters, RiseAt: os.clock(), SinkAt: nil }
+}
+
+function EmitAll(Emitters: ParticleEmitter[], Name: string, Count: number) {
+    for(const Emitter of Emitters) {
+        if(Emitter.Name == Name) Emitter:Emit(Count)
+    }
+}
+
+-- The jar's glass breaks into shards, the soul let out
+function BreakJar(Play: Playing, Jar: Jar) {
+    const Center = Jar.Body:GetPivot().Position
+    const Color = SOULS[Jar.Index].Color
+    for(const Part of Jar.Glass) Part.Transparency = 1
+    const Random_ = Random.new()
+    for(i = 1, SHARDS) {
+        const Part = Instance.new("Part")
+        Part.Name = "Shard"
+        Part.Anchored = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.CastShadow = false
+        Part.Material = Enum.Material.Glass
+        Part.Color = Color:Lerp(Color3.new(1, 1, 1), 0.5)
+        Part.Transparency = 0.3
+        Part.Size = Vector3.new(Random_:NextNumber(0.15, 0.5), Random_:NextNumber(0.3, 0.9), 0.05)
+        const Angle = Random_:NextNumber(0, math.pi * 2)
+        const Height = Random_:NextNumber(-1.2, 1.2)
+        const Out = Vector3.new(math.cos(Angle), 0, math.sin(Angle))
+        Part.CFrame = CFrame.new(Center + Out * 1 + Vector3.new(0, Height, 0)) * CFrame.Angles(Random_:NextNumber(0, 6), Random_:NextNumber(0, 6), 0)
+        Part.Parent = EffectsFolder
+        Play.Shards:push({
+            Part: Part,
+            Velocity: Out * Random_:NextNumber(0.5, 1) * SHARD_SPEED + Vector3.new(0, Random_:NextNumber(4, 12), 0),
+            Spin: CFrame.Angles(Random_:NextNumber(-0.3, 0.3), Random_:NextNumber(-0.3, 0.3), Random_:NextNumber(-0.3, 0.3)),
+            Born: os.clock(),
+        })
+    }
+    EmitAll(Jar.Emitters, "Summon", 20)
+    EmitAll(Jar.Emitters, "Summon1", 20)
+    const Sound = FindSound(["Fire", "Ult", "GlassBreak"])
+    if(Sound) PlaySound(Sound, Center)
+}
+
+function StepJars(Play: Playing, Delta: number) {
+    const Clock = os.clock()
+    const Kept: Jar[] = []
+    for(const Jar of Play.Jars) {
+        let Lift = Smooth((Clock - Jar.RiseAt) / JAR_RISE_TIME)
+        if(Jar.SinkAt ~= nil) {
+            const Down = Smooth((Clock - Jar.SinkAt) / JAR_RISE_TIME)
+            Lift = math.min(Lift, 1 - Down)
+            if(Down >= 1) {
+                Jar.Body:Destroy()
+                if(Play.Flight?.Soul ~= Jar.Soul) Jar.Soul:Destroy()
+                continue
+            }
+        }
+        const At = Jar.Up * CFrame.new(0, -JAR_DEPTH * (1 - Lift), 0)
+        Jar.Body:PivotTo(At)
+        if(Play.Flight?.Soul ~= Jar.Soul) Jar.Soul:PivotTo(At * Jar.SoulOffset * CFrame.Angles(0, Clock * SOUL_SPIN, 0))
+        Kept:push(Jar)
+    }
+    Play.Jars = Kept
+
+    const Shards: Shard[] = []
+    for(const Shard of Play.Shards) {
+        const Age = Clock - Shard.Born
+        if(Age >= SHARD_LIFE or Shard.Part.Parent == nil) {
+            Shard.Part:Destroy()
+            continue
+        }
+        Shard.Velocity += Vector3.new(0, -workspace.Gravity * 0.15 * Delta, 0)
+        Shard.Part.CFrame = (Shard.Part.CFrame + Shard.Velocity * Delta) * Shard.Spin
+        Shard.Part.Transparency = 0.3 + 0.7 * (Age / SHARD_LIFE)
+        Shards:push(Shard)
+    }
+    Play.Shards = Shards
+
+    const Flight = Play.Flight
+    if(Flight and Flight.Soul.Parent ~= nil) {
+        const Hand = HandOf(Play.Find(Play.Caster))
+        const Goal = Hand ? CFrame.new(Hand + Vector3.new(0, SOUL_OVER_HAND, 0)) : Flight.From
+        const Alpha = Smooth((Clock - Flight.At) / SOUL_FLY_TIME)
+        -- Up over the jar first, then across to the hand
+        const Arc = Vector3.new(0, math.sin(Alpha * math.pi) * 2, 0)
+        const Spin = CFrame.Angles(0, Clock * SOUL_SPIN * 2, 0)
+        let Scale = 1 + (SOUL_SCALE - 1) * Alpha
+        if(Flight.AbsorbAt ~= nil) {
+            const Gone = (Clock - Flight.AbsorbAt) / SOUL_ABSORB_TIME
+            if(Gone >= 1) {
+                Flight.Soul:Destroy()
+                Play.Flight = nil
+                return
+            }
+            Scale = SOUL_SCALE * (1 - Smooth(Gone))
+        }
+        Flight.Soul:ScaleTo(math.max(Scale, 0.05))
+        Flight.Soul:PivotTo(CFrame.new(Flight.From.Position:Lerp(Goal.Position, Alpha) + Arc) * Spin * Flight.From.Rotation)
+    }
+}
+
+-- The dark (Determination) --------------------------------------------------------------------
+
+function StartBlind(): Blind {
+    -- A closed box of black walls round the face: plain parts, seen from inside as from out (an
+    -- inside-out mesh drew nothing, leaving the sky as it was). Neon, so no light greys them
+    const Walls: BasePart[] = []
+    const WallOffsets: Vector3[] = []
+    const Half = SHELL_SIZE / 2
+    for(const Axis of [Vector3.xAxis, Vector3.yAxis, Vector3.zAxis]) {
+        for(const Side of [-1, 1]) {
+            const Wall = Instance.new("Part")
+            Wall.Name = "AsgoreUltDark"
+            Wall.Anchored = true
+            Wall.CanCollide = false
+            Wall.CanQuery = false
+            Wall.CanTouch = false
+            Wall.CastShadow = false
+            Wall.Material = Enum.Material.Neon
+            Wall.Color = Color3.new(0, 0, 0)
+            Wall.Transparency = 1
+            -- Thin along its axis, wide enough across to close the corners
+            Wall.Size = Vector3.one * (SHELL_SIZE + 2) - Axis * (SHELL_SIZE + 1)
+            Wall.Parent = EffectsFolder
+            Walls:push(Wall)
+            WallOffsets:push(Axis * Half * Side)
+        }
+    }
+    -- The fog only works with no Atmosphere: each is taken out until it is over
+    const Atmospheres: Atmosphere[] = []
+    for(const [_, Item] of ipairs(Lighting:GetChildren())) {
+        if(Item:IsA("Atmosphere")) Atmospheres:push(Item)
+    }
+    return {
+        Walls: Walls,
+        WallOffsets: WallOffsets,
+        Fog: { Start: Lighting.FogStart, End: Lighting.FogEnd, Color: Lighting.FogColor },
+        Atmospheres: Atmospheres,
+        Eyes: nil,
+        EyesAnchor: nil,
+        EyeWaves: [],
+        EyeImages: [],
+        Black: nil,
+    }
+}
+
+-- How dark it is, 0 (as it was) to 1 (all black but the face)
+function SetDark(Blind: Blind, Amount: number) {
+    for(const Wall of Blind.Walls) Wall.Transparency = 1 - Amount
+    for(const Item of Blind.Atmospheres) Item.Parent = Amount > 0 ? nil : Lighting
+    const End = math.min(Blind.Fog.End, 2000)
+    Lighting.FogStart = Blind.Fog.Start + (FOG_START - Blind.Fog.Start) * Amount
+    Lighting.FogEnd = End + (FOG_END - End) * Amount
+    Lighting.FogColor = Blind.Fog.Color:Lerp(Color3.new(0, 0, 0), Amount)
+}
+
+function EndBlind(Blind: Blind) {
+    SetDark(Blind, 0)
+    Lighting.FogStart = Blind.Fog.Start
+    Lighting.FogEnd = Blind.Fog.End
+    Lighting.FogColor = Blind.Fog.Color
+    for(const Item of Blind.Atmospheres) Item.Parent = Lighting
+    for(const Wall of Blind.Walls) Wall:Destroy()
+    Blind.Eyes?:Destroy()
+    Blind.EyesAnchor?:Destroy()
+    Blind.Black?:Destroy()
+}
+
+function UiTemplate(Name: string): Instance | nil {
+    return Assets:FindFirstChild("UIs")?:FindFirstChild(UI_FOLDER)?:FindFirstChild(Name)
+}
+
+function MakeEyes(Blind: Blind) {
+    const Anchor = Instance.new("Part")
+    Anchor.Name = "AsgoreUltEyes"
+    Anchor.Anchored = true
+    Anchor.CanCollide = false
+    Anchor.CanQuery = false
+    Anchor.CanTouch = false
+    Anchor.Transparency = 1
+    Anchor.Size = Vector3.one * 0.1
+    Anchor.Parent = EffectsFolder
+    const Gui = Instance.new("BillboardGui")
+    Gui.Name = "Eyes"
+    Gui.Adornee = Anchor
+    Gui.Size = UDim2.fromScale(EYES_SIZE.X, EYES_SIZE.Y)
+    Gui.LightInfluence = 0
+    Gui.Brightness = 2
+    Gui.AlwaysOnTop = false
+    Gui.ResetOnSpawn = false
+    const Images = FramesOf("Eyes")
+    const Waves: ImageLabel[][] = []
+    if(Images.length > 0) {
+        for(i = 1, WAVES) {
+            const Wave: ImageLabel[] = []
+            for(const Spot of EYE_SPOTS) {
+                const Image = Instance.new("ImageLabel")
+                Image.BackgroundTransparency = 1
+                Image.AnchorPoint = Vector2.new(0.5, 0.5)
+                Image.Position = UDim2.fromScale(Spot, 0.5)
+                Image.Size = UDim2.fromScale(EYE_WIDTH, 1)
+                Image.ScaleType = Enum.ScaleType.Fit
+                Image.ResampleMode = Enum.ResamplerMode.Pixelated
+                Image.Image = Images[1]
+                Image.ImageTransparency = 1
+                Image.Parent = Gui
+                Wave:push(Image)
+            }
+            Waves:push(Wave)
+        }
+    }
+    Gui.Parent = Anchor
+    Blind.Eyes = Gui
+    Blind.EyesAnchor = Anchor
+    Blind.EyeWaves = Waves
+    Blind.EyeImages = Images
+}
+
+-- The eyes Since into Determination: the red dots fading in, the shockwaves out of them one after
+-- another as the Bling rings, the dots again, all gone with the black
+function SetEyes(Blind: Blind, Since: number) {
+    const Images = Blind.EyeImages
+    const Every = DETERMINATION_TIMES.FlashTime / WAVES
+    const LastWaveEnd = DETERMINATION_TIMES.Flash + (WAVES - 1) * Every + WAVE_TIME
+    for(const [Index, Wave] of ipairs(Blind.EyeWaves)) {
+        const From = DETERMINATION_TIMES.Flash + (Index - 1) * Every
+        let Frame = 0
+        let Seen = 0
+        if(Since >= From and Since < From + WAVE_TIME) {
+            Frame = math.min(math.floor((Since - From) / WAVE_TIME * Images.length), Images.length - 1)
+            Seen = 1
+        } else if(Index == 1 and (Since < DETERMINATION_TIMES.Flash or Since >= LastWaveEnd)) {
+            Seen = Smooth((Since - DETERMINATION_TIMES.Eyes) / EYES_FADE)
+        }
+        if(Since >= DETERMINATION_TIMES.Black) Seen = 0
+        for(const Image of Wave) {
+            Image.ImageTransparency = 1 - Seen
+            Image.Image = Images[Frame + 1]
+        }
+    }
+}
+
+-- The black over the whole screen, under the slash
+function MakeBlack(Gui: ScreenGui): Frame {
+    const Black = Instance.new("Frame")
+    Black.Name = "Black"
+    Black.BackgroundColor3 = Color3.new(0, 0, 0)
+    Black.BorderSizePixel = 0
+    Black.Size = UDim2.fromScale(1, 1)
+    Black.ZIndex = 5
+    Black.Parent = Gui
+    return Black
+}
+
+-- The eyes' and the slash's images fetched ahead, so each frame shows the moment it is due
+function Preload() {
+    const Folder = Assets:FindFirstChild("UIs")?:FindFirstChild(UI_FOLDER)
+    if(not Folder) return
+    task.spawn(() => {
+        pcall(() => ContentProvider:PreloadAsync([Folder]))
+    })
+}
+
+-- The black taken off, fading
+function FadeBlack(Blind: Blind) {
+    const Black = Blind.Black
+    if(not Black) return
+    Blind.Black = nil
+    TweenService:Create(Black, TweenInfo.new(BLACK_FADE), { BackgroundTransparency: 1 }):Play()
+    task.delay(BLACK_FADE, () => Black:Destroy())
+}
+
+-- The images of the frames put in AsgoreUlt.<Name>, in order
+function FramesOf(Name: string): string[] {
+    const Images: string[] = []
+    for(const Label of FrameLabels(Name)) Images:push(Label.Image)
+    return Images
+}
+
+-- The frames put in AsgoreUlt.<Name> themselves, in order (those with an Image)
+function FrameLabels(Name: string): ImageLabel[] {
+    const Folder = UiTemplate(Name)
+    if(not Folder) return []
+    const Labels: ImageLabel[] = []
+    for(const [_, Item] of ipairs(Folder:GetChildren())) {
+        if(Item:IsA("ImageLabel") and Item.Image ~= "") Labels:push(Item)
+    }
+    table.sort(Labels, (A, B) => (tonumber(A.Name) ?? 0) < (tonumber(B.Name) ?? 0))
+    return Labels
+}
+
+-- Undertale's slash in the middle of the screen, over the black, played out by itself
+function PlaySlash(Gui: ScreenGui) {
+    const Time = DETERMINATION_TIMES.SlashTime
+    const Frames = FrameLabels("Slash")
+    if(Frames.length > 0) {
+        -- The whole picture, SLASH_HEIGHT of the screen high, as wide as the folder's AspectRatio
+        -- (width / height) says. Each frame is cropped to what it draws, so it keeps the place
+        -- and size in it its template has (Position, Size, as shares of the picture). Every
+        -- frame there from the start (loaded), only the one due shown
+        const Holder = Instance.new("Frame")
+        Holder.Name = "Slash"
+        Holder.BackgroundTransparency = 1
+        Holder.AnchorPoint = Vector2.new(0.5, 0.5)
+        Holder.Position = UDim2.fromScale(0.5, 0.5)
+        Holder.SizeConstraint = Enum.SizeConstraint.RelativeYY
+        Holder.Size = UDim2.fromScale(SLASH_HEIGHT, SLASH_HEIGHT)
+        Holder.ZIndex = 6
+        const Ratio = UiTemplate("Slash")?:GetAttribute("AspectRatio")
+        const Aspect = Instance.new("UIAspectRatioConstraint")
+        Aspect.AspectRatio = typeof Ratio == "number" ? Ratio as number : 1
+        Aspect.DominantAxis = Enum.DominantAxis.Height
+        Aspect.Parent = Holder
+        const Labels: ImageLabel[] = []
+        for(const [Index, Template] of ipairs(Frames)) {
+            const Image = Template:Clone()
+            Image.BackgroundTransparency = 1
+            Image.AnchorPoint = Vector2.zero
+            Image.ScaleType = Enum.ScaleType.Stretch
+            Image.ResampleMode = Enum.ResamplerMode.Pixelated
+            Image.ZIndex = 6
+            Image.Visible = Index == 1
+            Image.Parent = Holder
+            Labels:push(Image)
+        }
+        Holder.Parent = Gui
+        const Started = os.clock()
+        const Step = RunService.RenderStepped:Connect(() => {
+            const Frame = math.min(math.floor((os.clock() - Started) / Time * Frames.length), Frames.length - 1)
+            for(const [Index, Label] of ipairs(Labels)) Label.Visible = Index == Frame + 1
+        })
+        task.delay(Time, () => {
+            Step:Disconnect()
+            Holder:Destroy()
+        })
+        return
+    }
+    -- Stand-in: a red cut drawn down across the middle, then thinning out
+    const Cut = Instance.new("Frame")
+    Cut.Name = "Slash"
+    Cut.AnchorPoint = Vector2.new(0.5, 0.5)
+    Cut.Position = UDim2.fromScale(0.5, 0.5)
+    Cut.SizeConstraint = Enum.SizeConstraint.RelativeYY
+    Cut.Size = UDim2.fromScale(0.03, 0)
+    Cut.Rotation = 35
+    Cut.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+    Cut.BorderSizePixel = 0
+    Cut.ZIndex = 6
+    Cut.Parent = Gui
+    TweenService:Create(Cut, TweenInfo.new(Time * 0.3, Enum.EasingStyle.Quad), { Size: UDim2.fromScale(0.03, SLASH_HEIGHT) }):Play()
+    task.delay(Time * 0.3, () => {
+        TweenService:Create(Cut, TweenInfo.new(Time * 0.7), { Size: UDim2.fromScale(0, SLASH_HEIGHT) }):Play()
+    })
+    task.delay(Time, () => Cut:Destroy())
+}
+
+function Groove(From: Vector3, To: Vector3, Color: Color3) {
+    const Length = (To - From).Magnitude
+    if(Length < 0.05) return
+    const Part = Instance.new("Part")
+    Part.Name = "Groove"
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.SmoothPlastic
+    Part.Color = Color
+    Part.Size = Vector3.new(GROOVE_WIDTH, 0.05, Length + 0.3)
+    Part.CFrame = CFrame.lookAt((From + To) / 2, To)
+    Part.Parent = EffectsFolder
+    task.delay(GROOVE_TIME, () => {
+        if(Part.Parent == nil) return
+        TweenService:Create(Part, TweenInfo.new(GROOVE_FADE), { Transparency: 1 }):Play()
+        task.delay(GROOVE_FADE, () => Part:Destroy())
+    })
+}
+
+-- Dust thrown up off the ground under the one thrown, and the groove it leaves, from its landing
+-- until it stops, by how long since Determination started
+function StepDrag(Play: Playing) {
+    const Since = Now() - (Play.StageAt["Determination"] ?? Now())
+    const Landed = DETERMINATION_TIMES.Throw + DETERMINATION_TIMES.LandTime
+    const Stopped = DETERMINATION_TIMES.Throw + DETERMINATION_TIMES.SlideTime
+    if(Since < Landed or Since > Stopped) return
+    const Root = RootOf(Play.Find(Play.Target))
+    if(not Root) return
+    const Clock = os.clock()
+    if(Clock - Play.Drag.PuffAt < DUST_EVERY) return
+    Play.Drag.PuffAt = Clock
+    const Ground = workspace:Raycast(Root.Position, Vector3.new(0, -8, 0), MapParams())
+    if(not Ground) {
+        Play.Drag.Last = nil
+        return
+    }
+    const Floor = Ground.Position + Vector3.new(0, 0.03, 0)
+    const Color = Ground.Instance.Color:Lerp(Color3.fromRGB(200, 190, 170), 0.4)
+    -- Fastest as it lands, slowing to nothing
+    const Speed = 1 - math.clamp((Since - Landed) / (Stopped - Landed), 0, 1)
+    const Random_ = Random.new()
+    const Side = Play.Forward:Cross(Vector3.yAxis)
+    if(not Play.Done["Land"]) {
+        Play.Done["Land"] = true
+        for(i = 1, LAND_PUFFS) {
+            const Out = Side * Random_:NextNumber(-3, 3) + Play.Forward * Random_:NextNumber(-1, 1)
+            Puff(Floor + Out * 0.3, Color, Random_:NextNumber(2.5, 4), Out + Vector3.new(0, Random_:NextNumber(0.5, 2), 0))
+        }
+    }
+    const Away = Side * Random_:NextNumber(-1.5, 1.5) - Play.Forward * Random_:NextNumber(0, 1.5) + Vector3.new(0, Random_:NextNumber(0.3, 1.2), 0)
+    Puff(Floor + Side * Random_:NextNumber(-0.5, 0.5), Color, 1.2 + 2.3 * Speed, Away * (0.5 + Speed))
+    const Last = Play.Drag.Last
+    if(Last) Groove(Last, Floor, Ground.Instance.Color:Lerp(Color3.new(0, 0, 0), 0.45))
+    Play.Drag.Last = Floor
+}
+
+function ShotFor(Play: Playing, Clock: number): Shot | nil {
+    const Caster = Play.Find(Play.Caster)
+    const Target = Play.Find(Play.Target)
+    const CasterRoot = RootOf(Caster)
+    const TargetRoot = RootOf(Target)
+    if(not CasterRoot or not TargetRoot) return nil
+    const C = CasterRoot.Position
+    const T = TargetRoot.Position
+    const Up = Vector3.yAxis
+    const Forward = Play.Forward
+    const Right = Forward:Cross(Up)
+    const Stage = Play.Stage
+
+    if(Stage == "Start" or Stage == "Slam") {
+        const Middle = (C + T) / 2
+        return { Name: "Side", At: CFrame.lookAt(Middle + Right * SIDE_DISTANCE + Up * SIDE_HEIGHT, Middle + Up * 1.5), Fov: Play.Fov, Rate: 0 }
+    }
+    if(Stage == "Souls" or Stage == "Kick" or (Stage == "Choose" and Play.Picked == 0)) {
+        if(Stage == "Souls") {
+            const SoulsAt = Play.StageAt["Souls"] ?? Clock
+            Play.Shoulder = SHOULDER_PUSH * Smooth((Clock - SoulsAt - (ULT_TIMES.Choose - ULT_TIMES.Souls)) / ULT_TIMES.ChooseTime)
+        }
+        const From = T + Forward * (SHOULDER_DISTANCE - Play.Shoulder) + Up * SHOULDER_HEIGHT
+        return { Name: "Shoulder", At: CFrame.lookAt(From, C + Up * SHOULDER_LOOK_UP), Fov: Play.Fov, Rate: 0 }
+    }
+    if(Stage == "Choose") {
+        const Hand = HandOf(Caster) ?? C + Up * 4
+        return { Name: "Hand", At: CFrame.lookAt(C + Forward * HAND_DISTANCE + Up * HAND_HEIGHT, Hand + Up), Fov: Play.Fov, Rate: 5 }
+    }
+    if(Stage == "Determination") {
+        const Since = Clock - (Play.StageAt["Determination"] ?? Clock)
+        const Behind = C - Forward * BEHIND_DISTANCE + Up * BEHIND_HEIGHT + Right * BEHIND_SIDE
+        if(Since < DETERMINATION_TIMES.CloseUp) {
+            return { Name: "Determination", At: CFrame.lookAt(Behind, T + Up * 0.5), Fov: Play.Fov, Rate: 0 }
+        }
+        -- Its head, eased (it whirls round as it rolls)
+        const Head = Play.FaceAt ?? PartOf(Target, "Head")?.Position ?? T + Up * 1.5
+        const Face = Head - Forward * CLOSE_DISTANCE + Up * 0.15
+        -- Fast at first, slowing as it gets there
+        const Alpha = 1 - (1 - math.clamp((Since - DETERMINATION_TIMES.CloseUp) / DETERMINATION_TIMES.CloseTime, 0, 1)) ^ CLOSE_EASE
+        const Fov = Play.Fov + (CLOSE_FOV - Play.Fov) * Alpha
+        -- There: on the face, following it softly as it gets up
+        if(Alpha >= 1) return { Name: "DeterminationFace", At: CFrame.lookAt(Face, Head), Fov: Fov, Rate: FACE_RATE }
+        return { Name: "Determination", At: CFrame.lookAt(Behind:Lerp(Face, Alpha), Head), Fov: Fov, Rate: 0 }
+    }
+    if(Stage == "Justice") {
+        const Since = Clock - (Play.StageAt["Justice"] ?? Clock)
+        if(Since < JUSTICE_TIMES.Dash) {
+            -- The kick, from the side of the two (it flies across)
+            const Middle = (C + T) / 2
+            return { Name: "JusticeSide", At: CFrame.lookAt(Middle + Right * SIDE_DISTANCE + Up * SIDE_HEIGHT, Middle + Up * 1.5), Fov: Play.Fov, Rate: 0 }
+        }
+        if(Since < JUSTICE_TIMES.Arrive) {
+            -- The dash, from behind the caster, easing after its blinks
+            return { Name: "JusticeDash", At: CFrame.lookAt(C - Forward * 8 + Up * 3.5, T), Fov: Play.Fov, Rate: 8 }
+        }
+        if(Since < JUSTICE_TIMES.Burst) {
+            -- Round it, ahead of the caster on the ring, pushed in as time slows
+            const Into = Since - JUSTICE_TIMES.Shoot
+            const Progress = JusticeProgress(Into)
+            const Turned = Progress * JUSTICE_LAPS * math.pi * 2 + SHOOT_AHEAD
+            const Left = Up:Cross(Forward)
+            const Way = -Forward * math.cos(Turned) + Left * math.sin(Turned)
+            const Out = SHOOT_FAR + (SHOOT_NEAR - SHOOT_FAR) * Smooth(Into / JUSTICE_TIMES.ShootTime)
+            return { Name: "JusticeRing", At: CFrame.lookAt(T + Way * Out + Up * SHOOT_UP, T), Fov: Play.Fov, Rate: 10 }
+        }
+        -- Thrown off, and the spear after it: over the caster's right shoulder
+        const Behind = C - Forward * BEHIND_DISTANCE + Up * BEHIND_HEIGHT + Right * BEHIND_SIDE
+        return { Name: "JusticeBehind", At: CFrame.lookAt(Behind, T + Up * 0.5), Fov: Play.Fov, Rate: 0 }
+    }
+    if(Stage == "Patience") {
+        const Real = Clock - (Play.StageAt["Patience"] ?? Clock)
+        const Time = PatienceStory(Real)
+        const Middle = (C + T) / 2
+        if(Time < PATIENCE_TIMES.Rope) {
+            -- The kick, from the side of the two (it flies across)
+            return { Name: "PatienceSide", At: CFrame.lookAt(Middle + Right * SIDE_DISTANCE + Up * SIDE_HEIGHT, Middle + Up * 1.5), Fov: Play.Fov, Rate: 0 }
+        }
+        if(Real < PATIENCE_SLOW_FROM) {
+            -- The rope thrown and pulled in, over the caster's left shoulder (its rope hand)
+            const Behind = C - Forward * BEHIND_DISTANCE + Up * BEHIND_HEIGHT - Right * BEHIND_SIDE
+            return { Name: "PatienceBehind", At: CFrame.lookAt(Behind, T + Up * 0.5), Fov: Play.Fov, Rate: 0 }
+        }
+        if(Time < PATIENCE_TIMES.Spin) {
+            -- Time slowing: swung round to the side of the two, low, pushed in as it comes onto the tip
+            const Push = Smooth((Real - PATIENCE_SLOW_FROM) / PATIENCE_SLOW_REAL)
+            const Away = PATIENCE_FAR + (PATIENCE_NEAR - PATIENCE_FAR) * Push
+            return { Name: "PatienceSlow", At: CFrame.lookAt(Middle + Right * Away + Up * 0.8, Middle + Up * 0.6), Fov: Play.Fov, Rate: 6 }
+        }
+        -- The spin kick and off it goes, from further out
+        return { Name: "PatienceSlow", At: CFrame.lookAt(Middle + Right * PATIENCE_WIDE + Up * 3, Middle + Up * 2), Fov: Play.Fov, Rate: 4 }
+    }
+    if(Stage == "Kindness") {
+        const Since = Clock - (Play.StageAt["Kindness"] ?? Clock)
+        if(Since < KINDNESS_TIMES.Wave) {
+            -- Low, in front of the caster and to its right, looking up at it kneeling, pushed in
+            -- as the light gathers
+            const Push = 1 - KIND_PUSH * Smooth(Since / KINDNESS_TIMES.Heal)
+            const From = C + (Forward * KIND_AHEAD + Right * KIND_SIDE) * Push + Up * KIND_LOW
+            return { Name: "KindnessLow", At: CFrame.lookAt(From, C + Up * 0.6), Fov: Play.Fov, Rate: 4 }
+        }
+        -- The wave: high behind the caster, the ring running out round it and the one thrown off
+        const Wide = C - Forward * KIND_BACK + Right * KIND_WIDE_SIDE + Up * KIND_WIDE_UP
+        return { Name: "KindnessWide", At: CFrame.lookAt(Wide, C + Forward * KIND_LOOK_AHEAD), Fov: Play.Fov, Rate: 0 }
+    }
+    if(Stage == "Bravery") {
+        const Since = Clock - (Play.StageAt["Bravery"] ?? Clock)
+        const Floor = Play.Bravery?.Floor.Position ?? T
+        if(Since < BRAVERY_TIMES.Land) {
+            -- Thrown, from behind the caster as Determination's
+            const Behind = C - Forward * BEHIND_DISTANCE + Up * BEHIND_HEIGHT + Right * BEHIND_SIDE
+            return { Name: "BraveryBehind", At: CFrame.lookAt(Behind, T + Up * 0.5), Fov: Play.Fov, Rate: 0 }
+        }
+        -- From the side, going up with it, then round it up there
+        const Angle = math.clamp(Since - BRAVERY_TIMES.Juggle, 0, BRAVERY_TIMES.PullBack - BRAVERY_TIMES.Juggle) * ORBIT_SPEED
+        const Way = Right * math.cos(Angle) + Forward * math.sin(Angle)
+        const From = T + Way * ORBIT_DISTANCE
+        const Orbit = CFrame.lookAt(Vector3.new(From.X, math.max(T.Y - ORBIT_LOW, Floor.Y + 3), From.Z), T)
+        if(Since < BRAVERY_TIMES.PullBack) return { Name: "BraveryUp", At: Orbit, Fov: Play.Fov, Rate: ORBIT_RATE }
+        -- The hits over, pulled back and down until the whole of it shows, the ground to over the
+        -- caster up there, for the smash and the two coming down
+        const Tall = (Play.Bravery?.Height ?? 30) + WIDE_OVER
+        const Away = (Tall / 2) / math.tan(math.rad(Play.Fov / 2)) * WIDE_MARGIN
+        const Wide = CFrame.lookAt(Floor + Way * Away + Up * WIDE_UP, Floor + Up * (Tall / 2))
+        const Pull = Smooth((Since - BRAVERY_TIMES.PullBack) / BRAVERY_TIMES.PullTime)
+        return { Name: "BraveryUp", At: Orbit:Lerp(Wide, Pull), Fov: Play.Fov, Rate: ORBIT_RATE }
+    }
+    if(Stage == "Integrity") {
+        const Since = IntegrityStory(Clock - (Play.StageAt["Integrity"] ?? Clock))
+        const Middle = (C + T) / 2
+        const FlipWay = Play.Integrity?.FlipWay ?? Forward
+        let Side = FlipWay:Cross(Up)
+        if(Side:Dot(Forward) > 0) Side = -Side
+        if(Since < INTEGRITY_TIMES.Swing) {
+            -- The swing, from behind the caster's right shoulder
+            const Behind = C - Forward * BEHIND_DISTANCE * 1.3 + Up * BEHIND_HEIGHT + Right * BEHIND_SIDE
+            return { Name: "IntegritySwing", At: CFrame.lookAt(Behind, Middle + Up), Fov: Play.Fov, Rate: 0 }
+        }
+        if(Since < INTEGRITY_TIMES.Appear) {
+            -- Thrown far off: followed from behind it, the caster gone meanwhile
+            const Chase = T - FlipWay * CHASE_BACK + Side * CHASE_SIDE + Up * CHASE_UP
+            return { Name: "IntegrityChase", At: CFrame.lookAt(Chase, T + Up * 0.5), Fov: Play.Fov, Rate: 9 }
+        }
+        -- The flips, from the side of the way they go (the side they started from), following
+        return { Name: "IntegrityFlip", At: CFrame.lookAt(Middle + Side * FLIP_SIDE + Up * FLIP_HIGH, Middle + Up * 0.5), Fov: Play.Fov, Rate: 6 }
+    }
+    if(Stage == "Perseverance") {
+        const Since = Clock - (Play.StageAt["Perseverance"] ?? Clock)
+        const Laid = Play.Perseverance?.Laid.Position ?? T
+        const Times = PERSEVERANCE_TIMES
+        if(Since < Times.NailThrow) {
+            -- The chains whirled and thrown, over the caster's left shoulder (its chain hand)
+            const Behind = C - Forward * BEHIND_DISTANCE + Up * BEHIND_HEIGHT - Right * BEHIND_SIDE
+            return { Name: "PerseveranceBehind", At: CFrame.lookAt(Behind, T + Up * 0.5), Fov: Play.Fov, Rate: 0 }
+        }
+        if(Since < Times.Crouch) {
+            -- The nails pitched: from the side, far enough out to see all four stick round it
+            const Middle = (C + Laid) / 2
+            return { Name: "PerseveranceNailThrow", At: CFrame.lookAt(Middle + Right * NAIL_SIDE + Up * NAIL_SIDE_UP, Middle), Fov: Play.Fov, Rate: 0 }
+        }
+        if(Since < Times.Apex) {
+            -- The leap: low behind the caster, looking up after it
+            const Low = Laid - Forward * LEAP_BACK + Right * LEAP_SIDE + Up * LEAP_LOW
+            return { Name: "PerseveranceLeap", At: CFrame.lookAt(Low, C + Up * 1.5), Fov: Play.Fov + LEAP_FOV, Rate: 0 }
+        }
+        if(Since < Times.Land) {
+            -- The hammers: from high behind the caster, down over its shoulder at the four nails
+            const High = C - Forward * HAMMER_BACK + Up * HAMMER_UP + Right * HAMMER_SIDE
+            return { Name: "PerseveranceHammers", At: CFrame.lookAt(High, Laid), Fov: Play.Fov, Rate: 5 }
+        }
+        -- Nailed down: low, from beside its head
+        const Head = Laid + Forward * 3
+        return { Name: "PerseveranceNailed", At: CFrame.lookAt(Head + Right * NAILED_SIDE + Up * NAILED_UP, Laid), Fov: Play.Fov, Rate: 0 }
+    }
+    return nil
+}
+
+function StepCamera(Play: Playing, Delta: number) {
+    const Head = PartOf(Play.Find(Play.Target), "Head")
+    if(Head) {
+        const Last = Play.FaceAt
+        Play.FaceAt = Last ? Last:Lerp(Head.Position, 1 - math.exp(-FACE_EASE * Delta)) : Head.Position
+    }
+    const Shot = ShotFor(Play, Now())
+    if(not Shot) return
+    const Camera = workspace.CurrentCamera
+    Camera.CameraType = Enum.CameraType.Scriptable
+    const Cut = Shot.Name ~= Play.LastShot and Shot.Rate == 0
+    const Alpha = Shot.Rate > 0 ? 1 - math.exp(-Shot.Rate * Delta) : 1
+    const From = Play.CameraAt
+    Play.CameraAt = (Cut or not From) ? Shot.At : From:Lerp(Shot.At, Alpha)
+    Play.LastShot = Shot.Name
+    Camera.CFrame = Play.CameraAt
+    Camera.FieldOfView = Shot.Fov
+}
+
+-- Determination, as its two see it, by how long since it started
+function StepDetermination(Play: Playing) {
+    const Since = Now() - (Play.StageAt["Determination"] ?? Now())
+    const Target = Play.Find(Play.Target)
+    const Head = PartOf(Target, "Head") ?? RootOf(Target)
+    const Once = (Name: string, At: number): boolean => {
+        if(Play.Done[Name] or Since < At) return false
+        Play.Done[Name] = true
+        return true
+    }
+    if(Once("Blind", DETERMINATION_TIMES.Blind)) Play.Blind = StartBlind()
+    const Blind = Play.Blind
+    if(not Blind) return
+    const Dark = Smooth((Since - DETERMINATION_TIMES.Blind) / DETERMINATION_TIMES.BlindTime) * (1 - Smooth((Since - DETERMINATION_TIMES.Unblind) / DETERMINATION_TIMES.UnblindTime))
+    SetDark(Blind, Dark)
+    if(Head) {
+        for(const [Index, Wall] of ipairs(Blind.Walls)) Wall.CFrame = CFrame.new(Head.Position + Blind.WallOffsets[Index])
+    }
+
+    if(Once("Eyes", DETERMINATION_TIMES.Eyes)) MakeEyes(Blind)
+    if(Blind.Eyes and Head) {
+        const Anchor = Blind.EyesAnchor
+        if(Anchor) Anchor.CFrame = CFrame.new(Head.Position + Play.Forward * EYES_BEHIND + Vector3.yAxis * EYES_UP)
+        -- The Bling rings as Tridents' wind-up: one every FlashEvery, through FlashTime
+        const Into = Since - DETERMINATION_TIMES.Flash
+        if(Into >= 0 and Into < DETERMINATION_TIMES.FlashTime) {
+            const Count = math.floor(Into / DETERMINATION_TIMES.FlashEvery)
+            if(Once(`Flash${Count}`, DETERMINATION_TIMES.Flash + Count * DETERMINATION_TIMES.FlashEvery)) {
+                const Bling = FindSound(["Bling"])
+                if(Bling) PlaySound(Bling, Head.Position)
+            }
+        }
+        SetEyes(Blind, Since)
+    }
+    const Gui = Play.Gui
+    if(Once("Black", DETERMINATION_TIMES.Black) and Gui) Blind.Black = MakeBlack(Gui)
+    if(Once("Slash", DETERMINATION_TIMES.Slash)) {
+        if(Gui) PlaySlash(Gui)
+        const Sound = FindSound(["Fire", "Ult", "Slash"])
+        if(Sound and Head) PlaySound(Sound, Head.Position)
+    }
+    if(Once("Unblack", DETERMINATION_TIMES.Unblind)) FadeBlack(Blind)
+    if(Once("Hit", DETERMINATION_TIMES.Hit)) Shake(5, 0.6)
+    if(Since >= DETERMINATION_TIMES.Unblind + DETERMINATION_TIMES.UnblindTime) {
+        EndBlind(Blind)
+        Play.Blind = nil
+    }
+}
+
+function Finish(Play: Playing) {
+    if(Play.Ended) return
+    Play.Ended = true
+    if(Plays[Play.Id] == Play) Plays[Play.Id] = nil
+    for(const Connection of Play.Connections) Connection:Disconnect()
+    if(Play.Viewer) {
+        CloseSoulChoice()
+        Play.ReleaseCamera?.()
+        CloseScreen(Play.Screen)
+    }
+    if(Play.Blind) EndBlind(Play.Blind)
+    Play.Blind = nil
+    if(Play.Bravery) EndBravery(Play.Bravery)
+    Play.Bravery = nil
+    if(Play.Justice) EndJustice(Play.Justice)
+    Play.Justice = nil
+    if(Play.Patience) EndPatience(Play.Patience)
+    Play.Patience = nil
+    if(Play.Kindness) EndKindness(Play.Kindness)
+    Play.Kindness = nil
+    if(Play.Integrity) EndIntegrity(Play.Integrity)
+    Play.Integrity = nil
+    if(Play.Perseverance) EndPerseverance(Play.Perseverance)
+    Play.Perseverance = nil
+    -- What is left goes down and away by itself
+    const Clock = os.clock()
+    for(const Jar of Play.Jars) {
+        if(Jar.SinkAt == nil) Jar.SinkAt = Clock
+    }
+    const Leftover = Play
+    const Flight = Play.Flight
+    if(Flight and Flight.AbsorbAt == nil) Flight.AbsorbAt = Clock
+    const Cleanup = RunService.RenderStepped:Connect((Delta) => {
+        StepJars(Leftover, Delta)
+        if(Leftover.Jars.length == 0 and Leftover.Shards.length == 0 and Leftover.Flight == nil) Cleanup:Disconnect()
+    })
+}
+
+function Start(Id: number, Caster: string, Target: string, Data: CFrame, Find: (Name: string) => Model | nil): Playing {
+    let Forward = Vector3.new(Data.LookVector.X, 0, Data.LookVector.Z)
+    Forward = Forward.Magnitude > 1e-3 ? Forward.Unit : Vector3.new(0, 0, -1)
+    const Play: Playing = {
+        Id: Id,
+        Caster: Caster,
+        Target: Target,
+        Find: Find,
+        Viewer: IsViewer(Caster, Target),
+        Forward: Forward,
+        Stage: "Start",
+        StageAt: {},
+        Picked: 0,
+        LastHeard: os.clock(),
+        Jars: [],
+        Shards: [],
+        Flight: nil,
+        Screen: nil,
+        Gui: nil,
+        ReleaseCamera: nil,
+        -- Not the camera's own: that is wider while the viewer moves fast (Fov)
+        Fov: BASE_FOV,
+        CameraAt: nil,
+        LastShot: "",
+        Shoulder: 0,
+        Blind: nil,
+        Drag: { PuffAt: 0, Last: nil },
+        Bravery: nil,
+        Justice: nil,
+        Patience: nil,
+        Kindness: nil,
+        Integrity: nil,
+        Perseverance: nil,
+        FaceAt: nil,
+        Done: {},
+        Connections: [],
+        Ended: false,
+    }
+    Plays[Id] = Play
+    Play.Connections:push(RunService.RenderStepped:Connect((Delta) => {
+        if(os.clock() - Play.LastHeard > STALE_TIME) {
+            Finish(Play)
+            return
+        }
+        StepJars(Play, Delta)
+        if(Play.Stage == "Determination") {
+            StepDrag(Play)
+            if(Play.Viewer) StepDetermination(Play)
+        }
+        if(Play.Stage == "Bravery") {
+            StepBravery(Play)
+            if(Play.Viewer) StepBraveryView(Play)
+        }
+        if(Play.Stage == "Justice") {
+            StepJustice(Play)
+            if(Play.Viewer) StepJusticeView(Play)
+        }
+        if(Play.Stage == "Patience") {
+            StepPatience(Play)
+            if(Play.Viewer) StepPatienceView(Play)
+        }
+        if(Play.Stage == "Kindness") {
+            StepKindness(Play)
+            if(Play.Viewer) StepKindnessView(Play)
+        }
+        if(Play.Stage == "Integrity") {
+            StepIntegrity(Play)
+            if(Play.Viewer) StepIntegrityView(Play)
+        }
+        if(Play.Stage == "Perseverance") {
+            StepPerseverance(Play)
+            if(Play.Viewer) StepPerseveranceView(Play)
+        }
+    }))
+    if(Play.Viewer) {
+        Preload()
+        -- The bars sliding in, no black
+        Play.Screen = OpenScreen(false)
+        Play.Gui = Play.Screen?.Gui
+        Play.ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta: number) => StepCamera(Play, Delta))
+    }
+    return Play
+}
+
+-- A stage the server sent (ClientHandler's AsgoreUlt)
+export function OnAsgoreUlt(Id: number, Stage: AsgoreUltStage, Caster: string, Target: string, Data: CFrame, At: number, Value: number, Find: (Name: string) => Model | nil) {
+    -- Over (skipped too): nothing more of it is shown, nor started again as if joined partway
+    if(Over[Id]) return
+    let Play = Plays[Id]
+    if(Stage == "End") {
+        Over[Id] = true
+        if(Play) Finish(Play)
+        return
+    }
+    if(not Play) {
+        -- Joined partway, or Start was lost: from here on
+        Play = Start(Id, Caster, Target, Data, Find)
+    }
+    Play.LastHeard = os.clock()
+    Play.Stage = Stage
+    Play.StageAt[Stage] = At
+
+    if(Stage == "Slam") {
+        if(Play.Viewer) Shake(3, 0.5)
+    } else if(Stage == "Souls") {
+        const Sound = FindSound(["Fire", "Ult", "SoulsRise"])
+        if(Sound) PlaySound(Sound, Data.Position)
+        -- Skipped ahead by however late it came
+        const Late = math.clamp(Now() - At, 0, JAR_RISE_TIME)
+        for(const [Index, Spot] of ipairs(JAR_SPOTS)) {
+            const Jar = BuildJar(Index, Data * CFrame.new(Spot))
+            if(not Jar) continue
+            Jar.RiseAt -= Late
+            Play.Jars:push(Jar)
+        }
+    } else if(Stage == "Choose") {
+        Play.Picked = Value
+        if(Play.Viewer) CloseSoulChoice()
+        const Clock = os.clock()
+        for(const Jar of Play.Jars) {
+            Jar.SinkAt = Clock
+            if(Jar.Index == Value) {
+                BreakJar(Play, Jar)
+                Play.Flight = { Soul: Jar.Soul, From: Jar.Soul:GetPivot(), At: Clock, AbsorbAt: nil }
+            }
+        }
+    } else if(Stage == "Determination" or Stage == "Bravery" or Stage == "Justice" or Stage == "Patience" or Stage == "Kindness" or Stage == "Integrity" or Stage == "Perseverance" or Stage == "Kick") {
+        const Flight = Play.Flight
+        if(Flight and Flight.AbsorbAt == nil) Flight.AbsorbAt = os.clock()
+        if(Stage == "Bravery" and not Play.Bravery) Play.Bravery = StartBravery(Play, Data, Value)
+        if(Stage == "Justice" and not Play.Justice) Play.Justice = { Gun: nil, HeldSpear: nil, Last: [], LastRoot: nil, Grade: nil }
+        if(Stage == "Patience" and not Play.Patience) Play.Patience = { Rope: nil, Hand: nil, Tip: nil, Caught: nil, Rings: [], Grade: nil }
+        if(Stage == "Kindness" and not Play.Kindness) Play.Kindness = { Center: Data.Position, Motes: 0, Glow: nil, Light: nil }
+        if(Stage == "Integrity" and not Play.Integrity) Play.Integrity = { FlipWay: Data.LookVector, Floor: Data.Position.Y, Bars: [], History: [], HeldSpear: nil, Caster: nil, Seen: CHAIN_SEEN }
+        if(Stage == "Perseverance" and not Play.Perseverance) Play.Perseverance = { Laid: Data, Floors: nil, Nails: [], Hammers: [], NailFrom: nil, HammerFrom: [] }
+    }
+}

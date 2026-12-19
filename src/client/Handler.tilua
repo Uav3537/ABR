@@ -1,0 +1,840 @@
+import { z } from "zod"
+import { defineClient } from "../shared/Network/Handler"
+import { ClassStatsSchema, EntityStatsSchema } from "../shared/Classes/Stats"
+import { RemoveEntity, SetEntity, SyncEntities } from "../shared/State/EntityState"
+import { ClassesSchema, SkillKeysSchema } from "../shared/Classes/ClassConfig"
+import { AnimationSchema, BasePartSchema, CFrameSchema, Color3Schema, ModelSchema, SoundSchema, Vector3Schema } from "../shared/Network/Schemas"
+import { PlayAnimation, SetAnimationSpeed, StopAnimations } from "../shared/Effects/Animations"
+import { CombatLinkSchema, CombatModeSchema, PlayerSchema, SetCombat } from "../shared/State/CombatState"
+import { PlayerRecordSchema, SetRecord } from "../shared/State/RecordState"
+import { PlayerSettingsSchema } from "../shared/State/SettingsState"
+import { ApplySavedSettings } from "./Settings"
+import { OpenCommandBar, ShowAdminOutput } from "./CommandBar"
+import { PushChat } from "../shared/State/ChatState"
+import { AddInvite, DuelResultSchema, Notice, RemoveInvite } from "../shared/State/DuelState"
+import { WatchDuelHide } from "../shared/Effects/DuelHide"
+import { StartSpectate, StopSpectate } from "./Spectate"
+import { PlayBlaster } from "../shared/SkillEffects/Sans/BlasterEffect"
+import { AimBone, PlayBone, StopBone } from "../shared/SkillEffects/Sans/BoneEffect"
+import { PlayStaticBone } from "../shared/SkillEffects/Sans/StaticBoneEffect"
+import { PlaySpear, SetSpearLit, ShowHeld, StopSpear } from "../shared/SkillEffects/Asgore/SpearEffect"
+import { AimFireball, PlayFireball } from "../shared/SkillEffects/Asgore/FireballEffect"
+import { PlayGeyser } from "../shared/SkillEffects/Asgore/GeyserEffect"
+import { PlayCounter } from "../shared/SkillEffects/Asgore/CounterEffect"
+import { PlayMeleeSlash, PlaySlash } from "../shared/SkillEffects/Common/SlashEffect"
+import { FlyingSlashKinds, PlayFlyingSlash, PlaySlashBigHit } from "../shared/SkillEffects/GTFrisk/FlyingSlashEffect"
+import { PlayGroundWave } from "../shared/SkillEffects/GTFrisk/GroundWaveEffect"
+import { PlayBoneWall } from "../shared/SkillEffects/Sans/BoneWallEffect"
+import { PlayBoneBox } from "../shared/SkillEffects/Sans/BoneBoxEffect"
+import { PlayBoneStomp, PlayFunnyBone } from "../shared/SkillEffects/Sans/BoneStompEffect"
+import { PlayKnockback, StopKnockback } from "../shared/Knockback/KnockbackSmooth"
+import { PlayImpactEffect } from "../shared/Effects/ImpactEffect"
+import { BlockRefused, CooldownsEnded, PushedByServer, SetState, SkillKeysOpened } from "../shared/State/ClientState"
+import { CanLockOn, GetTarget, SetTarget, ShiftCamera } from "../shared/Camera/Camera"
+import { Teleport as TeleportEffect, PlaySound } from "../shared/Effects/Effects"
+import { Face, Knockback, StopPush } from "../shared/Knockback/Knockback"
+import { Block as BlockEffect, BlockBreak as BlockBreakEffect, BlockStart as BlockStartEffect, Clash as ClashEffect, Blunt, GetupEnd, GetupFlash, PerfectBlock as PerfectBlockEffect, Knife as KnifeEffect, LmbHitEffects, RedFlash, Sword as SwordEffect } from "../shared/Effects/HitEffects"
+import { AddDealt, ShowDamage } from "../shared/Effects/DamageNumbers"
+import { PlayHealEffect } from "../shared/Effects/HealEffect"
+import { BigCircleParticles, SmallParticles, SpawnBurst } from "../shared/Effects/EffectParts"
+import { GrowParts, ShrinkParts } from "../shared/Effects/ShieldParts"
+import { PlaySound as PlaySoundAt } from "../shared/Common/Sound"
+import { CancelEffect } from "../shared/SkillEffects/Common/Cancels"
+import { PlayBlaster4 } from "../shared/SkillEffects/Sans/Blaster4Cutscene"
+import { PlaySmallBlast } from "../shared/SkillEffects/GTGaster/SmallBlastEffect"
+import { FireBigBlast, PlayBigBlast } from "../shared/SkillEffects/GTGaster/BigBlastEffect"
+import { PlayFist } from "../shared/SkillEffects/GTGaster/FistEffect"
+import { PlayFistSlam } from "../shared/SkillEffects/GTGaster/FistSlamEffect"
+import { PlayDetermination } from "../shared/SkillEffects/GTGaster/DeterminationEffect"
+import { PlayBravery, PlayBraveBomb } from "../shared/SkillEffects/GTGaster/BraveryEffect"
+import { PlayJustice, PlayJusticeShot } from "../shared/SkillEffects/GTGaster/JusticeEffect"
+import { PlayIntegrity, PlayIntegritySaw } from "../shared/SkillEffects/GTGaster/IntegrityEffect"
+import { PlayKindness } from "../shared/SkillEffects/GTGaster/KindnessEffect"
+import { PlayPatience, PlayPatienceCatch } from "../shared/SkillEffects/GTGaster/PatienceEffect"
+import { PlayPerseverance } from "../shared/SkillEffects/GTGaster/PerseveranceEffect"
+import { PlayGTGasterCounter } from "../shared/SkillEffects/GTGaster/CounterEffect"
+import { PlayGTGasterUlt } from "../shared/SkillEffects/GTGaster/UltCutscene"
+import { PlayTeleCounter } from "../shared/SkillEffects/Sans/TeleCounterEffect"
+import { PlayGTFriskCounter } from "../shared/SkillEffects/GTFrisk/CounterEffect"
+import { PlayHate1Burst, PlayHate1Charge } from "../shared/SkillEffects/GTFrisk/Hate1Effect"
+import { GlowKnives, LightKnives, RedKnife } from "../shared/SkillEffects/XTFrisk/KnifeGlow"
+import { PlayOverwriteHeal } from "../shared/SkillEffects/XTFrisk/OverwriteHealEffect"
+import { PlayCrossSummon } from "../shared/SkillEffects/XTFrisk/CrossSummonEffect"
+import { PlayXTFriskRally, PlayXTFriskRallyHit } from "../shared/SkillEffects/XTFrisk/RallyEffect"
+import { PlayXTFriskButton, PlayXTFriskCounter } from "../shared/SkillEffects/XTFrisk/CounterEffect"
+import { PlayXTFriskSoulRip } from "../shared/SkillEffects/XTFrisk/SoulRipEffect"
+import { PlayXTFriskRewrite } from "../shared/SkillEffects/XTFrisk/RewriteEffect"
+import { PlayKnifeRun, PlayKnifeRunTouch, ThrowKnives } from "../shared/SkillEffects/XTFrisk/KnifeRunEffect"
+import { PlayXTFriskReset, PlayXTFriskResetSay } from "../shared/SkillEffects/XTFrisk/ResetEffect"
+import { PlayTrescuchillos, PlayTrescuchillosBlast } from "../shared/SkillEffects/XTFrisk/TrescuchillosEffect"
+import { PlayGTFriskExplosion } from "../shared/SkillEffects/GTFrisk/ExplosionEffect"
+import { PlayHate3Cast, PlayHate3Caught, PlayHate3Cutscene, PlayHate3Vortex } from "../shared/SkillEffects/GTFrisk/Hate3Effect"
+import { OnAsgoreUlt } from "../shared/SkillEffects/Asgore/UltCutscene"
+import { SetSkipPrompt } from "./CutsceneSkip"
+import { AsgoreUltStageSchema } from "../shared/SkillEffects/Asgore/UltTimeline"
+import { GetConfig } from "../shared/Classes/ClassConfig"
+
+const Players = game:GetService("Players")
+
+-- Targets come by name: a character can reach the client after the packet naming it
+function FindCharacter(Name: string): Model | nil {
+    const Owner = Players:FindFirstChild(Name) as Player | nil
+    if(Owner) return Owner.Character
+    return workspace:FindFirstChild("Entities")?:FindFirstChild("Dummys")?:FindFirstChild(Name) as Model | nil
+}
+
+-- Nothing of a 1v1 this client is not in is kept on it (shared/Effects/DuelHide)
+WatchDuelHide()
+
+-- How long a ForceLock waits for its target to be there, in seconds
+const FORCE_LOCK_WAIT = 5
+-- Bumped by each ForceLock and ForceUnlock: a ForceLock still waiting gives up once it changes
+let ForceLockId = 0
+
+-- What the server can fire at this client
+export const ClientHandler = {
+    -- This player may use the command bar (server/Core/Admin, answering client/Main's AdminCheck)
+    AdminAllowed: defineClient([], () => {
+        OpenCommandBar()
+    }),
+    -- What the server answered a command bar line with
+    AdminOutput: defineClient([z.array(z.string())], (Lines) => {
+        ShowAdminOutput(Lines)
+    }),
+    Update: defineClient([ClassStatsSchema], (Data) => {
+        SetState(Data)
+    }),
+    -- Every entity's stats, everyone's: sent when they change, by EntityId
+    EntityUpdate: defineClient([z.string(), EntityStatsSchema], (Id, Data) => {
+        SetEntity(Id, Data)
+    }),
+    EntityRemove: defineClient([z.string()], (Id) => {
+        RemoveEntity(Id)
+    }),
+    -- A chat message (server/Core/Chat): who said it (UserId, Name, DisplayName), what, and the
+    -- class they were playing (nil from the menu)
+    ChatMessage: defineClient([z.number(), z.string(), z.string(), z.string(), z.optional(ClassesSchema), z.optional(z.number())], (UserId, Name, DisplayName, Text, Class, Phase) => {
+        PushChat({ UserId: UserId, Name: Name, DisplayName: DisplayName, Text: Text, Class: Class, Phase: Phase })
+    }),
+    -- All of them at once, on joining
+    EntitySync: defineClient([z.array(z.object({ Id: z.string(), Data: EntityStatsSchema }))], (List) => {
+        SyncEntities(List)
+    }),
+    -- This client's own PvP state (server/Combat/PvP): its mode, and each player it is tagged with
+    -- A player's kills and deaths by class, by UserId (server/Core/Record): to everyone when
+    -- they change, and every player's to one who has just joined
+    Record: defineClient([z.number(), PlayerRecordSchema], (UserId, Record) => {
+        SetRecord(UserId, Record)
+    }),
+    -- This player's saved settings (server/Core/Settings), as they join: only if any are saved
+    Settings: defineClient([PlayerSettingsSchema], (Settings) => {
+        ApplySavedSettings(Settings)
+    }),
+    -- A 1v1 challenge to this player (server/Combat/Duel): who from, and the server's time it lapses
+    DuelInvite: defineClient([PlayerSchema, z.number()], (From, Until) => {
+        AddInvite(From, Until)
+    }),
+    -- From's challenge to this player stands no more
+    DuelInviteEnded: defineClient([PlayerSchema], (From) => {
+        RemoveInvite(From)
+    }),
+    -- How a challenge this player made to Target came out
+    DuelResult: defineClient([PlayerSchema, DuelResultSchema], (Target, Result) => {
+        Notice(Target, Result)
+    }),
+    Combat: defineClient([CombatModeSchema, z.array(CombatLinkSchema)], (Mode, Links) => {
+        SetCombat(Mode, Links)
+    }),
+    -- Locks onto Target's character. Replace also takes over from a target already locked. Sent
+    -- as the Player, not the character: the character can be far off and not streamed in yet
+    -- (a 1v1's box), when it would come as nil. Waits for it to be there, up to FORCE_LOCK_WAIT,
+    -- given up once another ForceLock or a ForceUnlock comes
+    ForceLock: defineClient([PlayerSchema, z.boolean()], (Target, Replace) => {
+        ForceLockId++
+        const Id = ForceLockId
+        task.spawn(function() {
+            const Until = os.clock() + FORCE_LOCK_WAIT
+            while(Id == ForceLockId and os.clock() < Until) {
+                const Character = Target.Character
+                if(Character and CanLockOn(Character)) {
+                    if(Replace or GetTarget() == nil) SetTarget(Character)
+                    return
+                }
+                task.wait()
+            }
+        })
+    }),
+    -- This player watches a 1v1 (server/Combat/Duel's Spectate): the arena's inside, where the
+    -- camera is kept, and its two (client/Spectate). Then over: back to the menu
+    SpectateStart: defineClient([CFrameSchema, Vector3Schema, PlayerSchema, PlayerSchema], (Area, Size, A, B) => {
+        StartSpectate(Area, Size, A, B)
+    }),
+    SpectateEnd: defineClient([], () => {
+        StopSpectate()
+    }),
+    ForceUnlock: defineClient([], () => {
+        ForceLockId++
+        SetTarget(nil)
+    }),
+    -- Another player's dash: this client's own is played by Controller as it starts
+    -- Class and Phase, in these and below, are the one who acts's, for its Config (GetConfig)
+    Dash: defineClient([z.string(), ClassesSchema, z.number(), z.number()], (Name, Class, Phase, Duration) => {
+        const Character = FindCharacter(Name)
+        const Config = GetConfig(Class, Phase)
+        if(not Character or not Config) return
+        Config.OnDash(Character, Duration)
+        const DashSound = Config.Sounds.Dash
+        if(DashSound) PlaySound(DashSound, Character)
+    }),
+    -- Another player's teleport: this client's own is made by Controller as it asks
+    Teleport: defineClient([z.string(), ClassesSchema, z.number(), Vector3Schema], (Name, Class, Phase, From) => {
+        const Character = FindCharacter(Name)
+        const Config = GetConfig(Class, Phase)
+        if(not Character or not Config) return
+        TeleportEffect(Character, From)
+        const TeleportSound = Config.Sounds.Teleport
+        if(TeleportSound) PlaySound(TeleportSound, Character)
+    }),
+    -- Another player's swing: this client's own is played by Controller
+    -- Swing is its number in the combo, 0 when the server didn't let it through
+    Swing: defineClient([z.string(), ClassesSchema, z.number(), z.number()], (Name, Class, Phase, Swing) => {
+        const Character = FindCharacter(Name)
+        const Config = GetConfig(Class, Phase)
+        if(Character and Config) {
+            PlaySound(Config.Sounds.Lmb, Character)
+            PlayMeleeSlash(Character, Config.MeleeSlashes, Swing)
+        }
+    }),
+    -- A swing's hit the server took, for everyone, the swinger too: Name is who was hit
+    -- Swing is the hit's number in the swinger's combo, for a class whose hits sound apart
+    LmbHit: defineClient([z.string(), ClassesSchema, z.number(), z.number()], (Name, Class, Phase, Swing) => {
+        const Character = FindCharacter(Name)
+        const Config = GetConfig(Class, Phase)
+        if(not Character or not Config) return
+        LmbHitEffects[(Config.LmbHitEffects ? Config.LmbHitEffects[Swing] : nil) ?? Config.LmbHitEffect](Character)
+        const Hits = Config.Sounds.LmbHits
+        PlaySound((Hits ? Hits[Swing] : nil) ?? Config.Sounds.LmbHit, Character)
+    }),
+    -- The block this client put up came sooner than the server lets one: let go of it here too
+    BlockRefused: defineClient([], () => {
+        BlockRefused:Fire()
+    }),
+    -- Name's block went up, for everyone: flashed for as long as a hit would be perfectly blocked
+    BlockStart: defineClient([z.string()], (Name) => {
+        const Character = FindCharacter(Name)
+        if(not Character) return
+        BlockStartEffect(Character)
+    }),
+    -- Character getting up after a knockback, for everyone: a flash while it can't be hit, and
+    -- the burst as that ends (server/Combat/Knockback)
+    Getup: defineClient([ModelSchema, z.enum(["Flash", "End"])], (Character, Kind) => {
+        if(Kind == "Flash") GetupFlash(Character)
+        else GetupEnd(Character)
+    }),
+    -- A blocker's shield, just put in their character by the server (server/Combat/Block): it appears
+    -- in a burst, as the original's EffectsModule.spawneffect, one streak and the Boom with it as
+    -- its SpawnSingle and SpawnBoom say (GTGaster's). Its parts with a GrowTime (GTGaster's orb)
+    -- grow from nothing over it, left out of the burst
+    ShieldSpawn: defineClient([ModelSchema], (Shield) => {
+        const Grown = GrowParts(Shield)
+        SpawnBurst(Shield, 0.5, Shield:GetAttribute("SpawnSingle") == true, Shield:GetAttribute("SpawnBoom") == true)
+        for(const Grow of Grown) Grow()
+    }),
+    -- A shield going, kept a moment by the server (its FadeOut): its parts with a ShrinkTime
+    -- shrink away over it
+    ShieldFade: defineClient([ModelSchema], (Shield) => {
+        ShrinkParts(Shield)
+    }),
+    -- Model appearing or going in the original's spawn burst, for everyone (shared/Effects/
+    -- EffectParts' SpawnBurst): one streak (Single), the Boom with it (Boom). GTGaster's hands
+    -- (server/Skills/GTGaster/Hands)
+    SpawnBurst: defineClient([ModelSchema, z.boolean(), z.boolean()], (Model, Single, Boom) => {
+        SpawnBurst(Model, 0.5, Single, Boom)
+    }),
+    -- One beam of GTGaster's SmallBlast, for everyone, the caster too (shared/SkillEffects/
+    -- GTGaster/SmallBlastEffect): its id, the caster, which hand, where the beam starts facing
+    -- the way it fires, the server's time it started, when it fires, when the hand goes back,
+    -- how long the beam lasts and grows, and its length and width. Drawn here; hit by the server
+    -- (server/Skills/GTGaster/Normal). Called off before it fires by SkillCancel
+    SmallBlast: defineClient([z.number(), ModelSchema, z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number()], (Id, Character, Index, From, StartedAt, Fire, Hold, Beam, Grow, Length, Width) => {
+        PlaySmallBlast(Id, Character, Index, From, StartedAt, { Fire: Fire, Hold: Hold, Beam: Beam, Grow: Grow }, Length, Width)
+    }),
+    -- GTGaster's BigBlast charging, for everyone, the caster too (shared/SkillEffects/GTGaster/
+    -- BigBlastEffect): its id, the caster, the server's time it started, and when the hands go
+    -- back. Called off before it fires by SkillCancel
+    BigBlast: defineClient([z.number(), ModelSchema, z.number(), z.number()], (Id, Character, StartedAt, Hold) => {
+        PlayBigBlast(Id, Character, StartedAt, Hold)
+    }),
+    -- Its beam firing: from where it starts facing the way it fires (where he stood and faced
+    -- then), the server's time, how long it grows and lasts, and its length and width. Drawn
+    -- here; hit by the server (server/Skills/GTGaster/Normal)
+    BigBlastFire: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number(), z.number()], (Id, From, FiredAt, Grow, Beam, Length, Width) => {
+        FireBigBlast(Id, From, FiredAt, Grow, Beam, Length, Width)
+    }),
+    -- GTGaster's Fist, for everyone, the caster too (shared/SkillEffects/GTGaster/FistEffect): its
+    -- id, where the big hand comes out facing the way it punches, the server's time it started,
+    -- when it punches, over how long and how far, when it goes, and the caster's scale. Drawn
+    -- here; hit by the server (server/Skills/GTGaster/Normal). Called off before it
+    -- punches by SkillCancel. One punching straight down is FistDown's
+    Fist: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number(), z.number(), z.number()], (Id, From, StartedAt, Punch, PunchTime, Distance, Gone, Scale) => {
+        PlayFist(Id, From, StartedAt, { Punch: Punch, PunchTime: PunchTime, Distance: Distance, Gone: Gone }, Scale, From.LookVector.Y < -0.99)
+    }),
+    -- GTGaster's FistDown reaching the ground, for everyone (shared/SkillEffects/GTGaster/
+    -- FistSlamEffect), over its KnockbackImpact: where, looking out of the ground, the caster's
+    -- scale, and what it landed on
+    FistSlam: defineClient([CFrameSchema, z.number(), z.optional(BasePartSchema)], (Where, Scale, Part) => {
+        PlayFistSlam(Where, Scale, Part)
+    }),
+    -- GTGaster's counter (Normal's fifth skill), once a swing is caught, for everyone (shared/
+    -- SkillEffects/GTGaster/CounterEffect): its id, the server's time it started, the caster's and
+    -- the swinger's names, his stand-in ("" for none), how high its root stands and its scale, the
+    -- swinger's and its scale, and the ground under him facing the way he did before he turned
+    -- his back. Called off early by SkillCancel
+    GTGasterCounter: defineClient([z.number(), z.number(), z.string(), z.string(), z.string(), z.number(), z.number(), z.string(), z.number(), CFrameSchema], (Id, StartedAt, Caster, Target, CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetScale, Origin) => {
+        PlayGTGasterCounter(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetScale, Origin)
+    }),
+    -- GTGaster's Ult, for everyone (shared/SkillEffects/GTGaster/UltCutscene): its id, when the
+    -- server started it, the caster's and the target's names, each one's stand-in ("" for none),
+    -- how high its root stands and its scale, the ground under the caster facing the target, and
+    -- the ground under the target. Called off early by SkillCancel (skipped, or one of the two gone)
+    GTGasterUlt: defineClient([z.number(), z.number(), z.string(), z.string(), z.string(), z.number(), z.number(), z.string(), z.number(), z.number(), CFrameSchema, Vector3Schema], (Id, StartedAt, Caster, Target, CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, Spot) => {
+        PlayGTGasterUlt(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, Spot)
+    }),
+    -- GTGaster's Determination (his Determination page's, ABR's own), for everyone, the caster too (shared/
+    -- SkillEffects/GTGaster/DeterminationEffect): its id, the ground it comes up from (upright,
+    -- facing the caster), the server's time it started, when it thrusts out and over how long,
+    -- when it sinks and over how long, how far it leans toward the caster, and
+    -- its length, width and warning ring's radius. Drawn here; hit by the server (server/Skills/
+    -- GTGaster/Souls). Called off before it comes up by SkillCancel
+    Determination: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number()], (Id, Ground, StartedAt, Rise, RiseTime, SinkAt, SinkTime, Tilt, Length, Width, Radius) => {
+        PlayDetermination(Id, Ground, StartedAt, { Rise: Rise, RiseTime: RiseTime, SinkAt: SinkAt, SinkTime: SinkTime }, Tilt, Length, Width, Radius)
+    }),
+    -- GTGaster's Bravery (his Bravery page's), for everyone, the caster too (shared/
+    -- SkillEffects/GTGaster/BraveryEffect): its id, the caster, the server's time it started, and
+    -- when the hands go back. Called off before then by SkillCancel
+    Bravery: defineClient([z.number(), ModelSchema, z.number(), z.number()], (Id, Character, StartedAt, Hold) => {
+        PlayBravery(Id, Character, StartedAt, Hold)
+    }),
+    -- One of its bombs: where it lies, the server's time it appeared, when it goes off and when it
+    -- is gone from then, and the caster's scale. Drawn here; hit by the server (server/Skills/
+    -- GTGaster/Souls)
+    BraveBomb: defineClient([Vector3Schema, z.number(), z.number(), z.number(), z.number()], (At, StartedAt, Fuse, Life, Scale) => {
+        PlayBraveBomb(At, StartedAt, Fuse, Life, Scale)
+    }),
+    -- GTGaster's Justice (his Justice page's), for everyone, the caster too (shared/
+    -- SkillEffects/GTGaster/JusticeEffect): its id, the caster, the server's time it started, when
+    -- Hand1 shoots and how far apart the rest do. Called off before they all have by SkillCancel
+    Justice: defineClient([z.number(), ModelSchema, z.number(), z.number(), z.number()], (Id, Character, StartedAt, First, Interval) => {
+        PlayJustice(Id, Character, StartedAt, First, Interval)
+    }),
+    -- One of its bolts: its id, where it starts facing the way it flies, the server's time it was
+    -- shot, its speed, how far it flies at most, and the caster's scale. Drawn here; hit by the
+    -- server (server/Skills/GTGaster/Souls), which calls it off (SkillCancel) as it hits someone
+    JusticeShot: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number()], (Id, Start, StartedAt, Speed, Distance, Scale) => {
+        PlayJusticeShot(Id, Start, StartedAt, Speed, Distance, Scale)
+    }),
+    -- GTGaster's Integrity cast (his Integrity page's Saw and Saws), for everyone, the caster too
+    -- (shared/SkillEffects/GTGaster/IntegrityEffect): its id, the caster, the server's time it
+    -- started, whether it is Saw's (true) or Saws', and when he is let go. Called off before the
+    -- saws are out by SkillCancel
+    Integrity: defineClient([z.number(), ModelSchema, z.number(), z.boolean(), z.number()], (Id, Character, StartedAt, Single, Hold) => {
+        PlayIntegrity(Id, Character, StartedAt, Single, Hold)
+    }),
+    -- One of its saws: where it starts and the way it goes, the server's time it was let go, its
+    -- speed, how fast it turns, how long it lasts, and the caster's scale. Drawn here; hit by the
+    -- server (server/Skills/GTGaster/Souls), going on through whoever it hits
+    IntegritySaw: defineClient([Vector3Schema, Vector3Schema, z.number(), z.number(), z.number(), z.number(), z.number()], (Start, Heading, StartedAt, Speed, Turn, Life, Scale) => {
+        PlayIntegritySaw(Start, Heading, StartedAt, Speed, Turn, Life, Scale)
+    }),
+    -- GTGaster's Kindness (his Kindness page's), for everyone, the caster too (shared/
+    -- SkillEffects/GTGaster/KindnessEffect): its id, the caster, the server's time it started and
+    -- when he is let go. Called off before he is healed by SkillCancel; the heal is HealEffect
+    Kindness: defineClient([z.number(), ModelSchema, z.number(), z.number()], (Id, Character, StartedAt, Hold) => {
+        PlayKindness(Id, Character, StartedAt, Hold)
+    }),
+    -- GTGaster's Patience (his Patience page's), for everyone, the caster too (shared/
+    -- SkillEffects/GTGaster/PatienceEffect): its id, the caster, the server's time it started and
+    -- when it is over. Called off by SkillCancel when it misses or is interrupted
+    Patience: defineClient([z.number(), ModelSchema, z.number(), z.number()], (Id, Character, StartedAt, Hold) => {
+        PlayPatience(Id, Character, StartedAt, Hold)
+    }),
+    -- The one Patience caught, bound to the caster's hand: its id, the caster, the one caught,
+    -- the server's time it caught them and how long they are held. Called off by SkillCancel
+    PatienceCatch: defineClient([z.number(), ModelSchema, ModelSchema, z.number(), z.number()], (Id, Character, Target, StartedAt, Hold) => {
+        PlayPatienceCatch(Id, Character, Target, StartedAt, Hold)
+    }),
+    -- GTGaster's Perseverance (his Perseverance page's), for everyone, the caster too (shared/
+    -- SkillEffects/GTGaster/PerseveranceEffect): its id, the caster, the middle it stabs, each
+    -- hand's way out from it, the server's time it started and how big he is. Called off by
+    -- SkillCancel when he is interrupted before it hits
+    Perseverance: defineClient([z.number(), ModelSchema, Vector3Schema, z.array(Vector3Schema), z.number(), z.number()], (Id, Character, Center, Ways, StartedAt, Scale) => {
+        PlayPerseverance(Id, Character, Center, Ways, StartedAt, Scale)
+    }),
+    -- Someone healed, for everyone (server/Combat/Heal, shared/Effects/HealEffect): who
+    HealEffect: defineClient([ModelSchema], (Character) => {
+        PlayHealEffect(Character)
+    }),
+    -- Two swings meeting, for everyone (server/Combat/Clash): Striker's swing struck Struck's
+    Clash: defineClient([z.string(), z.string()], (StrikerName, StruckName) => {
+        const Striker = FindCharacter(StrikerName)
+        const Struck = FindCharacter(StruckName)
+        if(not Striker or not Struck) return
+        ClashEffect(Striker, Struck)
+    }),
+    -- A hit a block took, for everyone: Name is who blocked; Kind, whether the block held, broke,
+    -- or was perfect
+    BlockEffect: defineClient([z.string(), z.enum(["Block", "Break", "Perfect"])], (Name, Kind) => {
+        const Character = FindCharacter(Name)
+        if(not Character) return
+        if(Kind == "Break") {
+            BlockBreakEffect(Character)
+        } else if(Kind == "Perfect") {
+            PerfectBlockEffect(Character)
+        } else {
+            BlockEffect(Character)
+        }
+    }),
+    -- Damage Name took, for everyone: a hit, KR draining away, or a hit dodged or blocked (shared/Classes/
+    -- DamageNumbers): drawn over them
+    DamageNumber: defineClient([z.string(), z.number(), z.enum(["Hit", "KR", "Burn", "Miss", "Blocked", "PerfectBlocked", "Heal"])], (Name, Amount, Kind) => {
+        const Character = FindCharacter(Name)
+        if(Character) ShowDamage(Character, Amount, Kind)
+    }),
+    -- Damage this client's own character dealt: added to the total on its screen
+    DamageDealt: defineClient([z.number()], (Amount) => {
+        AddDealt(Amount)
+    }),
+    -- This client's own character was hit: turned to From (the swinger) and pushed by Offset
+    -- (world space), here, as this client simulates it. Steady, at one speed all the way. Melee:
+    -- a swing's hit, the one turn a stunned character takes (shared/Knockback's HoldFacing)
+    Knockback: defineClient([Vector3Schema, Vector3Schema, z.number(), z.boolean(), z.optional(z.boolean()), z.optional(z.boolean())], (From, Offset, Time, Slide, Steady, Melee) => {
+        const Character = Players.LocalPlayer.Character
+        if(not Character) return
+        -- The lunge ends first, or it would pull the character back
+        PushedByServer:Fire(Time)
+        Face(Character, From, Melee == true)
+        Knockback(Character, Offset, Time, Slide, Steady ?? false)
+    }),
+    -- The push this client's own character is in, if any, ends where it is: the server took it
+    -- over (Asgore's SpearCharge, stopped where it caught someone)
+    PushStop: defineClient([], () => {
+        const Character = Players.LocalPlayer.Character
+        if(Character) StopPush(Character)
+    }),
+    -- A skill gave this client's character every cooldown back (GTGaster's Ult): those only the
+    -- client keeps end here
+    CooldownsEnded: defineClient([], () => {
+        CooldownsEnded:Fire()
+    }),
+    -- The server put this client's own character at Goal (a skill's teleport: Asgore's
+    -- SpearTele): put there here too, at once, its push ended, and a locked camera carried the
+    -- same way rather than easing all the way over
+    MovedTo: defineClient([CFrameSchema], (Goal) => {
+        const Character = Players.LocalPlayer.Character
+        const Root = Character?:FindFirstChild("HumanoidRootPart")
+        if(not Character or not Root or not Root:IsA("BasePart")) return
+        StopPush(Character)
+        const From = Root.Position
+        Root.CFrame = Goal
+        Root.AssemblyLinearVelocity = Vector3.zero
+        ShiftCamera(Goal.Position - From)
+    }),
+    -- Sans's Blaster, for everyone, the caster too: where it stops facing where it fires, when
+    -- the server started it, its scale, its charge, beam and fade times, its beam's length, and its
+    -- sounds' pitch. Drawn here; hit by the server
+    Blaster: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number()], (Id, Face, StartedAt, Size, ChargeTime, FireTime, FadeTime, Length, Pitch) => {
+        PlayBlaster(Id, Face, StartedAt, Size, ChargeTime, FireTime, FadeTime, Length, { Pitch: Pitch })
+    }),
+    -- Sans's Ult Blaster cutscene, for everyone (shared/SkillEffects/Sans/Blaster4Cutscene): its id, when the
+    -- server started it, the caster's and the target's names, the stand-in's name, where its root
+    -- starts facing the target, where the target was, its root's height over its feet, and its scale
+    -- (server/Skills/Sans/Blaster4).
+    -- Called off early by SkillCancel (skipped, or one of the two gone)
+    Blaster4: defineClient([z.number(), z.number(), z.string(), z.string(), z.string(), CFrameSchema, Vector3Schema, z.number(), z.number()], (Id, StartedAt, Caster, Target, StandIn, Start, TargetAt, RootHeight, Scale) => {
+        PlayBlaster4(Id, StartedAt, Caster, FindCharacter(Target), Target, StandIn, Start, TargetAt, RootHeight, Scale, FindCharacter(Caster))
+    }),
+    -- Sans's Telekinesis counter, for everyone (shared/SkillEffects/Sans/TeleCounterEffect): its id,
+    -- when the server started it, the caster's and the swinger's names, where the caster was and
+    -- where it was put (behind the swinger), the ground under the swinger (looking the way it faced), and how far
+    -- the swinger's feet are under its root (the path it is thrown along is laid out from the
+    -- two), and how much of that path ahead fits short of a wall. Called off early by SkillCancel
+    TeleCounter: defineClient([
+        z.number(), z.number(), z.string(), z.string(),
+        CFrameSchema, CFrameSchema, CFrameSchema, z.number(), z.number(),
+    ], (Id, StartedAt, Caster, Target, CasterFrom, CasterAt, Origin, Feet, Stretch) => {
+        PlayTeleCounter(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), CasterFrom, CasterAt, Origin, Feet, Stretch)
+    }),
+    -- A stage of Asgore's Soul Ult, for everyone (shared/SkillEffects/Asgore/UltCutscene): its id,
+    -- the stage, the caster's and the target's names, the stage's place (what it is differs by
+    -- stage), the server's time it started, and its number (the soul picked, for Choose)
+    AsgoreUlt: defineClient([z.number(), AsgoreUltStageSchema, z.string(), z.string(), CFrameSchema, z.number(), z.number()], (Id, Stage, Caster, Target, Data, At, Value) => {
+        OnAsgoreUlt(Id, Stage, Caster, Target, Data, At, Value, FindCharacter)
+    }),
+    -- Sans's Bone, for everyone, the caster too: its Id, where it starts facing the way it
+    -- flies, its velocity (studs a second), when the server fired it, how long it flies, and
+    -- where it appears, how long it takes to grow on its way from there to Start, and how
+    -- long it fades out at the end of its flight, and how far it flies before the map stops it.
+    -- Drawn here; hit by the server (server/Skills/Sans/Bone)
+    Bone: defineClient([z.number(), CFrameSchema, Vector3Schema, z.number(), z.number(), Vector3Schema, z.number(), z.number(), z.number(), z.number()], (Id, Start, Velocity, StartedAt, Lifetime, Appear, GrowTime, HoldTime, FadeTime, Reach) => {
+        PlayBone(Id, Start, Velocity, StartedAt, Lifetime, Appear, GrowTime, HoldTime, FadeTime, Reach)
+    }),
+    -- The server aimed a Bone as it set off, grown: where it flies from facing the way it goes,
+    -- its velocity, and how far it flies before the map stops it
+    BoneAim: defineClient([z.number(), CFrameSchema, Vector3Schema, z.number()], (Id, Start, Velocity, Reach) => {
+        AimBone(Id, Start, Velocity, Reach)
+    }),
+    -- The server stopped a Bone: stuck in Stuck (a part of who it hit), Relative from it, or, with neither,
+    -- against the map
+    BoneStop: defineClient([z.number(), z.optional(BasePartSchema), z.optional(CFrameSchema)], (Id, Stuck, Relative) => {
+        StopBone(Id, Stuck, Relative)
+    }),
+    -- A thrown weapon (Asgore's Spear, GTFrisk's sword), for everyone, the caster too: its Id,
+    -- where it starts facing the way it flies, its speed (studs a second), when the server threw
+    -- it, how long it flies, and how far it flies before the map stops it; with Thrower, it is
+    -- the one Thrower holds, hidden in the hand for HideFor and faded back in over ShowTime; Look,
+    -- what it looks like (shared/SkillEffects/Asgore/SpearEffect's LOOKS). Drawn here; hit by the
+    -- server (server/Skills/Asgore/Spear)
+    Spear: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number(), z.optional(ModelSchema), z.number(), z.number(), z.string()], (Id, Start, Speed, StartedAt, Lifetime, Reach, Thrower, HideFor, ShowTime, Look) => {
+        PlaySpear(Id, Start, Speed, StartedAt, Lifetime, Reach, Thrower, HideFor, ShowTime, Look)
+    }),
+    -- A thrower's held weapon, hidden by its throw, back in hand now, faded in over ShowTime
+    HeldWeaponShow: defineClient([ModelSchema, z.number()], (Character, ShowTime) => {
+        ShowHeld(Character, ShowTime)
+    }),
+    -- The server stopped a Spear in someone: stuck in Stuck (a part of who it hit), Relative from it, for
+    -- StuckTime, then fading out over FadeTime
+    -- Asgore's held spear lit (On) or gone out (server/Skills/Asgore/FireCharge)
+    SpearLit: defineClient([ModelSchema, z.boolean()], (Character, On) => {
+        SetSpearLit(Character, On)
+    }),
+    SpearStop: defineClient([z.number(), BasePartSchema, CFrameSchema, z.number(), z.number()], (Id, Stuck, Relative, StuckTime, FadeTime) => {
+        StopSpear(Id, Stuck, Relative, StuckTime, FadeTime)
+    }),
+    -- Asgore's Fireball, for everyone, the caster too: its Id, where it appears, when the server
+    -- threw it, and how long it waits there before it sets off. Drawn here; hit by the server
+    -- (server/Skills/Asgore/Fireball). Called off by SkillCancel
+    Fireball: defineClient([z.number(), Vector3Schema, z.number(), z.number()], (Id, From, StartedAt, HoldTime) => {
+        PlayFireball(Id, From, StartedAt, HoldTime)
+    }),
+    -- The server aimed a Fireball as it set off: where it flies from facing the way it goes, its
+    -- speed (studs a second), how long it flies at most, and how far before the map stops it
+    FireballAim: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number(), z.number()], (Id, Start, Speed, Lifetime, Reach, Spin, SpinUntil) => {
+        AimFireball(Id, Start, Speed, Lifetime, Reach, Spin, SpinUntil)
+    }),
+    -- Asgore's fire geyser, for everyone: its Id, the ground it stands on (facing as it does),
+    -- when the server warned of it and how long after it bursts (server/Skills/Asgore/
+    -- Geyser). Called off by SkillCancel
+    Geyser: defineClient([z.number(), CFrameSchema, z.number(), z.number()], (Id, Floor, StartedAt, BurstIn) => {
+        PlayGeyser(Id, Floor, StartedAt, BurstIn)
+    }),
+    -- Asgore's Counter striking the ground under the one it caught, for everyone: where, and
+    -- which blow, 1 or 2 (shared/SkillEffects/Asgore/CounterEffect)
+    Counter: defineClient([Vector3Schema, z.number()], (Floor, Stage) => {
+        PlayCounter(Floor, Stage)
+    }),
+    -- A slash swept round Character (shared/SkillEffects/Common/SlashEffect): turned by Rotation, at
+    -- Speed, in Color
+    Slash: defineClient([ModelSchema, CFrameSchema, z.number(), Color3Schema], (Character, Rotation, Speed, Color) => {
+        PlaySlash(Character, Rotation, Speed, Color)
+    }),
+    -- One of GTFrisk's flying slashes, for everyone, the caster too: its Id, which, where it sets
+    -- off facing the way it flies, its speed (studs a second), when the server sent it off and
+    -- how long it flies. Drawn here; hit by the server (server/Skills/GTFrisk/FlyingSlash)
+    FlyingSlash: defineClient([z.number(), z.enum(FlyingSlashKinds), CFrameSchema, z.number(), z.number(), z.number()], (Id, Kind, Start, Speed, StartedAt, Lifetime) => {
+        PlayFlyingSlash(Id, Kind, Start, Speed, StartedAt, Lifetime)
+    }),
+    -- A SlashBig hit Character (shared/SkillEffects/GTFrisk/FlyingSlashEffect)
+    SlashBigHit: defineClient([ModelSchema], (Character) => {
+        PlaySlashBigHit(Character)
+    }),
+    -- GTFrisk's SlashFunny landing on Character, for everyone: a red flash and a blunt hit, or
+    -- with his sword (phase 2) a Sword one, its sound the server's (server/Skills/GTFrisk/SlashFunny)
+    SlashFunnyHit: defineClient([ModelSchema, z.boolean()], (Character, Sword) => {
+        RedFlash(Character)
+        if(Sword) SwordEffect(Character)
+        else Blunt(Character)
+    }),
+    -- GTFrisk's counter, once a swing is caught, for everyone (shared/SkillEffects/
+    -- GTFrisk/CounterEffect): its id, the server's time it started, the caster's and the swinger's
+    -- names, the caster's root as it caught it and its scale. Called off early by SkillCancel
+    GTFriskCounter: defineClient([z.number(), z.number(), z.string(), z.string(), CFrameSchema, z.number()], (Id, StartedAt, Caster, Target, Origin, Scale) => {
+        PlayGTFriskCounter(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), Origin, Scale)
+    }),
+    -- GTFrisk's Explosion, for everyone (shared/SkillEffects/GTFrisk/ExplosionEffect): its id, the
+    -- server's time it was pressed, the caster's name, where it stood facing the way it jumps, the
+    -- top of the jump, where its root comes down, where the blade goes into the ground, and its
+    -- scale. Called off early by SkillCancel
+    GTFriskExplosion: defineClient([z.number(), z.number(), z.string(), CFrameSchema, Vector3Schema, Vector3Schema, Vector3Schema, z.number()], (Id, StartedAt, Caster, Start, Apex, Land, Center, Scale) => {
+        PlayGTFriskExplosion(Id, StartedAt, Caster, FindCharacter(Caster), Start, Apex, Land, Center, Scale)
+    }),
+    -- XTFrisk's knives turned red for Time seconds (shared/SkillEffects/XTFrisk/KnifeGlow)
+    XTFriskKnives: defineClient([ModelSchema, z.number()], (Character, Time) => {
+        LightKnives(Character, Time)
+    }),
+    -- XTFrisk's knives lit along their insides, or put out, as his Run starts and ends
+    XTFriskKnivesGlow: defineClient([ModelSchema, z.boolean()], (Character, On) => {
+        GlowKnives(Character, On)
+    }),
+    -- XTFrisk's right knife turned red, or back, as his Trescuchillos starts and ends
+    XTFriskKnifeRed: defineClient([ModelSchema, z.boolean()], (Character, On) => {
+        RedKnife(Character, On)
+    }),
+    -- XTFrisk's Trescuchillos, for everyone (shared/SkillEffects/XTFrisk/TrescuchillosEffect): the
+    -- slash sent off from the ground under him, facing the way it goes, when the server sent it,
+    -- his size against his own, and his phase (its sounds)
+    Trescuchillos: defineClient([CFrameSchema, z.number(), z.number(), z.number()], (Floor, StartedAt, Size, Phase) => {
+        PlayTrescuchillos(Floor, StartedAt, Size, Phase)
+    }),
+    -- And the ground along its line going up, from the same place
+    TrescuchillosBlast: defineClient([CFrameSchema, z.number()], (Floor, Size) => {
+        PlayTrescuchillosBlast(Floor, Size)
+    }),
+    -- XTFrisk's OVERWRITE button just put beside him, as his Counter starts or his Overwrite page
+    -- is shown: its burst
+    XTFriskButton: defineClient([ModelSchema, z.optional(z.string())], (Character, Name) => {
+        PlayXTFriskButton(Character, Name ?? "Overwrite")
+    }),
+    -- XTFrisk's Reset (Normal7) saving or loading: what he says over his head, in his phase
+    XTFriskResetSay: defineClient([ModelSchema, z.string(), z.number()], (Character, Text, Phase) => {
+        PlayXTFriskResetSay(Character, Text, Phase)
+    }),
+    -- XTFrisk's Reset loading, once its punch lands, for everyone (shared/SkillEffects/XTFrisk/
+    -- ResetEffect): its id, when the server started it, the caster's and the target's names, his root
+    -- then, his scale over his own, and his phase. Called off early by SkillCancel
+    XTFriskResetCutscene: defineClient([z.number(), z.number(), z.string(), z.string(), CFrameSchema, z.number(), z.number()], (Id, StartedAt, Caster, Target, Origin, Size, Phase) => {
+        PlayXTFriskReset(Id, StartedAt, Caster, Target, FindCharacter(Target), Origin, Size, Phase)
+    }),
+    -- XTFrisk's Overwrite1, for everyone (shared/SkillEffects/XTFrisk/OverwriteHealEffect): its id,
+    -- the caster, the server's time it started, his friend stand-in ("" for none) and its scale, and
+    -- his phase. Called off by SkillCancel when he is stunned
+    XTFriskOverwriteHeal: defineClient([z.number(), ModelSchema, z.number(), z.string(), z.number(), z.number()], (Id, Character, StartedAt, StandIn, Scale, Phase) => {
+        PlayOverwriteHeal(Id, Character, StartedAt, StandIn, Scale, Phase)
+    }),
+    -- XTFrisk's CrossSummon (phase 2's Overwrite2), for everyone (shared/SkillEffects/XTFrisk/
+    -- CrossSummonEffect): its id, the server's time it started, his friend stand-in ("" for none),
+    -- his scale and that over his own, where the friend comes in, its target and his phase. Called
+    -- off by SkillCancel when he is stunned before it sets off
+    XTFriskCrossSummon: defineClient([z.number(), z.number(), z.string(), z.number(), z.number(), CFrameSchema, ModelSchema, z.number()], (Id, StartedAt, StandIn, Scale, Size, From, Target, Phase) => {
+        PlayCrossSummon(Id, StartedAt, StandIn, Scale, Size, From, Target, Phase)
+    }),
+    -- Its blade landing on Victim: the original's XFriskHit, purple
+    XTFriskCrossSummonHit: defineClient([ModelSchema], (Victim) => {
+        LmbHitEffects.XFrisk(Victim)
+    }),
+    -- XTFrisk's Rally (Overwrite2), for everyone (shared/SkillEffects/XTFrisk/RallyEffect): its id,
+    -- when the server started it, the caster's name, his stand-in ("" for none), how high its root
+    -- stands and his scale, the ground under him facing as he did, and his phase. Called off by
+    -- SkillCancel
+    XTFriskRally: defineClient([z.number(), z.number(), z.string(), z.string(), z.number(), z.number(), CFrameSchema, z.number()], (Id, StartedAt, Caster, StandIn, Height, Scale, Origin, Phase) => {
+        PlayXTFriskRally(Id, StartedAt, Caster, FindCharacter(Caster), StandIn, Height, Scale, Origin, Phase)
+    }),
+    -- XTFrisk's Rally's kick having landed: its id, the one kicked's name, its stand-in ("" for
+    -- none) and scale, its root as it was kicked, his friend's stand-in ("" for none) and how high
+    -- its root stands
+    XTFriskRallyHit: defineClient([z.number(), z.string(), z.string(), z.number(), CFrameSchema, z.string(), z.number()], (Id, Target, StandIn, TargetScale, From, Friend, FriendHeight) => {
+        PlayXTFriskRallyHit(Id, Target, FindCharacter(Target), StandIn, TargetScale, From, Friend, FriendHeight)
+    }),
+    -- XTFrisk's SoulRip having landed, for everyone (shared/SkillEffects/XTFrisk/SoulRipEffect): its
+    -- id, when the server started it, the caster's and the target's names, each one's stand-in ("" for
+    -- none), how high its root stands and its scale, the ground under the caster facing the target,
+    -- where the black ball goes, and the caster's phase
+    XTFriskSoulRip: defineClient([z.number(), z.number(), z.string(), z.string(), z.string(), z.number(), z.number(), z.string(), z.number(), z.number(), CFrameSchema, Vector3Schema, z.number()], (Id, StartedAt, Caster, Target, CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, VoidAt, Phase) => {
+        PlayXTFriskSoulRip(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, VoidAt, Phase)
+    }),
+    -- XTFrisk's Rewrite (phase 2's Overwrite4) having caught one, for everyone (shared/SkillEffects/
+    -- XTFrisk/RewriteEffect): its id, when the server started it, the caster's and the target's names,
+    -- each one's copy ("" for none), how high its root stands and its scale, the ground under the
+    -- caster facing the target, how far the target rolls, and his phase (its sounds). Called off early
+    -- (or skipped) by SkillCancel
+    XTFriskRewrite: defineClient([z.number(), z.number(), z.string(), z.string(), z.string(), z.number(), z.number(), z.string(), z.number(), z.number(), CFrameSchema, z.number(), z.number()], (Id, StartedAt, Caster, Target, CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, Roll, Phase) => {
+        PlayXTFriskRewrite(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, Roll, Phase)
+    }),
+    -- XTFrisk's Counter having caught a swing, for everyone (shared/SkillEffects/XTFrisk/
+    -- CounterEffect): its id, when the server started it, the caster's and the swinger's names, each
+    -- one's stand-in ("" for none), how high its root stands and its scale, the ground under the
+    -- caster facing as he does, where the two's black ball goes, and his phase (its sounds). Called
+    -- off early by SkillCancel
+    XTFriskCounter: defineClient([z.number(), z.number(), z.string(), z.string(), z.string(), z.number(), z.number(), z.string(), z.number(), z.number(), CFrameSchema, Vector3Schema, z.number()], (Id, StartedAt, Caster, Target, CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, VoidAt, Phase) => {
+        PlayXTFriskCounter(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, VoidAt, Phase)
+    }),
+    -- XTFrisk's KnifeRun, for everyone (shared/SkillEffects/XTFrisk/KnifeRunEffect): its id, when his
+    -- dash set off, who, from where facing the way he goes, his size against his own, his phase (its
+    -- sound), and the seed its knives are placed by. Those not thrown are called off by SkillCancel
+    KnifeRun: defineClient([z.number(), z.number(), ModelSchema, CFrameSchema, z.number(), z.number(), z.number()], (Id, StartedAt, Character, Start, Size, Phase, Seed) => {
+        PlayKnifeRun(Id, StartedAt, Character, Start, Size, Phase, Seed)
+    }),
+    -- Some of its knives thrown: when, which, and at what
+    KnifeRunThrow: defineClient([z.number(), z.number(), z.array(z.number()), Vector3Schema], (Id, ThrownAt, Indices, Aim) => {
+        ThrowKnives(Id, ThrownAt, Indices, Aim)
+    }),
+    -- Its dash touched Victim
+    KnifeRunTouch: defineClient([ModelSchema], (Victim) => {
+        PlayKnifeRunTouch(Victim)
+    }),
+    -- One of its knives hit Victim
+    KnifeRunHit: defineClient([ModelSchema], (Victim) => {
+        RedFlash(Victim)
+    }),
+    -- XTFrisk's Teleporto going into someone (shared/Effects/HitEffects)
+    KnifeHit: defineClient([ModelSchema], (Victim) => {
+        KnifeEffect(Victim)
+    }),
+    -- GTFrisk's Hate1, once the blade is in, for everyone (shared/SkillEffects/GTFrisk/Hate1Effect):
+    -- its id, the one stabbed, where it went in, the server's time it started and how long it
+    -- charges. Called off early by SkillCancel
+    Hate1Charge: defineClient([z.number(), ModelSchema, Vector3Schema, z.number(), z.number()], (Id, Victim, At, StartedAt, ChargeTime) => {
+        PlayHate1Charge(Id, Victim, At, StartedAt, ChargeTime)
+    }),
+    -- Its red light bursting where the blade went in
+    Hate1Burst: defineClient([Vector3Schema], (At) => {
+        PlayHate1Burst(At)
+    }),
+    -- GTFrisk's Hate3 gathering, for everyone (shared/SkillEffects/GTFrisk/Hate3Effect): its id, the
+    -- caster and the server's time it was pressed. Called off early by SkillCancel
+    Hate3Cast: defineClient([z.number(), ModelSchema, z.number()], (Id, Caster, StartedAt) => {
+        PlayHate3Cast(Id, Caster, StartedAt)
+    }),
+    -- GTFrisk's Hate3 vortex, for everyone (shared/SkillEffects/GTFrisk/Hate3Effect): its id, the
+    -- server's time it was let go, its foot as it sets off facing the way it goes, and how far it
+    -- goes. Called off early by SkillCancel
+    Hate3Vortex: defineClient([z.number(), z.number(), CFrameSchema, z.number()], (Id, ReleasedAt, Start, Distance) => {
+        PlayHate3Vortex(Id, ReleasedAt, Start, Distance)
+    }),
+    -- One the Hate3 vortex caught, spun up it: its own id, the vortex's, who, and when (after the
+    -- vortex was let go), at what angle, how far out and how high it was caught
+    Hate3Caught: defineClient([z.number(), z.number(), ModelSchema, z.number(), z.number(), z.number(), z.number()], (Id, VortexId, Victim, Time, Angle, Radius, Height) => {
+        PlayHate3Caught(Id, VortexId, Victim, { Time: Time, Angle: Angle, Radius: Radius, Height: Height })
+    }),
+    -- Hate3's cutscene, for everyone, from the catch: its id, the vortex's, the caster's and the
+    -- target's names, and its layout (shared/SkillEffects/GTFrisk/Hate3Timeline's Hate3Layout).
+    -- Called off early by SkillCancel
+    Hate3Cutscene: defineClient([
+        z.number(), z.number(), z.string(), z.string(), z.number(), CFrameSchema, Vector3Schema, Vector3Schema, Vector3Schema, Vector3Schema, z.number(), z.number(), z.number(),
+    ], (Id, VortexId, Caster, Target, LaunchAt, CasterStart, Launch, Land, Spot, Slide, CasterFeet, TargetFeet, Scale) => {
+        PlayHate3Cutscene(Id, VortexId, Caster, Target, FindCharacter(Caster), FindCharacter(Target), {
+            LaunchAt: LaunchAt, CasterStart: CasterStart, Launch: Launch, Land: Land, Spot: Spot, Slide: Slide,
+            CasterFeet: CasterFeet, TargetFeet: TargetFeet, Scale: Scale,
+        })
+    }),
+    -- GTFrisk's GroundFunny wave, for everyone, the caster too: where it sets off facing the way
+    -- it runs, how far a step, how often, how many steps and when the server sent it off. Drawn
+    -- here; hit by the server (server/Skills/GTFrisk/GroundFunny)
+    GroundFunnyWave: defineClient([CFrameSchema, z.number(), z.number(), z.number(), z.number()], (Start, Step, Every, Count, StartedAt) => {
+        PlayGroundWave(Start, Step, Every, Count, StartedAt)
+    }),
+    -- GroundFunny's wave hit Character, for everyone: a red flash, red streaks and a red ball
+    -- swelling off it, as the original's (its SmallEffect 12 and BigCircleEffect 10)
+    GroundFunnyHit: defineClient([ModelSchema], (Character) => {
+        RedFlash(Character)
+        SmallParticles(Character, 12, Color3.fromRGB(255, 0, 0))
+        BigCircleParticles(Character, 1, Color3.fromRGB(255, 0, 0), 10)
+    }),
+    -- Sans's Static Bone, for everyone, the caster too: where it stands once up, facing the way
+    -- its trail runs, when the server raised it, how long it rises, and how far under the
+    -- ground it starts. Drawn here; hit by the server (server/Skills/Sans/StaticBone)
+    StaticBone: defineClient([CFrameSchema, z.number(), z.number(), z.number()], (Top, StartedAt, RiseTime, Depth) => {
+        PlayStaticBone(Top, StartedAt, RiseTime, Depth)
+    }),
+    -- Sans's Bone Wall, for everyone, the caster too: where its root stands once up, facing the
+    -- way it goes, when the server raised it, and its times (server/Skills/Sans/BoneWall). Drawn here; hit
+    -- by the server
+    BoneWall: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number()], (Id, Start, StartedAt, Depth, RiseTime, MoveDelay, Speed, MoveTime, SinkTime) => {
+        PlayBoneWall(Id, Start, StartedAt, Depth, RiseTime, MoveDelay, Speed, MoveTime, SinkTime)
+    }),
+    -- Sans's Bone Box, for everyone, the caster too: where its Box part stands on the ground,
+    -- when the server raised it, how long it warns, how long its bones then stay up, and what
+    -- lays them out
+    -- (server/Skills/Sans/BoneBox). Drawn here; hit by the server
+    BoneBox: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number()], (Id, Center, StartedAt, WarnTime, HoldTime, Seed) => {
+        PlayBoneBox(Id, Center, StartedAt, WarnTime, HoldTime, Seed)
+    }),
+    -- Sans's Bone Stomp, for everyone, the caster too: where its model's Root goes (the caster's
+    -- root, upright), when the server made it, and how its bone thrusts out and goes back
+    -- (server/Skills/Sans/BoneStomp). Drawn here; hit by the server
+    BoneStomp: defineClient([z.number(), CFrameSchema, z.number(), z.number(), z.number(), z.number(), z.number()], (Id, Base, StartedAt, Thrust, RiseTime, SinkAt, SinkTime) => {
+        PlayBoneStomp(Id, Base, StartedAt, Thrust, RiseTime, SinkAt, SinkTime)
+    }),
+    -- The Funny Bone that follows a Bone Stomp that caught someone: where its tip ends, the way
+    -- it points, when the server made it, and how it thrusts out and fades
+    FunnyBone: defineClient([z.number(), Vector3Schema, Vector3Schema, z.number(), z.number(), z.number(), z.number()], (Id, Tip, Way, StartedAt, Thrust, Time, FadeTime) => {
+        PlayFunnyBone(Id, Tip, Way, StartedAt, Thrust, Time, FadeTime)
+    }),
+    -- A knockback's whole flight, from the server as it launches: the root, when it launched,
+    -- the way the root faced, where it is every KNOCKBACK_SAMPLE_TIME, and which way is up for
+    -- it there (left out for one upright all through), and the colour of its launch's burst
+    -- (white when left out). Played here smoothly
+    KnockbackPath: defineClient([BasePartSchema, z.number(), CFrameSchema, z.array(Vector3Schema), z.boolean(), z.optional(z.array(Vector3Schema)), z.optional(Color3Schema)], (Root, StartedAt, Rotation, Samples, Burst, Ups, Color) => {
+        PlayKnockback(Root, StartedAt, Rotation, Samples, Burst, Ups, Color)
+    }),
+    -- A knockback slamming into a wall, or down onto the ground (server/Combat/Knockback): Where
+    -- looks out of the surface, Part is what was hit
+    KnockbackImpact: defineClient([z.enum(["Wall", "Ground"]), CFrameSchema, z.optional(BasePartSchema)], (Kind, Where, Part) => {
+        PlayImpactEffect(Kind, Where, Part)
+    }),
+    -- A knockback the server ended early: the root is left where the server has it
+    KnockbackStop: defineClient([BasePartSchema], (Root) => {
+        StopKnockback(Root)
+    }),
+    -- An animation the server decides (server/Core/Animation), played here on Character from
+    -- StartedAt, the server's time it started (shared/Effects/Animations)
+    AnimationPlay: defineClient([
+        ModelSchema, AnimationSchema,
+        z.enum(["Idle", "Movement", "Action", "Action2", "Action3", "Action4", "Core"]),
+        z.number(), z.enum(["None", "Hold", "Fade", "Linger"]), z.enum(["Restart", "Replay", "Continue"]), z.number(), z.number(),
+    ], (Character, Anim, Priority, Fade, Mode, Start, StartedAt, Speed) => {
+        PlayAnimation(Character, Anim, (Enum.AnimationPriority as any)[Priority] as Enum.AnimationPriority, Fade, Mode, Start, StartedAt, Speed)
+    }),
+    AnimationStop: defineClient([ModelSchema, z.array(AnimationSchema), z.number()], (Character, Anims, Fade) => {
+        StopAnimations(Character, Anims, Fade)
+    }),
+    -- An animation the server had played, set going at Speed from TimePosition as of At, the
+    -- server's time (shared/Effects/Animations)
+    AnimationSpeed: defineClient([ModelSchema, AnimationSchema, z.number(), z.number(), z.number()], (Character, Anim, Speed, TimePosition, At) => {
+        SetAnimationSpeed(Character, Anim, Speed, TimePosition, At)
+    }),
+    -- A sound the server wants everyone to hear (server/Core/Sound): played here, from At, a point or
+    -- a part it follows
+    Sound: defineClient([SoundSchema, z.union([Vector3Schema, BasePartSchema])], (Template, At) => {
+        PlaySoundAt(Template, At)
+    }),
+    -- One of this client's skills waits on a key (server/Skills/Skills WaitForKey): the first of Keys
+    -- pressed within Duration is sent back (Controller)
+    -- The server called a skill's effect off partway (its caster interrupted): Id is the one it
+    -- was made with; each goes its own way (shared/SkillEffects/Common/Cancels)
+    SkillCancel: defineClient([z.number()], (Id) => {
+        CancelEffect(Id)
+    }),
+    SkillKeys: defineClient([z.string(), z.number(), z.array(SkillKeysSchema), z.number()], (PageName, Index, Keys, Duration) => {
+        SkillKeysOpened:Fire({ Page: PageName, Index: Index, Keys: Keys, Duration: Duration })
+    }),
+    -- A character dying (server/Core/Death), for everyone, its own player too: its class's death
+    -- is played on it from StartedAt, the server's time it died
+    Death: defineClient([ModelSchema, ClassesSchema, z.number(), z.number()], (Character, Class, Phase, StartedAt) => {
+        GetConfig(Class, Phase)?.Death.Play(Character, StartedAt)
+    }),
+    -- A character changing into its class's Phase-th phase (server/Core/Ingame's ChangePhase), for
+    -- everyone, its own player too: that phase's Cutscene is played on it from StartedAt, with
+    -- what the change was given to show (Detail)
+    PhaseCutscene: defineClient([ModelSchema, ClassesSchema, z.number(), z.number(), z.optional(z.string())], (Character, Class, Phase, StartedAt, Detail) => {
+        GetConfig(Class, Phase)?.Cutscene?.Play(Character, StartedAt, Detail)
+    }),
+    -- That phase's Cutscene was skipped: it ends at once
+    PhaseCutsceneStop: defineClient([ModelSchema, ClassesSchema, z.number()], (Character, Class, Phase) => {
+        GetConfig(Class, Phase)?.Cutscene?.Stop?.(Character)
+    }),
+    -- This player's "Press E to Skip" (client/CutsceneSkip), for the cutscene it is in
+    -- (server/Core/Cutscene): whether it is up, the votes so far out of how many, and whether
+    -- this player has voted
+    CutsceneSkip: defineClient([z.boolean(), z.number(), z.number(), z.boolean()], (Open, Votes, Total, Voted) => {
+        SetSkipPrompt(Open, Votes, Total, Voted)
+    }),
+    -- Another player's Bone: this client's own is handled by Controller
+    Melee: defineClient([z.string(), ClassesSchema, z.number(), z.boolean()], (Name, Class, Phase, Active) => {
+        const Character = FindCharacter(Name)
+        const Config = GetConfig(Class, Phase)
+        if(Character and Config) Config.OnMelee(Character, Active)
+    })
+} as const
+
+export type ClientHandlerType = typeof ClientHandler
+

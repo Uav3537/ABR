@@ -1,0 +1,68 @@
+import { GetTemplate, InRange, Spawn } from "../../Effects/EffectParts"
+import { Chunks, PlayImpactEffect, Rubble } from "../../Effects/ImpactEffect"
+import { GroundPart } from "./GeyserEffect"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- Asgore's Counter as each client sees it (server/Skills/Asgore/Fire): the ground under
+-- the one caught, struck twice. Its sounds and hits are the server's
+--   1: the first blow, the ground hit (the original's GHIT) with a ring of it pushed up round it
+--      ("DebrisEffect": 4.5 across, 10 out, for 2 s)
+--   2: the last, as the first with burning chunks thrown up (its "GP": 5, up to 45 degrees off
+--      straight up at 2 studs a frame, 0.1 to 4 across, given the fire of Effects.FireEffect), the
+--      CubeEffect.YaKnowExpl burst, and two rings (4.5 across 15 out, and 3.5 across 20 out
+--      0.15 s later, each for 3 s)
+
+const CHUNKS = 5
+const CHUNK_SPREAD = 45
+const CHUNK_SPEED = 2
+const CHUNK_SIZES = [0.1, 4]
+-- How many each particle emitter in the burst gives off, unless its EmitCount attribute says
+const BURST_EMIT = 10
+const BURST_TIME = 10
+
+-- Looking up out of the ground at At, and down into it
+function Up(At: Vector3): CFrame {
+    return CFrame.new(At) * CFrame.Angles(math.pi / 2, 0, 0)
+}
+function Down(At: Vector3): CFrame {
+    return CFrame.new(At) * CFrame.Angles(-math.pi / 2, 0, 0)
+}
+
+-- EffectsModule.boxeffect: a see-through copy of the template at At, its particles let off once
+function Burst(At: Vector3) {
+    const Template = GetTemplate(["CubeEffect", "YaKnowExpl"])
+    if(not Template) return
+    const Part = Spawn(Template, BURST_TIME)
+    Part.Transparency = 1
+    Part.CFrame = CFrame.new(At)
+    for(const [_, Child] of ipairs(Part:GetDescendants())) {
+        if(not Child:IsA("ParticleEmitter")) continue
+        const Count = Child:GetAttribute("EmitCount")
+        Child:Emit(typeof Count == "number" ? Count : BURST_EMIT)
+    }
+}
+
+-- Stage of the Counter at Floor, the ground under the one caught
+export function PlayCounter(Floor: Vector3, Stage: number) {
+    if(not InRange(Floor)) return
+    const Ground = GroundPart(Floor)
+    PlayImpactEffect("Ground", Up(Floor), Ground)
+    if(Stage == 1) {
+        Chunks(Down(Floor), 4.5, 10, 2, 0)
+        return
+    }
+    const Rng = Random.new()
+    const Particle = AssetModels:FindFirstChild("Effects")?:FindFirstChild("FireEffect")?:FindFirstChild("Fire")
+    const Fire = Particle and Particle:IsA("ParticleEmitter") ? Particle : nil
+    for(_ = 1, CHUNKS) {
+        const Tilt = CFrame.Angles(
+            math.rad(Rng:NextNumber(-CHUNK_SPREAD, CHUNK_SPREAD)),
+            math.rad(Rng:NextNumber(-CHUNK_SPREAD, CHUNK_SPREAD)),
+            math.rad(Rng:NextNumber(-CHUNK_SPREAD, CHUNK_SPREAD))
+        )
+        Rubble(Floor, (Up(Floor) * Tilt).LookVector * CHUNK_SPEED, Ground, Rng, CHUNK_SIZES, Fire)
+    }
+    Burst(Floor)
+    Chunks(Down(Floor), 4.5, 15, 3, 0)
+    task.delay(0.15, Chunks, Down(Floor), 3.5, 20, 3, 0)
+}

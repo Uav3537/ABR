@@ -1,0 +1,204 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { GetEntity, MarkChanged } from "../Core/Entity"
+import { SetGravityLock } from "../../shared/Common/GravityLock"
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- Stuns, on the server alone. Each entity keeps every stun it is under, each running out at
+-- its own time, and is stunned while any is left: a short stun never cuts a long one short.
+-- The result goes out as Stats.Stunned, which the owner's client goes by to stop moving.
+-- A stun is one of two kinds, kept in the one list: a hit's, put on it from outside (a hit, a
+-- knockback, a grab), or a caster's own (Cast), the one a skill holds it in while it casts.
+-- Both hold it still alike; only a hit's interrupts what it casts, and only a hit's leaves it
+-- hanging in the air (Stats.HitStunned): under its own alone, a caster falls as ever
+
+type Spell = { Until: number, Cast: boolean }
+
+-- Each of an entity's stuns: when it runs out, in os.clock, and its kind. Each goes once its
+-- Model is destroyed (InstanceMap)
+const Stuns: { [Model]: Spell[] } = InstanceMap()
+
+-- Drops the stuns that have run out, and returns those left
+function Left(Model: Model): Spell[] {
+    const List = Stuns[Model]
+    if(not List) return []
+    const Now = os.clock()
+    const Kept: Spell[] = []
+    for(const Spell of List) {
+        if(Spell.Until > Now) Kept:push(Spell)
+    }
+    Stuns[Model] = Kept.length > 0 ? Kept : nil
+    return Kept
+}
+
+-- Whether any stun, of either kind, is left
+export function IsStunned(Model: Model | nil): boolean {
+    if(not Model) return false
+    return Left(Model).length > 0
+}
+
+-- Whether a hit's stun is left, not just a caster's own
+export function IsHitStunned(Model: Model | nil): boolean {
+    if(not Model) return false
+    for(const Spell of Left(Model)) {
+        if(not Spell.Cast) return true
+    }
+    return false
+}
+
+-- Brings Stats.Stunned and Stats.HitStunned in line with the stuns left, sending them only
+-- when they change
+function Refresh(Model: Model) {
+    const Data = GetEntity(Model)
+    if(not Data) return
+    const Stunned = IsStunned(Model)
+    const HitStunned = IsHitStunned(Model)
+    if(Data.Stats.Stunned == Stunned and Data.Stats.HitStunned == HitStunned) return
+    Data.Stats.Stunned = Stunned
+    Data.Stats.HitStunned = HitStunned
+    MarkChanged(Model)
+    -- A dummy is simulated here, so it hangs in the air from here; a player's client does its own
+    if(not Players:GetPlayerFromCharacter(Model)) SetGravityLock(Model, HitStunned or Data.Stats.Hanging)
+}
+
+-- Holds Model in the air where it is (or lets it go), for a skill it casts that leaves it there:
+-- it hangs as under a hit's stun, without being stunned by it. A dummy hangs from here; a
+-- player's client does its own (Controller, by Stats.Hanging)
+export function SetHanging(Model: Model, Hanging: boolean) {
+    const Data = GetEntity(Model)
+    if(not Data or Data.Stats.Hanging == Hanging) return
+    Data.Stats.Hanging = Hanging
+    MarkChanged(Model)
+    if(not Players:GetPlayerFromCharacter(Model)) SetGravityLock(Model, Hanging or Data.Stats.HitStunned)
+}
+
+-- Adds Spell to Model's stuns
+function Add(Model: Model, Spell: Spell) {
+    let List = Stuns[Model]
+    if(not List) {
+        List = []
+        Stuns[Model] = List
+    }
+    List:push(Spell)
+    Refresh(Model)
+}
+
+-- Interruptions: a stun put on an entity from outside (a hit, a knockback, a grab) interrupts
+-- whatever it is casting, which a skill watches for (WatchInterrupt) to call itself off. A
+-- caster's own stun, the one a skill holds it in while it casts (Cast), interrupts nothing
+
+-- What each entity's watchers call, by an id of their own. Each goes once its Model is destroyed
+const Listeners: { [Model]: { [number]: () => void } } = InstanceMap()
+let NextListener = 0
+
+function Interrupt(Model: Model) {
+    const Own = Listeners[Model]
+    if(not Own) return
+    for(const [_, Listener] of pairs(Own)) task.spawn(Listener)
+}
+
+export type Interruption = {
+    -- Whether it has been interrupted since the watch began
+    Interrupted: () => boolean,
+    -- Callback runs once, as it is interrupted, or at once if it already was
+    OnInterrupt: (Callback: () => void) => void,
+    -- Stops watching: called once the skill is over
+    Stop: () => void,
+}
+
+-- Watches Model for the first interruption from now: for a skill it is casting
+export function WatchInterrupt(Model: Model): Interruption {
+    let Interrupted = false
+    const Callbacks: (() => void)[] = []
+    NextListener += 1
+    const Id = NextListener
+    let Own = Listeners[Model]
+    if(not Own) {
+        Own = {}
+        Listeners[Model] = Own
+    }
+    const Stop = () => {
+        const Current = Listeners[Model]
+        if(Current) Current[Id] = nil
+    }
+    Own[Id] = () => {
+        if(Interrupted) return
+        Interrupted = true
+        Stop()
+        for(const Callback of Callbacks) task.spawn(Callback)
+    }
+    return {
+        Interrupted: () => Interrupted,
+        OnInterrupt: (Callback: () => void) => {
+            if(Interrupted) task.spawn(Callback)
+            else Callbacks:push(Callback)
+        },
+        Stop: Stop,
+    }
+}
+
+-- Waits Seconds, or less should Watch be interrupted meanwhile: whether it ran out uninterrupted
+export function WaitUnlessInterrupted(Seconds: number, Watch?: Interruption): boolean {
+    const Until = os.clock() + Seconds
+    while(os.clock() < Until) {
+        if(Watch?.Interrupted()) return false
+        RunService.Heartbeat:Wait()
+    }
+    return not Watch?.Interrupted()
+}
+
+-- Knocked back (Stats.Knockbacked: from launch until it has got up), the knockback's own hold
+-- is the only stun it is under: any other put on it meanwhile, of either kind, is ignored, and
+-- interrupts nothing either. One that takes it out of the knockback (a grab, a Blaster's beam)
+-- ends it first (CancelKnockback), so its stun still lands
+function IsKnockedBack(Model: Model): boolean {
+    return GetEntity(Model)?.Stats.Knockbacked == true
+}
+
+-- Stuns Model for Duration seconds from now, on top of whatever stuns it already has. Cast: the
+-- caster's own, as it casts, which interrupts nothing and leaves it falling
+export function Stun(Model: Model, Duration: number, Cast: boolean = false) {
+    if(not (Duration > 0) or IsKnockedBack(Model)) return
+    if(not Cast) Interrupt(Model)
+    Add(Model, { Until: os.clock() + Duration, Cast: Cast })
+    task.delay(Duration, Refresh, Model)
+}
+
+-- Drops every stun Model is under, of either kind, at once: a knockback's own hold takes over
+-- from them, so none outlasts it. What a HoldStun returned still releases safely after
+export function ClearStuns(Model: Model) {
+    if(not Stuns[Model]) return
+    Stuns[Model] = nil
+    Refresh(Model)
+}
+
+-- Stuns Model until the function it returns is called, for a stun with no length known ahead
+-- (a knockback still flying). Other stuns run on beside it as ever. Cast: as Stun's
+export function HoldStun(Model: Model, Cast: boolean = false): () => void {
+    if(IsKnockedBack(Model)) return () => {}
+    return Hold(Model, Cast)
+}
+
+-- The knockback's own hold (server/Combat/Knockback): HoldStun, but put on it while it is
+-- knocked back, which HoldStun ignores
+export function HoldKnockbackStun(Model: Model): () => void {
+    return Hold(Model, false)
+}
+
+function Hold(Model: Model, Cast: boolean): () => void {
+    if(not Cast) Interrupt(Model)
+    const Spell: Spell = { Until: math.huge, Cast: Cast }
+    Add(Model, Spell)
+    let Released = false
+    return () => {
+        if(Released) return
+        Released = true
+        const Now = Stuns[Model]
+        if(Now) {
+            const At = Now:indexOf(Spell)
+            if(At ~= nil) table.remove(Now, At)
+        }
+        Refresh(Model)
+    }
+}

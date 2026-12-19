@@ -1,0 +1,41 @@
+-- XTFrisk's CrossSummon (phase 2's Overwrite2): times and places both sides need, and the
+-- friend's flight, stepped the same way by the server (which judges the strike) and every client
+-- (which draws it). All from the original's CrossSumon (live ABL, 2026-12-19). Times are in
+-- seconds from the press, distances in studs at his own size (server/Skills/XTFrisk/Catch's
+-- OWN_SCALE)
+
+export const XTFriskCrossSummonTimes = {
+    -- He is held still this long (his Stunned, 0.51 s seen)
+    Cast: 0.5,
+    -- The friend sets off
+    Launch: 0.52,
+    -- Its blade glints (the sound alone)
+    Bling: 1.34,
+    -- Its strike lands, whether it has reached its target or not
+    Strike: 1.54,
+    -- It starts to fade, and is gone
+    Fade: 1.55,
+    Life: 2.05,
+} as const
+
+-- The friend comes in this far to his left, level with him, facing as he does
+export const SPAWN_LEFT = 5.5
+-- Studs a second it flies at its target
+const SPEED = 150
+-- It stops this far short of its target (root to root), and follows again should that move off
+const STOP_DISTANCE = 10
+-- The strike's ball: this far ahead of the friend's root, and this wide (its 14 studs across)
+export const STRIKE_AHEAD = 5
+export const STRIKE_RADIUS = 7
+
+-- Where the friend is Delta seconds after being At, flying at Goal (its target's root), facing it
+-- across the ground. Size: his scale over OWN_SCALE
+export function StepFriend(At: CFrame, Goal: Vector3, Delta: number, Size: number): CFrame {
+    const Offset = Goal - At.Position
+    const Distance = Offset.Magnitude
+    const Move = math.min(SPEED * Size * Delta, math.max(Distance - STOP_DISTANCE * Size, 0))
+    const Position = Move > 0 ? At.Position + Offset.Unit * Move : At.Position
+    const Flat = Vector3.new(Offset.X, 0, Offset.Z)
+    const Way = Flat.Magnitude > 1e-3 ? Flat.Unit : At.LookVector
+    return CFrame.lookAt(Position, Position + Way)
+}

@@ -1,0 +1,67 @@
+import { z } from "zod"
+-- What the server tells a client of 1v1 challenges (server/Combat/Duel): the ones made to this
+-- player and still standing, oldest first, and how the ones this player made came out
+
+const Players = game:GetService("Players")
+
+-- Seconds a challenge stands without an answer
+export const INVITE_TIME = 15
+
+-- A 1v1's box and its two characters carry this tag, and DUEL_PLAYERS_ATTRIBUTE: the two
+-- players' UserIds, as ",<id>,<id>,". Every other client destroys them on its own side
+-- (shared/Effects/DuelHide), so nothing of a 1v1 shows outside it
+export const DUEL_TAG = "DuelHidden"
+export const DUEL_PLAYERS_ATTRIBUTE = "DuelPlayers"
+-- On a Player while they fight in a 1v1: its number, for the leaderboard (Spectate in place of
+-- 1v1) and for the server to find the 1v1 a spectator asks for
+export const DUEL_ID_ATTRIBUTE = "DuelId"
+-- On a Player while they watch a 1v1: its number. With DUEL_ID_ATTRIBUTE, what makes their client
+-- see nothing but that 1v1 (shared/Effects/DuelHide)
+export const SPECTATING_ATTRIBUTE = "SpectatingDuel"
+
+-- How a challenge this player made came out, about the player it went to.
+-- Sent: it reached them. Accepted / Declined: their answer. Expired: no answer in time.
+-- Unavailable: one of the two can't 1v1 now (not playing, already in one, gone).
+-- TooMany: this player already has as many out as they may
+export const DuelResultSchema = z.enum(["Sent", "Accepted", "Declined", "Expired", "Unavailable", "TooMany"])
+export type DuelResult = z.infer<typeof DuelResultSchema>
+
+-- A challenge made to this player: who from, and the server's time (GetServerTimeNow) it lapses
+export type DuelInvite = { From: Player, Until: number }
+
+-- Changed in place, never replaced, so whoever imported it keeps the same list
+export const Invites: DuelInvite[] = []
+
+-- Fires after each change to Invites
+export const DuelChanged = Signal.new()
+-- Fires with the Target and the Result for each result the server sends
+export const DuelNotice = Signal.new<{ Target: Player, Result: DuelResult }>()
+
+function IndexOf(From: Player): number | nil {
+    for(const [i, Invite] of Invites:entries()) {
+        if(Invite.From == From) return i
+    }
+    return nil
+}
+
+-- From challenged this player: a newer challenge from them replaces the older
+export function AddInvite(From: Player, Until: number) {
+    const Index = IndexOf(From)
+    if(Index ~= nil) table.remove(Invites, Index)
+    Invites:push({ From: From, Until: Until })
+    DuelChanged:Fire()
+}
+
+-- From's challenge stands no more: answered, lapsed, or one of the two gone
+export function RemoveInvite(From: Player) {
+    const Index = IndexOf(From)
+    if(Index == nil) return
+    table.remove(Invites, Index)
+    DuelChanged:Fire()
+}
+
+export function Notice(Target: Player, Result: DuelResult) {
+    DuelNotice:Fire({ Target: Target, Result: Result })
+}
+
+Players.PlayerRemoving:Connect(RemoveInvite)

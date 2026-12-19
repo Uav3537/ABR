@@ -1,0 +1,179 @@
+import { bridge } from "bridge"
+import type { ServerSend } from "../shared/Network/ServerSend"
+
+-- "Press E to Skip", at the bottom right of the screen while this player is in a cutscene that can
+-- be skipped (server/Core/Cutscene, which says when through SetSkipPrompt). E, or a click or a tap
+-- on it, is this player's vote; once every player in the cutscene has voted, the server skips it.
+-- Until then it shows how many have. Shown over the cutscene (shared/UIs/CutsceneUI leaves it be)
+
+const Players = game:GetService("Players")
+const UserInputService = game:GetService("UserInputService")
+const TweenService = game:GetService("TweenService")
+
+const GUI_NAME = "CutsceneSkip"
+const SKIP_KEY = Enum.KeyCode.E
+const FADE_TIME = 0.2
+const FONT = Enum.Font.GothamBold
+const TEXT_COLOR = Color3.new(1, 1, 1)
+const DIM_COLOR = Color3.fromRGB(170, 170, 170)
+
+const Send: ServerSend = (Type, ...Args) => {
+    bridge.send(Type, ...Args)
+}
+
+type Prompt = { Gui: ScreenGui, Group: CanvasGroup, Key: TextLabel, Label: TextLabel, Count: TextLabel }
+
+let Current: Prompt | nil = nil
+let Shown = false
+let Voted = false
+
+function Tween(Item: Instance, Time: number, Goal: { [string]: unknown }) {
+    TweenService:Create(Item, TweenInfo.new(Time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Goal as any):Play()
+}
+
+-- On a touch screen with no keyboard there is no E to press: it is tapped instead
+function TouchOnly(): boolean {
+    return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+}
+
+function Vote() {
+    if(not Shown or Voted) return
+    -- Shown at once; the server's answer follows
+    Voted = true
+    Send("SkipCutscene")
+}
+
+function Build(): Prompt | nil {
+    const PlayerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if(not PlayerGui) return nil
+
+    const Gui = Instance.new("ScreenGui")
+    Gui.Name = GUI_NAME
+    Gui.ResetOnSpawn = false
+    Gui.IgnoreGuiInset = true
+    Gui.DisplayOrder = 70
+    Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    Gui.Enabled = false
+
+    -- Above the cutscene's bottom bar, at the right
+    const Group = Instance.new("CanvasGroup")
+    Group.Name = "Group"
+    Group.AnchorPoint = Vector2.new(1, 1)
+    Group.Position = UDim2.new(1, -24, 0.86, -8)
+    Group.Size = UDim2.fromOffset(230, 58)
+    Group.BackgroundTransparency = 1
+    Group.GroupTransparency = 1
+    Group.Parent = Gui
+
+    const Button = Instance.new("TextButton")
+    Button.Name = "Button"
+    Button.AutoButtonColor = false
+    Button.Text = ""
+    Button.Size = UDim2.fromScale(1, 1)
+    Button.BackgroundColor3 = Color3.new(0, 0, 0)
+    Button.BackgroundTransparency = 0.35
+    Button.Parent = Group
+    const Corner = Instance.new("UICorner")
+    Corner.CornerRadius = UDim.new(0, 10)
+    Corner.Parent = Button
+    const Stroke = Instance.new("UIStroke")
+    Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    Stroke.Color = TEXT_COLOR
+    Stroke.Transparency = 0.6
+    Stroke.Thickness = 1.5
+    Stroke.Parent = Button
+
+    -- The key, as a key cap
+    const Key = Instance.new("TextLabel")
+    Key.Name = "Key"
+    Key.AnchorPoint = Vector2.new(0, 0.5)
+    Key.Position = UDim2.new(0, 12, 0.5, 0)
+    Key.Size = UDim2.fromOffset(34, 34)
+    Key.BackgroundColor3 = TEXT_COLOR
+    Key.Font = FONT
+    Key.Text = "E"
+    Key.TextColor3 = Color3.new(0, 0, 0)
+    Key.TextSize = 20
+    Key.Parent = Button
+    const KeyCorner = Instance.new("UICorner")
+    KeyCorner.CornerRadius = UDim.new(0, 6)
+    KeyCorner.Parent = Key
+
+    const Label = Instance.new("TextLabel")
+    Label.Name = "Label"
+    Label.BackgroundTransparency = 1
+    Label.Position = UDim2.new(0, 56, 0, 8)
+    Label.Size = UDim2.new(1, -66, 0, 24)
+    Label.Font = FONT
+    Label.Text = "Press E to Skip"
+    Label.TextColor3 = TEXT_COLOR
+    Label.TextSize = 18
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Button
+
+    -- How many have voted, out of how many
+    const Count = Instance.new("TextLabel")
+    Count.Name = "Count"
+    Count.BackgroundTransparency = 1
+    Count.Position = UDim2.new(0, 56, 0, 31)
+    Count.Size = UDim2.new(1, -66, 0, 18)
+    Count.Font = Enum.Font.Gotham
+    Count.Text = ""
+    Count.TextColor3 = DIM_COLOR
+    Count.TextSize = 14
+    Count.TextXAlignment = Enum.TextXAlignment.Left
+    Count.Parent = Button
+
+    Button.Activated:Connect(Vote)
+    Gui.Parent = PlayerGui
+    return { Gui: Gui, Group: Group, Key: Key, Label: Label, Count: Count }
+}
+
+function GetPrompt(): Prompt | nil {
+    const Old = Current
+    if(Old and Old.Gui.Parent ~= nil) return Old
+    Current = Build()
+    return Current
+}
+
+-- What the server says the prompt shows: whether it is up, the votes so far out of how many, and
+-- whether this player has voted
+export function SetSkipPrompt(Open: boolean, Votes: number, Total: number, HasVoted: boolean) {
+    const Prompt = GetPrompt()
+    if(not Prompt) return
+    const Was = Shown
+    Shown = Open
+    Voted = Open and HasVoted
+    if(not Open) {
+        if(Was) {
+            Tween(Prompt.Group, FADE_TIME, { GroupTransparency: 1 })
+            task.delay(FADE_TIME, () => {
+                if(not Shown) Prompt.Gui.Enabled = false
+            })
+        }
+        return
+    }
+    const Touch = TouchOnly()
+    Prompt.Key.Visible = not Touch
+    Prompt.Label.Position = UDim2.new(0, Touch ? 14 : 56, 0, 8)
+    Prompt.Count.Position = UDim2.new(0, Touch ? 14 : 56, 0, 31)
+    if(HasVoted) {
+        Prompt.Label.Text = "Waiting for others"
+        Prompt.Label.TextColor3 = DIM_COLOR
+    } else {
+        Prompt.Label.Text = Touch ? "Tap to Skip" : "Press E to Skip"
+        Prompt.Label.TextColor3 = TEXT_COLOR
+    }
+    Prompt.Count.Text = Total > 1 ? `Skip votes ${Votes}/${Total}` : ""
+    if(not Was) {
+        Prompt.Gui.Enabled = true
+        Prompt.Group.GroupTransparency = 1
+        Tween(Prompt.Group, FADE_TIME, { GroupTransparency: 0 })
+    }
+}
+
+UserInputService.InputBegan:Connect((Input: InputObject, Processed: boolean) => {
+    -- Not while typing in a text box (the chat)
+    if(Processed or Input.KeyCode ~= SKIP_KEY) return
+    Vote()
+})

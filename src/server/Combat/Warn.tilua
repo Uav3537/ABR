@@ -1,0 +1,70 @@
+import { PlaySound } from "../Core/Sound"
+import { CommonFolder, AssetModels } from "../../shared/Common/AssetFolders"
+
+-- A warning over someone's head, that a move is coming for them: Assets.Models.Warn (a
+-- BillboardGui) in their Head, blinking on for BLINK_TIME and off for BLINK_TIME, until it is gone.
+-- Sounds.Warn plays from their Head each time it shows and each time it goes
+
+const Debris = game:GetService("Debris")
+
+const Template = AssetModels:WaitForChild<BillboardGui>("Warn")
+const WarnSound = CommonFolder("Sounds"):WaitForChild<Sound>("Warn")
+-- Shown this long, then hidden this long: a whole blink takes twice as long
+const BLINK_TIME = 0.1
+
+-- Given back by Warn, to control the warning it put up
+export type WarnHandle = {
+    -- Takes the warning down now, as if its time were up. Does nothing once it is gone, or
+    -- once another warning has taken over from it
+    Cancel: () => void,
+    -- Whether it is still up: not once its time is up, it is cancelled, or another took over
+    IsActive: () => boolean,
+}
+
+-- For a warning that never went up
+const NoWarn: WarnHandle = {
+    Cancel: () => {},
+    IsActive: () => false,
+}
+
+-- Warns Target (a character, a player's or a dummy) for Duration seconds. Another warning on
+-- them takes over from one still showing
+export function Warn(Target: Model, Duration: number): WarnHandle {
+    if(not (Duration > 0)) return NoWarn
+    const Head = Target:FindFirstChild("Head")
+    if(not Head or not Head:IsA("BasePart")) return NoWarn
+    Head:FindFirstChild(Template.Name)?:Destroy()
+
+    const Gui = Template:Clone()
+    Gui.Enabled = true
+    Gui.Parent = Head
+    PlaySound(WarnSound, Head)
+    -- Should anything below fail, it still goes
+    Debris:AddItem(Gui, Duration + 1)
+
+    -- Going while it shows is heard; already hidden, it isn't
+    const TakeDown = () => {
+        if(Gui.Parent == nil) return
+        if(Gui.Enabled) PlaySound(WarnSound, Head)
+        Gui:Destroy()
+    }
+
+    task.spawn(function() {
+        const Ends = os.clock() + Duration
+        while(Gui.Parent ~= nil) {
+            task.wait(BLINK_TIME)
+            if(Gui.Parent == nil) return
+            if(os.clock() >= Ends) {
+                TakeDown()
+                return
+            }
+            Gui.Enabled = not Gui.Enabled
+            PlaySound(WarnSound, Head)
+        }
+    })
+
+    return {
+        Cancel: TakeDown,
+        IsActive: () => Gui.Parent ~= nil,
+    }
+}

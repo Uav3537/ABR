@@ -1,0 +1,38 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { PutOutline } from "./Outline"
+
+-- Counters, on the server alone: an entity armed to catch the next swing that would hit it (Sans's
+-- Telekinesis2, GTFrisk's Counter). A swing's hit asks here first (server/Handler's Lmb): one
+-- armed catches it, whatever it was (a plain swing or the finisher), and nothing else of that hit
+-- happens. While armed, it is outlined in red for everyone (server/Combat/Outline)
+
+type OnCounter = (Attacker: Model) => void
+
+const OUTLINE_COLOR = Color3.fromRGB(255, 0, 0)
+
+type Arming = { OnCounter: OnCounter, RemoveOutline: () => void }
+
+const Armed: { [Model]: Arming } = InstanceMap()
+
+-- Arms Model: the next swing hitting it calls OnCounter with the swinger, once, and disarms it.
+-- Gives back what disarms it sooner (once only, and only this arming)
+export function ArmCounter(Model: Model, OnCounter: OnCounter): () => void {
+    Armed[Model]?.RemoveOutline()
+    const Arming: Arming = { OnCounter: OnCounter, RemoveOutline: PutOutline(Model, OUTLINE_COLOR) }
+    Armed[Model] = Arming
+    return () => {
+        if(Armed[Model] ~= Arming) return
+        Armed[Model] = nil
+        Arming.RemoveOutline()
+    }
+}
+
+-- Attacker's swing is hitting Victim: true, and caught, if Victim was armed
+export function TryCounter(Victim: Model, Attacker: Model): boolean {
+    const Arming = Armed[Victim]
+    if(not Arming) return false
+    Armed[Victim] = nil
+    Arming.RemoveOutline()
+    task.spawn(Arming.OnCounter, Attacker)
+    return true
+}

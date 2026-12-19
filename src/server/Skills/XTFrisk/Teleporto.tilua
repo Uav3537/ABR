@@ -1,0 +1,129 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { Damage } from "../../Combat/Damage"
+import { FootDepth, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Warn } from "../../Combat/Warn"
+import { IsDead } from "../../Core/Entity"
+import { GroundHeight } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { LiveAim } from "../Sans/Aim"
+import { XTFriskAnimation, XTFriskSound } from "./Animations"
+import { FindInBall, FlatFacing, HoldBefore, OWN_SCALE } from "./Catch"
+
+-- XTFrisk's Teleporto (Normal, his second skill). Warned of over his head, he stands WINDUP, then
+-- is put FRONT before where he aims (the locked target, else the cursor, followed until then: its
+-- Config's AimTime), RANGE at most, and stabs one in the ball before him there:
+--   missed, he is held HOLD_TIME all the same, and blocked, BLOCKED_TIME;
+--   or not: STAB, the one stabbed held before him for HOLD_TIME, then BURST as he lets go, and
+--   sent flying the way he faces. One with Dodge left is held and sent flying too, as by DownSlam.
+-- Hit meanwhile, it is all called off. Times, places, damage and throw are the original's, seen
+-- live (observed/XTFrisk/Teleporto), but for what the user set (2026-12-18): one only, the locked
+-- one first; RANGE; and no perfect block (so it is not Melee)
+
+const WINDUP = 0.7
+-- The windup's animation, its speed
+const WINDUP_SPEED = 0.8
+const RANGE = 150
+const FRONT = 3
+-- The ball he stabs in: its radius, centred this far before his root
+const STAB_RADIUS = 4
+const STAB_FORWARD = 4
+const HOLD_TIME = 0.525
+-- Blocked, he is stunned this long from the stab
+const BLOCKED_TIME = 1
+
+-- A quarter of a swing's hit as the knives go in, and the rest as they come out
+const STAB: DamageInfo = { Damage: 0.25, KR: false, BreakBlock: false }
+const BURST: DamageInfo = { Damage: 4.25, KR: false, BreakBlock: false, IgnoreBlock: true }
+const THROW: KnockbackInfo = { Strength: 60, AirTime: 0.3, SlideDivide: 1.03 }
+
+-- Where he is put, aiming at Aim: FRONT before it, facing it, pulled back to Range. At Aim's
+-- height, but standing on the ground there rather than in it (Reset's too)
+export function TeleportGoal(Character: Model, Root: BasePart, Aim: Vector3, Size: number, Range: number = RANGE): CFrame {
+    const From = Root.Position
+    const Offset = Aim - From
+    const Spot = Offset.Magnitude > Range ? From + Offset.Unit * Range : Aim
+    const Across = Vector3.new(Spot.X - From.X, 0, Spot.Z - From.Z)
+    const Way = Across.Magnitude > 1e-3 ? Across.Unit : FlatFacing(Root)
+    let Place = Spot - Way * FRONT * Size
+    const Ground = GroundHeight(Place)
+    if(Ground ~= nil) Place = Vector3.new(Place.X, math.max(Place.Y, Ground + FootDepth(Character, Root)), Place.Z)
+    return OpenTeleportGoal(Character, Root, CFrame.lookAt(Place, Place + Way))
+}
+
+export function Teleporto(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = XTFriskAnimation(Phase, "Normal", "Teleporto")
+    const StabAnim = XTFriskAnimation(Phase, "Normal", "TeleportoStab")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const Finish = () => {
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Hold", "Restart", WINDUP_SPEED)
+    const Warning = Warn(Character, WINDUP)
+    if(not WaitUnlessInterrupted(WINDUP, Watch) or Gone()) {
+        Warning.Cancel()
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        Finish()
+        return
+    }
+
+    -- Put there, his ghost left where he was, for everyone (client/Handler's Teleport, with its
+    -- sound)
+    const From = Root.Position
+    Context.MoveTo(TeleportGoal(Character, Root, LiveAim(Context), Size))
+    Root.AssemblyLinearVelocity = Vector3.zero
+    FireAll("Teleport", Context.Player.Name, "XTFrisk", Phase, From)
+    FireAll("XTFriskKnives", Character, HOLD_TIME)
+    const StabSound = XTFriskSound(Phase, "Normal", "TeleportoStab")
+    if(StabSound) PlaySound(StabSound, Root)
+    if(Anim) StopAnimations(Character, [Anim], 0.1)
+
+    const Victim = FindInBall(Character, Root.CFrame, STAB_FORWARD * Size, STAB_RADIUS * Size, Context.Target)
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    const Stab = Victim ? Damage(Character, Victim, STAB) : nil
+    -- Into a block, there is no stab to be seen
+    if(StabAnim and not Stab?.Blocked) PlayAnimation(Character, StabAnim, Enum.AnimationPriority.Action2, 0.1, "Fade", "Restart")
+    if(not Victim or not Stab or Stab.Blocked or not VictimRoot or not VictimRoot:IsA("BasePart")) {
+        const Whole = WaitUnlessInterrupted(Stab?.Blocked ? BLOCKED_TIME : HOLD_TIME, Watch)
+        if(not Whole and StabAnim) StopAnimations(Character, [StabAnim], 0.1)
+        Finish()
+        return
+    }
+
+    const Way = FlatFacing(Root)
+    const ReleaseVictim = HoldBefore(Root, Way, FRONT * Size, Victim, VictimRoot)
+    FireAll("KnifeHit", Victim)
+    if(not Stab.Dodged) PlayHurtSound(Victim)
+
+    const Whole = WaitUnlessInterrupted(HOLD_TIME, Watch)
+    ReleaseVictim()
+    if(not Whole or Gone()) {
+        if(StabAnim) StopAnimations(Character, [StabAnim], 0.1)
+        Finish()
+        return
+    }
+    if(Victim.Parent ~= nil and not IsDead(Victim)) {
+        const Burst = Damage(Character, Victim, BURST)
+        if(not Burst.Blocked) {
+            if(not Burst.Dodged) PlayHurtSound(Victim)
+            Knockback(Victim, Way.X, 0, Way.Z, THROW)
+        }
+    }
+    Finish()
+}

@@ -1,0 +1,84 @@
+import { DummyClassOf, GetEntity, MarkChanged } from "../Core/Entity"
+import { ClassInfos } from "../../shared/Classes/ClassConfig"
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+
+-- A weakening of Attack and Defense for a while (XTFrisk's SoulRip), on the server alone. Amount is
+-- in shown stats (what the HUD says); the real ones go down by it times the class's Scale, as
+-- StatBoost's go up. Kept as stuns are (server/Combat/Stun): each weakening is in a list with its
+-- own end, and the entity is weakened while any is left, so they never add up: a second one only
+-- makes it last longer. No shown stat goes under FLOOR (Sans's, shown as 1, are left as they are)
+
+const FLOOR = 1
+
+type Spell = { Until: number, Amount: number }
+-- What has been taken off Stats, to be given back: nothing once those stats are made anew
+type Taken = { Stats: unknown, Attack: number, Defense: number, ShownAttack: number, ShownDefense: number }
+
+const Spells: { [Model]: Spell[] } = InstanceMap()
+const Applied: { [Model]: Taken } = InstanceMap()
+
+-- Gives back what was taken, then takes what the spells left call for
+function Refresh(Model: Model) {
+    const Data = GetEntity(Model)
+    if(not Data) return
+    const Stats = Data.Stats
+
+    const Now = os.clock()
+    const Kept: Spell[] = []
+    let Amount = 0
+    const List: Spell[] = Spells[Model] ?? []
+    for(const Spell of List) {
+        if(Spell.Until <= Now) continue
+        Kept:push(Spell)
+        Amount = math.max(Amount, Spell.Amount)
+    }
+    Spells[Model] = Kept.length > 0 ? Kept : nil
+
+    const Before = Applied[Model]
+    if(Before and Before.Stats == Stats) {
+        Stats.Attack += Before.Attack
+        Stats.Defense += Before.Defense
+        Stats.ShownAttack += Before.ShownAttack
+        Stats.ShownDefense += Before.ShownDefense
+    }
+    Applied[Model] = nil
+
+    if(Amount > 0) {
+        -- A plain dummy's class has no info: its real stats are its shown ones
+        const Class = (DummyClassOf(Model) ?? Data.Class) as string
+        const Scale = (ClassInfos as { [string]: { Scale: { Attack: number, Defense: number } } | nil })[Class]?.Scale ?? { Attack: 1, Defense: 1 }
+        const ShownAttack = math.clamp(Stats.ShownAttack - FLOOR, 0, Amount)
+        const ShownDefense = math.clamp(Stats.ShownDefense - FLOOR, 0, Amount)
+        const Taken: Taken = {
+            Stats: Stats,
+            Attack: ShownAttack * Scale.Attack,
+            Defense: ShownDefense * Scale.Defense,
+            ShownAttack: ShownAttack,
+            ShownDefense: ShownDefense,
+        }
+        Stats.Attack -= Taken.Attack
+        Stats.Defense -= Taken.Defense
+        Stats.ShownAttack -= Taken.ShownAttack
+        Stats.ShownDefense -= Taken.ShownDefense
+        Applied[Model] = Taken
+    }
+    MarkChanged(Model)
+}
+
+-- Weakens Model's shown Attack and Defense by Amount for Duration seconds from now
+export function Weaken(Model: Model, Amount: number, Duration: number) {
+    if(not (Amount > 0) or not (Duration > 0)) return
+    const List = Spells[Model] ?? []
+    List:push({ Until: os.clock() + Duration, Amount: Amount })
+    Spells[Model] = List
+    Refresh(Model)
+    task.delay(Duration, Refresh, Model)
+}
+
+-- Model's stats have just been made anew in place (another phase's): what was taken off the old
+-- ones is not given back, and the new ones are weakened for as long as is left
+export function Reweaken(Model: Model) {
+    if(not Spells[Model]) return
+    Applied[Model] = nil
+    Refresh(Model)
+}

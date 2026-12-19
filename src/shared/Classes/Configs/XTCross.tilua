@@ -1,0 +1,15 @@
+import type { ClassInfo } from "../ClassConfig"
+
+-- XTCross: shown in the menu, not made yet, so it has no Config: only what the menu says of it
+-- (shared/Classes/ClassConfig's ClassInfos), from the original game's ReplicatedStorage.CharacterInfo
+export const XTCrossInfo = {
+    Name: "X-Event",
+    Image: 18756330454,
+    OldImage: 138890809351993,
+    Theme: 8852036661,
+    Desc: "An experiment started by Gaster. After killing Frisk and absorbing their Soul, Sans ended up becoming the new X-Event himself. However, since he was Monster, he was not able to use all of the abilities of the Soul, unabling him from bringing his Timeline back. With his new found power, Sans decided to explore the Multiverse so that he could find pieces of Code he could use to recreate his Universe.",
+    Shown: [
+        { Attack: 65, Defense: 200, Health: 100, Mana: 150, Stamina: 150, Dodge: 0 },
+        { Attack: 80, Defense: 190, Health: 180, Mana: 150, Stamina: 150, Dodge: 0 },
+    ],
+} as const satisfies ClassInfo

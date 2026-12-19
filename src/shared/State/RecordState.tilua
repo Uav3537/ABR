@@ -1,0 +1,40 @@
+import { z } from "zod"
+-- Every player's kills and deaths (server/Core/Record), as the server sends them to every client
+-- for the leaderboard. Each is counted by the class it was got as: { Sans: 3 }. A total is the
+-- sum of a player's classes (Total), never sent
+
+const Players = game:GetService("Players")
+
+-- Class name to count
+export const ClassCountsSchema = z.record(z.string(), z.number())
+export type ClassCounts = z.infer<typeof ClassCountsSchema>
+
+export const PlayerRecordSchema = z.object({
+    Kills: ClassCountsSchema,
+    Deaths: ClassCountsSchema,
+})
+export type PlayerRecord = z.infer<typeof PlayerRecordSchema>
+
+-- The latest the server sent, by UserId: only players in this server
+export const Records: { [number]: PlayerRecord } = {}
+
+-- Fires with the UserId after each change, a player leaving too (their record is gone then)
+export const RecordChanged = Signal.new<number>()
+
+export function SetRecord(UserId: number, Record: PlayerRecord) {
+    Records[UserId] = Record
+    RecordChanged:Fire(UserId)
+}
+
+-- Every class's count together
+export function Total(Counts: ClassCounts): number {
+    let Sum = 0
+    for(const [_, Count] of pairs(Counts)) Sum += Count
+    return Sum
+}
+
+Players.PlayerRemoving:Connect((Player) => {
+    if(Records[Player.UserId] == nil) return
+    Records[Player.UserId] = nil
+    RecordChanged:Fire(Player.UserId)
+})

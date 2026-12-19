@@ -1,0 +1,198 @@
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { Damage } from "../../Combat/Damage"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { Stun } from "../../Combat/Stun"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- A Bone, for any skill that fires one: it flies straight from where it is fired, as far as
+-- the first solid thing in its way, cast once as it is fired as the Blaster's beam is
+-- (shared/SkillEffects/Sans/BlasterBeam), and stays there until it is gone. Every client clones and
+-- moves its own from what is sent here (shared/SkillEffects/Sans/BoneEffect); the hits on entities are
+-- the server's, swept along its path each frame so a fast one can't pass through anyone
+
+const RunService = game:GetService("RunService")
+
+-- Everything a Bone is: none has a default, so each skill says all of it
+export type BoneSettings = {
+    -- It appears at nothing, already facing the way it will fly, and over GrowTime moves to
+    -- where it fires from as it grows to its full size, before it flies. It hits no one until
+    -- it flies
+    GrowTime: number,
+    -- Then it waits there this long, still hitting no one, before it sets off
+    HoldTime: number,
+    -- Studs a second
+    Speed: number,
+    -- Seconds it flies, at most, once it moves, before it is gone: it fades out over the last
+    -- FadeTime of them, and still hits while it fades
+    Lifetime: number,
+    FadeTime: number,
+    -- What it deals whoever it hits (server/Combat/Damage), and how long it stuns them
+    Damage: DamageInfo,
+    Stun: number,
+    -- One who dodges a hit (shown a miss) is shoved: moved to the side and stunned, as Sans's
+    -- Bones 3 (server/Combat/Knockback's PlayDodge)
+    ShoveDodger: boolean,
+    -- Heard where it stops against the map (not in someone, nor at the end of its flight in
+    -- the open), for everyone. Left out, it stops there silently
+    HitSound?: Sound,
+}
+
+const Template = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild<BasePart>("SingleBone")
+-- The template's root is the hitbox's shape, along the way it faces
+const BONE_SIZE = Template.Size
+-- How far into whoever it hits it is left stuck, past where it touched them
+const SINK = 1
+
+type Bone = {
+    Id: number,
+    Attacker: Model,
+    -- Where it started, facing the way it flies
+    Start: CFrame,
+    Velocity: Vector3,
+    -- How far it flies before the map stops it
+    Reach: number,
+    StartedAt: number,
+    Settings: BoneSettings,
+    -- Where it was at the last step: the next sweep starts here
+    At: Vector3,
+    -- Who it has hit, each once: one that dodged is passed through
+    Hit: { [Model]: boolean },
+    -- Where it aims, asked as it sets off, and whether it has
+    Toward: () => Vector3,
+    Aimed: boolean,
+}
+
+const Active: Bone[] = []
+
+-- Which way a Bone at From flies toward Toward: the caster's facing when Toward is on it
+function Aim(Attacker: Model, From: Vector3, Toward: Vector3): Vector3 {
+    const Way = Toward - From
+    if(Way.Magnitude >= 1e-3) return Way.Unit
+    const Root = Attacker:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root.CFrame.LookVector : Vector3.new(0, 0, -1)
+}
+
+-- Fires a Bone for Attacker, whose hits it deals and who it never hits: it appears at Appear,
+-- grows on its way to From, then flies from there toward where Toward says it aims as it sets
+-- off, as the original's: a cursor moved while it grows is followed. Returns its id, for
+-- FadeBone
+export function FireBone(Attacker: Model, Appear: Vector3, From: Vector3, Toward: () => Vector3, Settings: BoneSettings): number {
+    -- Faced the way it would go now while it grows; aimed again as it sets off
+    const Way = Aim(Attacker, From, Toward())
+    const Start = CFrame.lookAt(From, From + Way)
+    const Velocity = Way * Settings.Speed
+    const Reach = BeamLength(From, Way, Settings.Speed * Settings.Lifetime)
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("Bone", Id, Start, Velocity, StartedAt, Settings.Lifetime, Appear, Settings.GrowTime, Settings.HoldTime, Settings.FadeTime, Reach)
+    Active:push({
+        Id: Id,
+        Attacker: Attacker,
+        Start: Start,
+        Velocity: Velocity,
+        Reach: Reach,
+        StartedAt: StartedAt,
+        Settings: Settings,
+        At: From,
+        Hit: {},
+        Toward: Toward,
+        Aimed: false,
+    })
+    return Id
+}
+
+-- Calls the Bone off where it is (its caster interrupted): it hits no one more, and every
+-- client fades it out there. Nothing for one already gone
+export function FadeBone(Id: number) {
+    for(i = Active.length, 1, -1) {
+        if(Active[i].Id == Id) table.remove(Active, i)
+    }
+    CancelEffect(Id)
+}
+
+-- What the Bone does to Victim: true once it has stopped in them
+function Strike(Bone: Bone, Victim: Model): boolean {
+    Bone.Hit[Victim] = true
+    const Result = Damage(Bone.Attacker, Victim, Bone.Settings.Damage)
+    -- Blocked, it stops in the block and does nothing more
+    if(Result.Blocked) return true
+    -- Dodged, it dodges, and the Bone flies on through
+    if(Result.Dodged) {
+        PlayDodge(Victim, Bone.Settings.ShoveDodger)
+        return false
+    }
+    PlayHurtAnimation(Victim)
+    PlayHurtSound(Victim)
+    Stun(Victim, Bone.Settings.Stun)
+    return true
+}
+
+RunService.Heartbeat:Connect(function() {
+    if(Active.length == 0) return
+    const Now = workspace:GetServerTimeNow()
+
+    const EntityParams = RaycastParams.new()
+    EntityParams.FilterType = Enum.RaycastFilterType.Include
+
+    for(i = Active.length, 1, -1) {
+        const Bone = Active[i]
+        -- How long it has flown: nothing while it is still growing or waiting
+        const Time = Now - Bone.StartedAt - Bone.Settings.GrowTime - Bone.Settings.HoldTime
+        if(Time <= 0) continue
+        if(not Bone.Aimed) {
+            -- Grown: it sets off toward where it aims now, and every client is told
+            Bone.Aimed = true
+            const From = Bone.Start.Position
+            const Way = Aim(Bone.Attacker, From, Bone.Toward())
+            Bone.Start = CFrame.lookAt(From, From + Way)
+            Bone.Velocity = Way * Bone.Settings.Speed
+            Bone.Reach = BeamLength(From, Way, Bone.Settings.Speed * Bone.Settings.Lifetime)
+            FireAll("BoneAim", Bone.Id, Bone.Start, Bone.Velocity, Bone.Reach)
+        }
+        const Flown = math.min(Bone.Settings.Speed * math.min(Time, Bone.Settings.Lifetime), Bone.Reach)
+        const To = Bone.Start.Position + Bone.Start.LookVector * Flown
+        const Path = To - Bone.At
+        let Done = Time >= Bone.Settings.Lifetime or Bone.Attacker.Parent == nil
+
+        if(not Done and Path.Magnitude > 1e-4) {
+            const From = CFrame.new(Bone.At) * Bone.Start.Rotation
+
+            -- Everyone it can still hit: not its own, not one it has hit, not one with no health left,
+            -- not one a 1v1 keeps apart from its attacker (it flies through them)
+            const Targets = GetTargets(Bone.Attacker, (Owner) => not Bone.Hit[Owner] and not IsDead(Owner) and CanHit(Bone.Attacker, Owner))
+            let Struck: RaycastResult | nil = nil
+            if(Targets.length > 0) {
+                EntityParams.FilterDescendantsInstances = Targets
+                Struck = workspace:Blockcast(From, BONE_SIZE, Path, EntityParams)
+            }
+
+            if(Struck) {
+                const Stuck = Struck.Instance
+                const Victim = GetEntityOf(Stuck)
+                if(Victim and Strike(Bone, Victim)) {
+                    -- Left stuck in them, where it touched and a little further
+                    const At = CFrame.new(Bone.At + Path.Unit * (Struck.Distance + SINK)) * Bone.Start.Rotation
+                    FireAll("BoneStop", Bone.Id, Stuck, Stuck.CFrame:ToObjectSpace(At))
+                    Done = true
+                }
+            }
+        }
+
+        Bone.At = To
+        -- Stopped by the map, it hits no one more: every client leaves it there until it is gone.
+        -- Met something short of its whole flight: heard there
+        if(not Done and Flown >= Bone.Reach) {
+            Done = true
+            const Sound = Bone.Settings.HitSound
+            if(Sound and Bone.Reach < Bone.Settings.Speed * Bone.Settings.Lifetime - 1e-3) PlaySound(Sound, To)
+        }
+        -- Run out, it is gone on every client by itself
+        if(Done) table.remove(Active, i)
+    }
+})

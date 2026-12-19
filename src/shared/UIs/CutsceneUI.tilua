@@ -1,0 +1,125 @@
+import { State, StateChanged } from "../State/ClientState"
+import { CutsceneMusicPlaying, SCREEN_NAME } from "../Effects/Cutscene"
+
+-- While this client's own character is in a cutscene (Stats.Cutscene, server/Core/Cutscene), its
+-- UI is hidden: every ScreenGui in PlayerGui but the cutscene's own, and Roblox's own (chat, the
+-- player list and the rest). Each is put back as it was when the cutscene ends. Its music (the
+-- class's Theme, looping in PlayerGui: Controller) fades out over MUSIC_FADE_TIME and pauses,
+-- and goes on from there, at its own volume, once the cutscene is over; if the cutscene's own music
+-- plays on past it (Effects/Cutscene, SetCutsceneMusic), once that is gone, fading in
+
+const Players = game:GetService("Players")
+const StarterGui = game:GetService("StarterGui")
+const TweenService = game:GetService("TweenService")
+
+const MUSIC_FADE_TIME = 1
+-- The music faded out, or on its way back, with the volume each had
+const Faded: { [Sound]: number } = {}
+let FadeToken = 0
+
+-- Left alone: the cutscenes' own guis, which show: their screen (shared/Effects/Cutscene), Asgore's
+-- soul choice and the skip prompt; and the leaderboard, which client/Main hides and shows itself
+-- (client/LeaderBoard). Hidden here too, whichever went second would put back what the other had set
+const KEEP: { [string]: boolean } = { [SCREEN_NAME]: true, SoulChoice: true, LeaderBoard: true, CutsceneSkip: true }
+
+-- Every gui hidden, with whether it was showing
+const Hidden: { [ScreenGui]: boolean } = {}
+let CoreShown: { [string]: boolean } = {}
+let Active = false
+let Added: RBXScriptConnection | nil = nil
+
+function HideGui(Gui: Instance) {
+    if(not Gui:IsA("ScreenGui") or KEEP[Gui.Name] or Hidden[Gui] ~= nil) return
+    Hidden[Gui] = Gui.Enabled
+    Gui.Enabled = false
+}
+
+-- The music playing: every looping sound in PlayerGui that is playing (the class's Theme)
+function FadeMusic() {
+    const PlayerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if(not PlayerGui) return
+    FadeToken += 1
+    const Token = FadeToken
+    for(const [_, Item] of ipairs(PlayerGui:GetDescendants())) {
+        if(not Item:IsA("Sound") or not Item.Looped or not Item.IsPlaying) continue
+        Faded[Item] = Faded[Item] ?? Item.Volume
+        TweenService:Create(Item, TweenInfo.new(MUSIC_FADE_TIME), { Volume: 0 }):Play()
+        task.delay(MUSIC_FADE_TIME, () => {
+            -- Not if the cutscene is over by then
+            if(Token == FadeToken and Faded[Item] ~= nil) Item:Pause()
+        })
+    }
+}
+
+function ResumeMusic() {
+    FadeToken += 1
+    if(CutsceneMusicPlaying()) {
+        const Token = FadeToken
+        task.spawn(() => {
+            while(CutsceneMusicPlaying()) task.wait(0.1)
+            -- Not if another cutscene has begun
+            if(Token ~= FadeToken) return
+            for(const [Item, Volume] of pairs(Faded)) {
+                if(Item.Parent == nil) continue
+                Item.Volume = 0
+                if(Item.IsPaused) Item:Resume()
+                TweenService:Create(Item, TweenInfo.new(MUSIC_FADE_TIME), { Volume: Volume }):Play()
+            }
+            task.wait(MUSIC_FADE_TIME)
+            if(Token == FadeToken) table.clear(Faded)
+        })
+        return
+    }
+    for(const [Item, Volume] of pairs(Faded)) {
+        Faded[Item] = nil
+        if(Item.Parent == nil) continue
+        -- Stops the fade if it is still going
+        TweenService:Create(Item, TweenInfo.new(0), { Volume: Volume }):Play()
+        Item.Volume = Volume
+        if(Item.IsPaused) Item:Resume()
+    }
+}
+
+function Hide() {
+    FadeMusic()
+    const PlayerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if(PlayerGui) {
+        for(const [_, Gui] of ipairs(PlayerGui:GetChildren())) HideGui(Gui)
+        -- One that comes in meanwhile is hidden as well
+        Added = PlayerGui.ChildAdded:Connect(HideGui)
+    }
+    CoreShown = {}
+    for(const [_, Kind] of ipairs(Enum.CoreGuiType:GetEnumItems())) {
+        if(Kind == Enum.CoreGuiType.All) continue
+        CoreShown[Kind.Name] = StarterGui:GetCoreGuiEnabled(Kind)
+    }
+    pcall(() => StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false))
+}
+
+function Show() {
+    ResumeMusic()
+    Added?:Disconnect()
+    Added = nil
+    for(const [Gui, Enabled] of pairs(Hidden)) {
+        if(Gui.Parent ~= nil) Gui.Enabled = Enabled
+        Hidden[Gui] = nil
+    }
+    for(const [_, Kind] of ipairs(Enum.CoreGuiType:GetEnumItems())) {
+        const Shown = CoreShown[Kind.Name]
+        if(Shown ~= nil) pcall(() => StarterGui:SetCoreGuiEnabled(Kind, Shown))
+    }
+    CoreShown = {}
+}
+
+function Update() {
+    const Now = State ~= nil and State.Stats.Cutscene
+    if(Now == Active) return
+    Active = Now
+    if(Now) Hide()
+    else Show()
+}
+
+export function StartCutsceneUI() {
+    StateChanged:Connect(Update)
+    Update()
+}

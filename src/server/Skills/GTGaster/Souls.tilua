@@ -1,0 +1,756 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { CommonFolder, FindClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { SOUL_COLORS } from "../../../shared/Classes/Configs/GTGaster"
+import type { DeterminationTimes } from "../../../shared/SkillEffects/GTGaster/DeterminationEffect"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, IsKnockedBack, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { PlaySound } from "../../Core/Sound"
+import { FlatWay, MapParams, WaitForHands } from "./Normal"
+import { HAND_COUNT, HandRest } from "../../../shared/SkillEffects/GTGaster/Hands"
+import { BOLT_AHEAD } from "../../../shared/SkillEffects/GTGaster/JusticeEffect"
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import { SawAt } from "../../../shared/SkillEffects/GTGaster/SawPath"
+import { PushAlong } from "../../Combat/Block"
+import { HealBy } from "../../Combat/Heal"
+import { CheckGuard } from "../../Combat/Block"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { Warn } from "../../Combat/Warn"
+import { HoldBody } from "../../Core/Cutscene"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { PERS_HIT_AT } from "../../../shared/SkillEffects/GTGaster/PerseveranceEffect"
+
+const RunService = game:GetService("RunService")
+
+-- GTGaster's soul skills, on the server, each wired to the page of its soul (GTGaster), as the
+-- original's pages (Determination, Bravery, Justice, Integrity, Kindness, Patience,
+-- Perseverance), each card outlined in its soul's colour (GTGasterConfig). Bravery and the rest
+-- come from the original's pages of those names; Determination (the spike) is ABR's own, not in
+-- the original, whose Determination page's skills are the Normal page (Normal)
+
+-- Determination, ABR's own (not in the original; every value a placeholder). Where he aims (his
+-- locked target where it stood as the key went down, else his mouse), no further than
+-- DET_RANGE from him, a red ring shows on the ground for DET_WARN; then a red spike thrusts
+-- DET_LENGTH out of the ground there over DET_RISE_TIME, already leaning DET_TILT toward him,
+-- and whoever it catches is flung off it toward him, the same way every time
+const DET_RANGE = 60
+const DET_WARN = 0.45
+const DET_RISE_TIME = 0.12
+-- The spike: DET_LENGTH long, DET_WIDTH across at its base, leaning DET_TILT from upright
+-- toward him; whoever is within DET_RADIUS of it along its length is caught as it gets all the
+-- way out
+const DET_LENGTH = 14
+const DET_WIDTH = 4.5
+const DET_RADIUS = 4.5
+-- It stays DET_HOLD once out, then sinks back along its slant over DET_SINK_TIME
+const DET_TILT = math.rad(40)
+const DET_HOLD = 0.6
+const DET_SINK_TIME = 0.3
+-- Its hit, as Fist's (no block broken)
+const DET_DAMAGE: DamageInfo = { Damage: 2, KR: false, TrueDamage: false, BreakBlock: false }
+-- The fling: toward the caster, DET_FLING_UP up from the ground, always as far (Strength *
+-- AirTime straight, then the fall and slide), dodged or not, in his soul's red
+const DET_FLING_UP = math.rad(40)
+const DET_KNOCKBACK: KnockbackInfo = { Strength: 60, AirTime: 0.4, SlideDivide: 1.03, Color: SOUL_COLORS.Determination }
+-- The caster is held still while he calls it up
+const DET_CASTER_STUN = 0.35
+-- The ground is looked for from DET_GROUND_UP over the aim to DET_GROUND_DOWN under it; none
+-- there (aimed at the air), it comes up from a little under the aim itself
+const DET_GROUND_UP = 6
+const DET_GROUND_DOWN = 60
+const DET_NO_GROUND_DROP = 3
+-- Played from the ground as it thrusts up (Assets.Sounds.Common)
+const DET_SOUNDS = ["GroundHit", "Earthcrumble"]
+
+-- Where the spike comes up: the ground under Spot, or a little under Spot itself
+function FindGround(Spot: Vector3, Scale: number): Vector3 {
+    const From = Spot + Vector3.new(0, DET_GROUND_UP * Scale, 0)
+    const Hit = workspace:Raycast(From, Vector3.new(0, -(DET_GROUND_UP + DET_GROUND_DOWN) * Scale, 0), MapParams())
+    return Hit ? Hit.Position : Spot - Vector3.new(0, DET_NO_GROUND_DROP * Scale, 0)
+}
+
+-- Who the spike catches as it is out: everyone Attacker can hit within Radius of it, along its
+-- slant (Slant: its base, its UpVector along it) up to its tip
+function Caught(Attacker: Model, Slant: CFrame, Length: number, Radius: number): Model[] {
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
+    const Seen: { [Model]: boolean } = {}
+    const Victims: Model[] = []
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Slant * CFrame.new(0, Length / 2, 0), Vector3.new(Radius * 2, Length, Radius * 2), Params))) {
+        const Victim = GetEntityOf(Part)
+        if(not Victim or Seen[Victim] or Victim == Attacker) continue
+        Seen[Victim] = true
+        Victims:push(Victim)
+    }
+    return Victims
+}
+
+-- Determination: a red spike out of the ground where he aims, flinging whoever it catches
+-- toward him. Interrupted before it comes up, it doesn't
+function Determination(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Offset = Context.Aim - Root.Position
+    const Range = DET_RANGE * Scale
+    const Spot = Offset.Magnitude > Range ? Root.Position + Offset.Unit * Range : Context.Aim
+    const Base = FindGround(Spot, Scale)
+    -- Toward him across the ground; aimed at his own feet, the way he faces turned back
+    const Toward = (Root.Position - Base) * Vector3.new(1, 0, 1)
+    const Way = Toward.Magnitude > 1e-3 ? Toward.Unit : -FlatWay(Root.CFrame.LookVector)
+    const Ground = CFrame.lookAt(Base, Base + Way)
+    const Length = DET_LENGTH * Scale
+    const Radius = DET_RADIUS * Scale
+    const Times: DeterminationTimes = {
+        Rise: DET_WARN,
+        RiseTime: DET_RISE_TIME,
+        SinkAt: DET_WARN + DET_RISE_TIME + DET_HOLD,
+        SinkTime: DET_SINK_TIME,
+    }
+
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, DET_CASTER_STUN, true)
+    const Id = NewEffectId()
+    FireAll("Determination", Id, Ground, workspace:GetServerTimeNow(), Times.Rise, Times.RiseTime, Times.SinkAt, Times.SinkTime, DET_TILT, Length, DET_WIDTH * Scale, Radius)
+    const Came = WaitUnlessInterrupted(DET_WARN + DET_RISE_TIME, Watch)
+    Watch.Stop()
+    if(not Came or Character.Parent == nil or IsDead(Character)) {
+        CancelEffect(Id)
+        return
+    }
+    const Sounds = CommonFolder("Sounds")
+    for(const Name of DET_SOUNDS) {
+        const Sound = Sounds:FindFirstChild(Name)
+        if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Base)
+    }
+
+    -- Hit as it gets all the way out, and flung off it toward him there and then
+    const Fling = Way * math.cos(DET_FLING_UP) + Vector3.new(0, math.sin(DET_FLING_UP), 0)
+    for(const Victim of Caught(Character, Ground * CFrame.Angles(-DET_TILT, 0, 0), Length, Radius)) {
+        -- Pulled out of any knockback, but not an invulnerable one: the hit would do nothing to it
+        if(IsKnockedBack(Victim) and not IsInvulnerable(Victim)) CancelKnockback(Victim)
+        const Result = Damage(Character, Victim, DET_DAMAGE)
+        if(Result.Blocked) continue
+        if(Result.Dodged) {
+            PlayDodgeAnimation(Victim)
+        } else {
+            PlayHurtAnimation(Victim)
+            PlayHurtSound(Victim)
+        }
+        Knockback(Victim, Fling.X, Fling.Y, Fling.Z, DET_KNOCKBACK)
+    }
+}
+
+-- Bravery, the original's Bravery page's ExplosiveBurst (live ABL, 2026-12-15,
+-- observed/GTGaster/Bravery1 and on the 150DefenseDummy). As it is pressed his seven hands come
+-- out in an arch in front of him, lit orange (shared/SkillEffects/GTGaster/BraveryEffect), him
+-- held still; one by one BRAVE_TIMES in, a bomb appears where he aims as it comes (his lock, else
+-- his mouse, followed through his Config's AimTime: the original asks his mouse for each), a
+-- random BRAVE_SPREAD_MIN to BRAVE_SPREAD_MAX studs off it across the ground, at its height.
+-- Aimed farther than BRAVE_RANGE from him (the user), as far as that toward it
+const BRAVE_RANGE = 130
+const BRAVE_TIMES = [0.317, 0.467, 0.498, 0.649, 0.683, 0.836, 0.869]
+const BRAVE_SPREAD_MIN = 3
+const BRAVE_SPREAD_MAX = 7
+-- The caster is held still, and the hands kept out, this long (Stunned 0.836 s, seen live)
+const BRAVE_CASTER_STUN = 0.836
+-- Each bomb goes off BRAVE_FUSE after it appears, hitting whoever is within BRAVE_RADIUS of it
+-- once (the original's hitbox, a 28-stud ball), and is gone BRAVE_LIFE after it appears, its
+-- sound (the original's, played as it is removed) heard then
+const BRAVE_FUSE = 0.52
+const BRAVE_RADIUS = 14
+const BRAVE_LIFE = 3
+-- a block (the user, from the original); else damage alone: no stun, no push
+const BRAVE_DAMAGE: DamageInfo = { Damage: 2.5, KR: false, TrueDamage: false, BreakBlock: true }
+
+-- A sound of his by its path under his Sounds folder ("<Page>/<Name>"), or nil
+function FindSoulSound(Name: string): Sound | nil {
+    const Found = FindPath(FindClassFolder("Sounds", "GTGaster"), Name)
+    return Found and Found:IsA("Sound") ? Found : nil
+}
+
+-- Where a bomb goes: a random way and distance off Aim (no further than BRAVE_RANGE from
+-- Root), across the ground
+function BombSpot(Root: BasePart, Aim: Vector3, Rng: Random, Scale: number): Vector3 {
+    const Offset = Aim - Root.Position
+    const Range = BRAVE_RANGE * Scale
+    const Spot = Offset.Magnitude > Range ? Root.Position + Offset.Unit * Range : Aim
+    const Angle = Rng:NextNumber(0, math.pi * 2)
+    const Distance = Rng:NextNumber(BRAVE_SPREAD_MIN, BRAVE_SPREAD_MAX) * Scale
+    return Spot + Vector3.new(math.cos(Angle) * Distance, 0, math.sin(Angle) * Distance)
+}
+
+-- One bomb at At: shown to everyone, going off BRAVE_FUSE in, hitting whoever Attacker can hit
+-- within Radius once, and gone (its sound heard) BRAVE_LIFE in
+function Bomb(Attacker: Model, At: Vector3, Scale: number) {
+    FireAll("BraveBomb", At, workspace:GetServerTimeNow(), BRAVE_FUSE, BRAVE_LIFE, Scale)
+    task.delay(BRAVE_FUSE, () => {
+        const Sound = FindSoulSound("Bravery/BraveBomb")
+        if(Sound) PlaySound(Sound, At)
+    })
+    task.wait(BRAVE_FUSE)
+    if(Attacker.Parent == nil or IsDead(Attacker)) return
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
+    const Seen: { [Model]: boolean } = {}
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInRadius(At, BRAVE_RADIUS * Scale, Params))) {
+        const Victim = GetEntityOf(Part)
+        if(not Victim or Seen[Victim] or Victim == Attacker) continue
+        Seen[Victim] = true
+        const Result = Damage(Attacker, Victim, BRAVE_DAMAGE)
+        if(Result.Blocked) continue
+        if(Result.Dodged) {
+            PlayDodgeAnimation(Victim)
+        } else {
+            PlayHurtAnimation(Victim)
+            PlayHurtSound(Victim)
+        }
+    }
+}
+
+-- Bravery: bombs round where he aims, one after another, each going off where it lies.
+-- Interrupted before they are all out, no more come (and the hands go back); those out go off
+function Bravery(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Watch = WatchInterrupt(Character)
+    if(not WaitForHands(Context, Watch)) {
+        Watch.Stop()
+        return
+    }
+    Stun(Character, BRAVE_CASTER_STUN, true)
+    const Id = NewEffectId()
+    const StartedAt = os.clock()
+    FireAll("Bravery", Id, Character, workspace:GetServerTimeNow(), BRAVE_CASTER_STUN)
+    const Rng = Random.new()
+    for(const At of BRAVE_TIMES) {
+        if(not WaitUnlessInterrupted(math.max(StartedAt + At - os.clock(), 0), Watch) or Character.Parent == nil or IsDead(Character)) {
+            CancelEffect(Id)
+            break
+        }
+        task.spawn(Bomb, Character, BombSpot(Root, Context.GetAim(), Rng, Scale), Scale)
+    }
+    Watch.Stop()
+}
+
+-- Justice, the original's Justice page's Shoot (live ABL, 2026-12-16, on the 150DefenseDummy).
+-- His hands stay where they rest over his back (HandRest), him held still; one by one, Hand1 to
+-- Hand7, JUSTICE_FIRST in and JUSTICE_INTERVAL apart (shot live at 0.119 to 0.816 s), each
+-- shoots a bolt from where it is toward where he aims as it shoots (his lock, else his mouse,
+-- followed through his Config's AimTime), heard from him
+-- (shared/SkillEffects/GTGaster/JusticeEffect)
+const JUSTICE_FIRST = 0.119
+const JUSTICE_INTERVAL = 0.116
+-- The caster is held still this long (Stunned 0.86 s, seen live)
+const JUSTICE_CASTER_STUN = 0.86
+-- Each bolt flies JUSTICE_SPEED studs a second (the original's 6 a frame) for JUSTICE_LIFE at
+-- most (its timeout), stopping short at the map. Its hitbox, the original's, is a box
+-- JUSTICE_HITBOX long round where the shot is, which starts at the hand: it stops in the first
+-- one it hits, a block too; one dodging it is passed through
+const JUSTICE_SPEED = 360
+const JUSTICE_LIFE = 1.5
+const JUSTICE_HITBOX = Vector3.new(0.724, 0.724, 28.24)
+-- damage alone: no stun, no push (the dummy didn't move)
+const JUSTICE_DAMAGE: DamageInfo = { Damage: 4, KR: false, TrueDamage: false, BreakBlock: false }
+
+type Bolt = {
+    Id: number,
+    Attacker: Model,
+    -- Where it started (its hitbox's middle), facing the way it flies
+    Start: CFrame,
+    StartedAt: number,
+    -- How far it flies before it is gone, and how far it had at the last step
+    Distance: number,
+    Flown: number,
+    Scale: number,
+    -- Who dodged it, each passed through once
+    Passed: { [Model]: boolean },
+}
+
+const Bolts: Bolt[] = []
+
+-- What the bolt does to Victim: true once it has stopped in them
+function BoltStrike(Bolt: Bolt, Victim: Model): boolean {
+    const Result = Damage(Bolt.Attacker, Victim, JUSTICE_DAMAGE)
+    if(Result.Blocked) return true
+    if(Result.Dodged) {
+        Bolt.Passed[Victim] = true
+        PlayDodgeAnimation(Victim)
+        return false
+    }
+    PlayHurtAnimation(Victim)
+    PlayHurtSound(Victim)
+    return true
+}
+
+-- The first one Bolt's hitbox meets on its way from Flown to To along it (Flown < 0: where it
+-- starts, as an overlap), or nil
+function BoltSweep(Bolt: Bolt, From: number, To: number): Model | nil {
+    const Size = JUSTICE_HITBOX * Bolt.Scale
+    const Allow = (Owner: Model) => not Bolt.Passed[Owner] and not IsDead(Owner) and CanHit(Bolt.Attacker, Owner)
+    if(From < 0) {
+        const Params = OverlapParams.new()
+        Params.FilterType = Enum.RaycastFilterType.Include
+        Params.FilterDescendantsInstances = GetTargets(Bolt.Attacker, Allow)
+        -- The nearest to where it starts
+        let Nearest: Model | nil = nil
+        let NearestDistance = math.huge
+        for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Bolt.Start, Size, Params))) {
+            const Victim = GetEntityOf(Part)
+            if(not Victim or Victim == Bolt.Attacker) continue
+            const Distance = (Part.Position - Bolt.Start.Position).Magnitude
+            if(Distance < NearestDistance) {
+                Nearest = Victim
+                NearestDistance = Distance
+            }
+        }
+        return Nearest
+    }
+    const Targets = GetTargets(Bolt.Attacker, Allow)
+    if(Targets.length == 0 or To <= From) return nil
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = Targets
+    const Struck = workspace:Blockcast(Bolt.Start * CFrame.new(0, 0, -From), Size, Bolt.Start.LookVector * (To - From), Params)
+    return Struck ? GetEntityOf(Struck.Instance) : nil
+}
+
+-- Every bolt out, a step on: whoever it meets on its way struck, it gone once it stops in one
+-- or has flown all its way
+RunService.Heartbeat:Connect(function() {
+    if(Bolts.length == 0) return
+    const Now = workspace:GetServerTimeNow()
+    for(i = Bolts.length, 1, -1) {
+        const Bolt = Bolts[i]
+        const To = math.min(JUSTICE_SPEED * Bolt.Scale * (Now - Bolt.StartedAt), Bolt.Distance)
+        let Stopped = Bolt.Attacker.Parent == nil
+        -- One dodging it is passed through, and the rest of the way looked along again
+        while(not Stopped) {
+            const Victim = BoltSweep(Bolt, Bolt.Flown, To)
+            if(not Victim) break
+            if(BoltStrike(Bolt, Victim)) Stopped = true
+            -- Its start looked at, the rest of this step is a sweep from there
+            if(Bolt.Flown < 0) Bolt.Flown = 0
+        }
+        Bolt.Flown = To
+        if(Stopped) CancelEffect(Bolt.Id)
+        if(Stopped or To >= Bolt.Distance) table.remove(Bolts, i)
+    }
+})
+
+-- One bolt for Attacker from the Index-th hand's place on Root, toward Toward, Scale as big
+-- as him
+function ShootBolt(Attacker: Model, Root: BasePart, Index: number, Toward: Vector3, Scale: number) {
+    const From = (Root.CFrame * CFrame.new(HandRest(Index).Position * Scale)).Position
+    const Offset = Toward - From
+    const Way = Offset.Magnitude > 1e-3 ? Offset.Unit : Root.CFrame.LookVector
+    const Start = CFrame.lookAt(From, From + Way)
+    -- Its bolt, BOLT_AHEAD in front, stops short at the map
+    const Ahead = BOLT_AHEAD * Scale
+    const Range = JUSTICE_SPEED * JUSTICE_LIFE * Scale
+    const Distance = math.max(BeamLength(From, Way, Range + Ahead) - Ahead, 0)
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("JusticeShot", Id, Start, StartedAt, JUSTICE_SPEED * Scale, Distance, Scale)
+    Bolts:push({ Id: Id, Attacker: Attacker, Start: Start, StartedAt: StartedAt, Distance: Distance, Flown: -1, Scale: Scale, Passed: {} })
+}
+
+-- Justice: a bolt from each of his hands in turn toward where he aims. Interrupted before they
+-- are all out, no more come; those out fly on
+function Justice(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Watch = WatchInterrupt(Character)
+    if(not WaitForHands(Context, Watch)) {
+        Watch.Stop()
+        return
+    }
+    Stun(Character, JUSTICE_CASTER_STUN, true)
+    const Id = NewEffectId()
+    const StartedAt = os.clock()
+    FireAll("Justice", Id, Character, workspace:GetServerTimeNow(), JUSTICE_FIRST, JUSTICE_INTERVAL)
+    const Sound = FindSoulSound("Justice/JusticeShoot")
+    for(i = 1, HAND_COUNT) {
+        const At = JUSTICE_FIRST + (i - 1) * JUSTICE_INTERVAL
+        if(not WaitUnlessInterrupted(math.max(StartedAt + At - os.clock(), 0), Watch) or Character.Parent == nil or IsDead(Character) or Root.Parent == nil) {
+            CancelEffect(Id)
+            break
+        }
+        if(Sound) PlaySound(Sound, Root)
+        ShootBolt(Character, Root, i, Context.GetAim(), Scale)
+    }
+    Watch.Stop()
+}
+
+-- Integrity, the original's Integrity page, as two skills (live ABL, 2026-12-16,
+-- observed/GTGaster/Integrity1 and 2, on the 150DefenseDummy): Saw and Saws. Each lets go blue
+-- saws from where he stands (shared/SkillEffects/GTGaster/IntegrityEffect), flying across the
+-- ground SAW_SPEED studs a second (the original's 2 a frame), the aim playing no part. A saw
+-- goes on through whoever it hits and through the map, hitting each one once
+const SAW_SPEED = 120
+-- Saw: one, SAW_DELAY in, straight the way he faces, for SAW_LIFE (its timeout); him held still
+-- SAW_CASTER_STUN (Stunned 0.22 s, seen live)
+const SAW_DELAY = 0.1
+const SAW_LIFE = 2
+const SAW_CASTER_STUN = 0.22
+-- Saws: four, SAWS_DELAY in, out along the world's +Z, -X, -Z and +X whichever way he faces,
+-- each turning SAWS_TURN radians a second (+Z toward +X: a circle of SAW_SPEED / SAWS_TURN =
+-- 20 studs' radius, nearly back at him as it ends), for SAWS_LIFE; him held still
+-- SAWS_CASTER_STUN (Stunned 0.663 s, seen live)
+const SAWS_DELAY = 0.21
+const SAWS_HEADINGS = [Vector3.new(0, 0, 1), Vector3.new(-1, 0, 0), Vector3.new(0, 0, -1), Vector3.new(1, 0, 0)]
+const SAWS_TURN = 6
+const SAWS_LIFE = 1
+const SAWS_CASTER_STUN = 0.663
+-- A saw's hitbox: a flat box round it, the model's width (7.56) across, SAW_HITBOX_HEIGHT high
+const SAW_HITBOX = Vector3.new(7.56, 3, 7.56)
+-- Its hit (1.8 on the 150DefenseDummy, either skill), blockable; then stunned SAW_STUN and
+-- pushed SAW_PUSH studs along the way the saw flies over that time, at one speed, facing back
+-- at it (the original's KB: a BodyVelocity of 5 studs a second for 1 s). One that dodges it is
+-- stunned as long, but not pushed
+const SAW_DAMAGE: DamageInfo = { Damage: 1.8, KR: false, TrueDamage: false, BreakBlock: false }
+const SAW_STUN = 1
+const SAW_PUSH = 5
+
+type Saw = {
+    Attacker: Model,
+    Start: Vector3,
+    Heading: Vector3,
+    -- The server's time it was let go
+    StartedAt: number,
+    Speed: number,
+    Turn: number,
+    Life: number,
+    Scale: number,
+    -- Who it has hit (or been blocked or dodged by), each once
+    Hit: { [Model]: boolean },
+}
+
+const Saws: Saw[] = []
+
+-- What the saw does to Victim, the way it flies Way
+function SawStrike(Saw: Saw, Victim: Model, At: Vector3, Way: Vector3) {
+    const Result = Damage(Saw.Attacker, Victim, SAW_DAMAGE)
+    if(Result.Blocked) return
+    -- Dodged, it dodges and isn't pushed, but is stunned all the same
+    if(Result.Dodged) {
+        PlayDodgeAnimation(Victim)
+        Stun(Victim, SAW_STUN)
+        return
+    }
+    PlayHurtAnimation(Victim)
+    PlayHurtSound(Victim)
+    if(IsKnockedBack(Victim)) return
+    Stun(Victim, SAW_STUN)
+    PushAlong(Victim, Way, At, SAW_PUSH * Saw.Scale, SAW_STUN)
+}
+
+-- Every saw out, a step on: whoever it is over now struck, it gone once its time is up
+RunService.Heartbeat:Connect(function() {
+    if(Saws.length == 0) return
+    const Now = workspace:GetServerTimeNow()
+    for(i = Saws.length, 1, -1) {
+        const Saw = Saws[i]
+        const Time = math.min(Now - Saw.StartedAt, Saw.Life)
+        if(Saw.Attacker.Parent ~= nil) {
+            const [Position, Way] = SawAt(Saw.Start, Saw.Heading, Saw.Speed, Saw.Turn, Time)
+            const Params = OverlapParams.new()
+            Params.FilterType = Enum.RaycastFilterType.Include
+            Params.FilterDescendantsInstances = GetTargets(Saw.Attacker, (Owner) => not Saw.Hit[Owner] and not IsDead(Owner) and CanHit(Saw.Attacker, Owner))
+            for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(CFrame.lookAt(Position, Position + Way), SAW_HITBOX * Saw.Scale, Params))) {
+                const Victim = GetEntityOf(Part)
+                if(not Victim or Saw.Hit[Victim] or Victim == Saw.Attacker) continue
+                Saw.Hit[Victim] = true
+                SawStrike(Saw, Victim, Position, Way)
+            }
+        }
+        if(Saw.Attacker.Parent == nil or Time >= Saw.Life) table.remove(Saws, i)
+    }
+})
+
+-- One saw for Attacker from Start the way Heading goes (across the ground), shown to everyone
+function LetSawGo(Attacker: Model, Start: Vector3, Heading: Vector3, Turn: number, Life: number, Scale: number) {
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("IntegritySaw", Start, Heading, StartedAt, SAW_SPEED * Scale, Turn, Life, Scale)
+    Saws:push({ Attacker: Attacker, Start: Start, Heading: Heading, StartedAt: StartedAt, Speed: SAW_SPEED * Scale, Turn: Turn, Life: Life, Scale: Scale, Hit: {} })
+}
+
+-- Saw and Saws: him held still, the hands lit (Saw: Hand4 out in front), and Delay in the saws
+-- let go from where he is then. Interrupted before that, none are
+function CastIntegrity(Context: SkillContext, Single: boolean) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Watch = WatchInterrupt(Character)
+    if(not WaitForHands(Context, Watch)) {
+        Watch.Stop()
+        return
+    }
+    const Hold = Single ? SAW_CASTER_STUN : SAWS_CASTER_STUN
+    Stun(Character, Hold, true)
+    const Id = NewEffectId()
+    FireAll("Integrity", Id, Character, workspace:GetServerTimeNow(), Single, Hold)
+    const Came = WaitUnlessInterrupted(Single ? SAW_DELAY : SAWS_DELAY, Watch)
+    Watch.Stop()
+    if(not Came or Character.Parent == nil or IsDead(Character) or Root.Parent == nil) {
+        CancelEffect(Id)
+        return
+    }
+    if(Single) {
+        LetSawGo(Character, Root.Position, FlatWay(Root.CFrame.LookVector), 0, SAW_LIFE, Scale)
+    } else {
+        for(const Heading of SAWS_HEADINGS) LetSawGo(Character, Root.Position, Heading, SAWS_TURN, SAWS_LIFE, Scale)
+    }
+}
+
+-- Saw (Integrity 1): one saw straight out the way he faces
+function IntegritySaw(Context: SkillContext) {
+    CastIntegrity(Context, true)
+}
+
+-- Saws (Integrity 2): four saws out along the world's axes, each curving round in a circle
+function IntegritySaws(Context: SkillContext) {
+    CastIntegrity(Context, false)
+}
+
+-- Kindness, the original's Kindness page's Heal (live ABL, 2026-12-16,
+-- observed/GTGaster/Kindness1): Hand1 comes round in front of him, lit green
+-- (shared/SkillEffects/GTGaster/KindnessEffect), him held still KINDNESS_CASTER_STUN (Stunned
+-- 1.363 s, seen live); KINDNESS_HEAL_AT in he is healed KINDNESS_HEAL (100 -> 125 seen; its
+-- green glow every heal's, server/Combat/Heal), with its own "+N" over him (green) and its sound
+-- (Kindness/Heal, the original's 1655262564) heard from him. Interrupted before that, he isn't
+const KINDNESS_CASTER_STUN = 1.363
+const KINDNESS_HEAL_AT = 1.033
+const KINDNESS_HEAL = 25
+
+function Kindness(Context: SkillContext) {
+    const Character = Context.Character
+    const Watch = WatchInterrupt(Character)
+    if(not WaitForHands(Context, Watch)) {
+        Watch.Stop()
+        return
+    }
+    Stun(Character, KINDNESS_CASTER_STUN, true)
+    const Id = NewEffectId()
+    FireAll("Kindness", Id, Character, workspace:GetServerTimeNow(), KINDNESS_CASTER_STUN)
+    const Came = WaitUnlessInterrupted(KINDNESS_HEAL_AT, Watch)
+    Watch.Stop()
+    if(not Came or Character.Parent == nil or IsDead(Character)) {
+        CancelEffect(Id)
+        return
+    }
+    const Gained = HealBy(Character, KINDNESS_HEAL)
+    if(Gained > 0) FireAll("DamageNumber", Character.Name, Gained, "Heal")
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    const Sound = FindSoulSound("Kindness/Heal")
+    if(Sound and Root and Root:IsA("BasePart")) PlaySound(Sound, Root)
+}
+
+-- Patience, the original's Patience page's Snatch (live ABL, 2026-12-16,
+-- observed/GTGaster/Patience1, on the 150DefenseDummy 77 studs off): on his locked target
+-- (NeedsTarget). Hand7 comes out in front of him, lit cyan
+-- (shared/SkillEffects/GTGaster/PatienceEffect), him held still PATIENCE_CASTER_STUN (Stunned
+-- 1.517 s, seen live), the target warned PATIENCE_WARN (the "!" over their head, 1.5 s). As the
+-- warning ends it lands, unless they are untouchable or blocking then: no damage, but they are
+-- caught (knocked down, stood up there and then), bound to the hand by a cyan rope and held
+-- PATIENCE_HOLD (Frozen 1.515 s, seen live), pulled to PATIENCE_FRONT in front of where he
+-- stands as it lands, facing him. The original has the one caught move themselves (a
+-- BodyPosition on their own client); here the server holds their body and moves it, over
+-- PATIENCE_PULL_TIME (Cubic Out: the original's pull, 77 studs, was all but there 0.5 s in)
+const PATIENCE_WARN = 1.5
+const PATIENCE_CASTER_STUN = 1.517
+const PATIENCE_HOLD = 1.515
+const PATIENCE_FRONT = 3
+const PATIENCE_PULL_TIME = 0.6
+-- Only to meet a block: none of it is dealt
+const PATIENCE_GUARD: DamageInfo = { Damage: 0, KR: false, TrueDamage: false, BreakBlock: false }
+
+-- Cubic, Out
+function CubicOut(Alpha: number): number {
+    return 1 - (1 - math.clamp(Alpha, 0, 1)) ^ 3
+}
+
+-- Whether Patience lands on Target as the warning ends: not on one gone, dead, out of reach,
+-- untouchable, or blocking (the block takes it, as a hit, and holds)
+function PatienceLands(Attacker: Model, Target: Model): boolean {
+    if(Target.Parent == nil or IsDead(Target) or not CanHit(Attacker, Target) or IsInvulnerable(Target)) return false
+    const Guard = CheckGuard(Attacker, Target, PATIENCE_GUARD)
+    if(Guard == "Open") return true
+    if(Guard == "Blocked") FireAll("DamageNumber", Target.Name, 0, "Blocked")
+    return false
+}
+
+function Patience(Context: SkillContext) {
+    const Character = Context.Character
+    const Target = Context.Target
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Target or not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Watch = WatchInterrupt(Character)
+    if(not WaitForHands(Context, Watch)) {
+        Watch.Stop()
+        return
+    }
+    Stun(Character, PATIENCE_CASTER_STUN, true)
+    const Id = NewEffectId()
+    FireAll("Patience", Id, Character, workspace:GetServerTimeNow(), PATIENCE_WARN + PATIENCE_HOLD)
+    const Charge = FindSoulSound("Patience/PatienceCharge")
+    if(Charge) PlaySound(Charge, Root)
+    const Warning = Warn(Target, PATIENCE_WARN)
+    const Came = WaitUnlessInterrupted(PATIENCE_WARN, Watch)
+    Watch.Stop()
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    if(not Came or Gone() or not PatienceLands(Character, Target)) {
+        Warning.Cancel()
+        CancelEffect(Id)
+        return
+    }
+    const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+    if(not TargetRoot or not TargetRoot:IsA("BasePart")) {
+        CancelEffect(Id)
+        return
+    }
+    const Fire = FindSoulSound("Patience/PatienceFire")
+    if(Fire) PlaySound(Fire, Root)
+
+    -- Caught: one knocked down is stood up where it lies (its knockback over), then held by the
+    -- server, stunned, and pulled to in front of where he stands now, facing him
+    if(IsKnockedBack(Target)) CancelKnockback(Target)
+    const ReleaseStun = HoldStun(Target)
+    const Body = HoldBody(Target, TargetRoot)
+    const Forward = FlatWay(Root.CFrame.LookVector)
+    const Place = Root.Position + Forward * (PATIENCE_FRONT * Scale)
+    const From = TargetRoot.CFrame
+    const To = OpenTeleportGoal(Target, TargetRoot, CFrame.lookAt(Place, Place - Forward))
+    const CatchId = NewEffectId()
+    const CaughtAt = os.clock()
+    FireAll("PatienceCatch", CatchId, Character, Target, workspace:GetServerTimeNow(), PATIENCE_HOLD)
+
+    -- Held until PATIENCE_HOLD is up; let go early if either is gone, or something else
+    -- (a knockback) takes the one caught
+    let Early = false
+    while(true) {
+        const Time = os.clock() - CaughtAt
+        if(Time >= PATIENCE_HOLD) break
+        if(Gone() or Target.Parent == nil or TargetRoot.Parent == nil or IsDead(Target) or IsKnockedBack(Target)) {
+            Early = true
+            break
+        }
+        TargetRoot.CFrame = From:Lerp(To, CubicOut(Time / PATIENCE_PULL_TIME))
+        TargetRoot.AssemblyLinearVelocity = Vector3.zero
+        RunService.Heartbeat:Wait()
+    }
+    if(not Early and TargetRoot.Parent ~= nil) TargetRoot.CFrame = To
+    Body.Release()
+    ReleaseStun()
+    if(Early) {
+        CancelEffect(CatchId)
+        CancelEffect(Id)
+    }
+}
+
+-- Perseverance, the original's Perseverance page's MultiStab (live ABL, 2026-12-16,
+-- observed/GTGaster/Perseverance1, on the 150DefenseDummy 23 studs off). Where he aims (his
+-- locked target where it stood as the key went down, else his mouse), no further than
+-- PERS_RANGE from him (the user: farther, as far as that toward it), his seven hands appear round
+-- it, each facing it from a way of its own (PERS_WAYS), and stab it with purple spikes
+-- (shared/SkillEffects/GTGaster/PerseveranceEffect, which has the timeline), him held still
+-- PERS_CASTER_STUN (Stunned 0.724 s, seen live). PERS_HIT_AT in, whoever is within
+-- PERS_RADIUS of the middle (the original's hitbox, a 10-stud ball) is hit, blockable: one
+-- knocked down is stood up first (the user), then damaged and stunned PERS_STUN (held 1.4 s,
+-- seen live), dodging or not (the user). Interrupted before it hits, it doesn't
+const PERS_RANGE = 120
+const PERS_RADIUS = 5
+const PERS_CASTER_STUN = 0.724
+const PERS_STUN = 1.4
+-- 9 on the 150DefenseDummy, seen live
+const PERS_DAMAGE: DamageInfo = { Damage: 9, KR: false, TrueDamage: false, BreakBlock: false }
+-- An aim on the ground (his mouse) is lifted to PERS_LIFT over it, where a body stands: the
+-- ground is looked for PERS_GROUND_DOWN under the aim
+const PERS_LIFT = 2.5
+const PERS_GROUND_DOWN = 3
+-- The hands' ways out from the middle: a seventh of a turn apart from a random start, each off
+-- its place by up to PERS_WAY_JITTER radians, and up or down by up to PERS_WAY_RISE (as seen
+-- live: all round it, near its height)
+const PERS_WAY_JITTER = 0.35
+const PERS_WAY_RISE = 0.15
+
+-- The seven ways out from the middle, one a hand
+function PersWays(Rng: Random): Vector3[] {
+    const Ways: Vector3[] = []
+    const Start = Rng:NextNumber(0, math.pi * 2)
+    for(i = 1, HAND_COUNT) {
+        const Angle = Start + (i - 1) * math.pi * 2 / HAND_COUNT + Rng:NextNumber(-PERS_WAY_JITTER, PERS_WAY_JITTER)
+        Ways:push(Vector3.new(math.cos(Angle), Rng:NextNumber(-PERS_WAY_RISE, PERS_WAY_RISE), math.sin(Angle)).Unit)
+    }
+    return Ways
+}
+
+-- Where it stabs: Aim no further than PERS_RANGE from Root, lifted off the ground it lies on
+function PersCenter(Root: BasePart, Aim: Vector3, Scale: number): Vector3 {
+    const Offset = Aim - Root.Position
+    const Range = PERS_RANGE * Scale
+    const Spot = Offset.Magnitude > Range ? Root.Position + Offset.Unit * Range : Aim
+    const Lift = PERS_LIFT * Scale
+    const Ground = workspace:Raycast(Spot + Vector3.new(0, 0.5 * Scale, 0), Vector3.new(0, -(PERS_GROUND_DOWN + 0.5) * Scale, 0), MapParams())
+    if(not Ground or Spot.Y >= Ground.Position.Y + Lift) return Spot
+    return Vector3.new(Spot.X, Ground.Position.Y + Lift, Spot.Z)
+}
+
+function Perseverance(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Scale = Character:GetScale()
+    const Watch = WatchInterrupt(Character)
+    if(not WaitForHands(Context, Watch)) {
+        Watch.Stop()
+        return
+    }
+    const Center = PersCenter(Root, Context.Aim, Scale)
+    Stun(Character, PERS_CASTER_STUN, true)
+    const Id = NewEffectId()
+    FireAll("Perseverance", Id, Character, Center, PersWays(Random.new()), workspace:GetServerTimeNow(), Scale)
+    const Came = WaitUnlessInterrupted(PERS_HIT_AT, Watch)
+    Watch.Stop()
+    if(not Came or Character.Parent == nil or IsDead(Character)) {
+        CancelEffect(Id)
+        return
+    }
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner))
+    const Seen: { [Model]: boolean } = {}
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInRadius(Center, PERS_RADIUS * Scale, Params))) {
+        const Victim = GetEntityOf(Part)
+        if(not Victim or Seen[Victim] or Victim == Character) continue
+        Seen[Victim] = true
+        -- A forced wake-up: one knocked down is stood up, then hit. Not an invulnerable one (getting
+        -- up already): the hit would do nothing, so it would be stood up free, unstunned
+        if(IsKnockedBack(Victim) and not IsInvulnerable(Victim)) CancelKnockback(Victim)
+        const Result = Damage(Character, Victim, PERS_DAMAGE)
+        if(Result.Blocked) continue
+        if(Result.Dodged) {
+            PlayDodgeAnimation(Victim)
+        } else {
+            PlayHurtAnimation(Victim)
+            PlayHurtSound(Victim)
+        }
+        Stun(Victim, PERS_STUN)
+    }
+}
+
+export { Determination, Bravery, Justice, IntegritySaw, IntegritySaws, Kindness, Patience, Perseverance }

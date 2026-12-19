@@ -1,0 +1,102 @@
+import { MovesFolder } from "../../Common/Folders"
+import { PlayBoneSound } from "./BoneSounds"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- Sans's Bone Wall as each client sees it (server/Skills/Sans/BoneWall): it rises out of the ground, its
+-- bones showing as it does, waits, slides the way it faces, then sinks back as its bones fade.
+-- As the original (decompiled/SansBo3): the rise and the sink are Quad Out, the bones show
+-- over 0.1 s and fade over the sink
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+const SHOW_TIME = 0.1
+
+function GetTemplate(): Model | nil {
+    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("BoneWall")
+    if(Found and Found:IsA("Model") and Found:FindFirstChild("Part")?:IsA("BasePart")) return Found
+    return nil
+}
+
+-- Quad Out, 0 to 1
+function QuadOut(U: number): number {
+    return 1 - (1 - U) * (1 - U)
+}
+
+-- Start is where its root stands once up, facing the way it goes; the times are the server's
+-- (server/Skills/Sans/BoneWall). StartedAt in GetServerTimeNow: a late packet only skips the start
+-- Id is what the server calls it off by (its caster interrupted): it sinks from where it is then
+export function PlayBoneWall(Id: number, Start: CFrame, StartedAt: number, Depth: number, RiseTime: number, MoveDelay: number, Speed: number, MoveTime: number, SinkTime: number) {
+    const Ends = MoveDelay + MoveTime + SinkTime
+    if(workspace:GetServerTimeNow() - StartedAt > Ends) return
+    const Template = GetTemplate()
+    if(not Template) return
+    const Wall = Template:Clone()
+    const Root = Wall:FindFirstChild("Part") as BasePart
+    Wall.PrimaryPart = Root
+    -- Moved whole by its root, every part held where it is from it, welded or not
+    const Bones: BasePart[] = []
+    for(const [_, Child] of ipairs(Wall:GetDescendants())) {
+        if(not Child:IsA("BasePart")) continue
+        Child.Anchored = true
+        Child.CanCollide = false
+        Child.CanQuery = false
+        Child.CanTouch = false
+        if(Child ~= Root) {
+            Child.Transparency = 1
+            Bones:push(Child)
+        }
+    }
+    const Down = CFrame.new(0, -Depth, 0)
+    Wall:PivotTo(Down * Start)
+    Wall.Parent = MovesFolder
+    PlayBoneSound("BoneSummon", Start.Position)
+
+    for(const Bone of Bones) {
+        TweenService:Create(Bone, TweenInfo.new(SHOW_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Transparency: 0 }):Play()
+    }
+
+    const Way = Start.LookVector
+    let Sinking = false
+    const SinkBones = () => {
+        if(Sinking) return
+        Sinking = true
+        for(const Bone of Bones) {
+            TweenService:Create(Bone, TweenInfo.new(SinkTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Transparency: 1 }):Play()
+        }
+    }
+    -- Called off: where it was then, and when it started to sink from there (os.clock())
+    let CancelledAt: CFrame | nil = nil
+    let CancelledClock = 0
+    let Last = Down * Start
+    OnCancel(Id, () => {
+        CancelledAt = Last
+        CancelledClock = os.clock()
+        SinkBones()
+    })
+    const Connection = RunService.RenderStepped:Connect(function() {
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        const Gone = CancelledAt ~= nil ? os.clock() - CancelledClock >= SinkTime : Time >= Ends
+        if(Gone or Wall.Parent == nil) {
+            Connection:Disconnect()
+            ClearCancel(Id)
+            Wall:Destroy()
+            return
+        }
+        let At: CFrame
+        if(CancelledAt ~= nil) {
+            At = CFrame.identity:Lerp(Down, QuadOut(math.min((os.clock() - CancelledClock) / SinkTime, 1))) * CancelledAt
+        } else if(Time < MoveDelay) {
+            At = Down:Lerp(CFrame.identity, QuadOut(math.min(Time / RiseTime, 1))) * Start
+        } else if(Time < MoveDelay + MoveTime) {
+            At = Start + Way * Speed * (Time - MoveDelay)
+        } else {
+            const End = Start + Way * Speed * MoveTime
+            At = CFrame.identity:Lerp(Down, QuadOut((Time - MoveDelay - MoveTime) / SinkTime)) * End
+            SinkBones()
+        }
+        Last = At
+        Wall:PivotTo(At)
+    })
+}

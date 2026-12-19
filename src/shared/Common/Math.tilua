@@ -1,0 +1,38 @@
+-- Small math helpers every side uses: easing, and directions across the ground
+
+-- Value held to 0..1
+export function Clamp01(Value: number): number {
+    return math.clamp(Value, 0, 1)
+}
+
+-- Eased in and out (smoothstep), Alpha held to 0..1
+export function Smooth(Alpha: number): number {
+    const A = math.clamp(Alpha, 0, 1)
+    return A * A * (3 - 2 * A)
+}
+
+-- Eased out, Alpha held to 0..1
+export function EaseOut(Alpha: number): number {
+    return 1 - (1 - Clamp01(Alpha)) ^ 3
+}
+
+-- From to To by Alpha, not held to 0..1
+export function Lerp(From: number, To: number, Alpha: number): number {
+    return From + (To - From) * Alpha
+}
+
+-- V across the ground: its Y dropped
+export function Flat(V: Vector3): Vector3 {
+    return Vector3.new(V.X, 0, V.Z)
+}
+
+-- The way V points across the ground, Fallback when it points straight up or down (or is zero)
+export function FlatUnit(V: Vector3, Fallback: Vector3): Vector3 {
+    const F = Vector3.new(V.X, 0, V.Z)
+    return F.Magnitude > 1e-3 ? F.Unit : Fallback
+}
+
+-- The turn about Y (radians) that faces -Z toward V, as CFrame.Angles(0, Yaw, 0) takes it
+export function YawOf(V: Vector3): number {
+    return math.atan2(-V.X, -V.Z)
+}

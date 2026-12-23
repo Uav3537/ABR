@@ -174,7 +174,7 @@ export function Counter(Context: SkillContext) {
     const Anim = XTFriskAnimation(Context.Phase, "Normal", "OverwriteButton")
     const ReleaseCaster = HoldStun(Character, true)
     Stun(Character, CASTER_STUN, true)
-    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", 1, true)
     const TakeButton = PutButton(Character, Root)
     FireAll("XTFriskButton", Character)
     const Drop = () => {

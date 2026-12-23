@@ -1,0 +1,15 @@
+-- Looking up instances by name, for the server and the clients alike
+
+-- Parent's descendant down Path, if it is there and a ClassName
+export function FindPart<T extends Instance>(Parent: Instance, Path: string[], ClassName: string): T | nil {
+    let Found: Instance | nil = Parent
+    for(const Name of Path) Found = Found?:FindFirstChild(Name)
+    if(Found and Found:IsA(ClassName as any)) return Found as T
+    return nil
+}
+
+-- Model's HumanoidRootPart, if it has one
+export function RootOf(Model: Model | nil): BasePart | nil {
+    const Root = Model?:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}

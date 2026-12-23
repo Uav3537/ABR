@@ -1,0 +1,45 @@
+import type { SkillContext } from "../Skills"
+import { HealBy } from "../../Combat/Heal"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { XTCrossSound } from "./Animations"
+
+-- X-Event's Heal (phase 2, Overwrite page's first skill), as the original's, seen live 2026-12-23
+-- (observed/XTCross/Heal): its line comes up over his head, and HEAL_AT in he is healed, held where he
+-- is until END. No animation of its own: his hand stays over the page's button.
+-- The user's word on it: hit before he is healed, it is called off; the Mana and the cooldown stay taken
+
+-- From the press, in seconds
+const HEAL_AT = 1
+const END = 1.32
+const HEAL = 25
+const LINE = "[Act] = [Heal]"
+
+export function Heal(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+
+    const StartedAt = os.clock()
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    Watch.OnInterrupt(ReleaseCaster)
+    const Finish = () => {
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    FireAll("XTCrossOverwriteSay", Character, LINE)
+    if(not WaitUnlessInterrupted(StartedAt + HEAL_AT - os.clock(), Watch) or Character.Parent == nil or IsDead(Character)) {
+        Finish()
+        return
+    }
+    const Gained = HealBy(Character, HEAL)
+    if(Gained > 0) FireAll("DamageNumber", Character.Name, Gained, "Heal")
+    const Sound = XTCrossSound(Context.Phase, "Overwrite", "Heal")
+    if(Sound) PlaySound(Sound, Root)
+    WaitUnlessInterrupted(StartedAt + END - os.clock(), Watch)
+    Finish()
+}

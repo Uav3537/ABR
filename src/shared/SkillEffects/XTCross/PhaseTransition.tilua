@@ -1,0 +1,433 @@
+import { PhaseTransitionTimes as Times } from "./PhaseTransitionTimeline"
+import { PlayHush, PlayPhaseWave, WarmPhaseWave } from "./PhaseWaveEffect"
+import type { PhaseWaveShow } from "./PhaseWaveEffect"
+import { Ring, Sparks, Sphere } from "../XTFrisk/RewriteEffect"
+import { CloseScreen, FlashScreen, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import type { CutsceneScreen } from "../../Effects/Cutscene"
+import { ShakeNear, Tween } from "../../Effects/EffectParts"
+import { SayOver } from "../../Effects/Speech"
+import { AssetModels, FindClassFolder } from "../../Common/AssetFolders"
+import { EffectsFolder, MapParams } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+
+-- X-Event's change into phase 2 as his health runs out, as each client sees it. The times, the heart, his
+-- animation, words and sounds are the original's, seen live (ABL, 2026-12-23); the wave
+-- (PhaseWaveEffect) and the camera are ABR's own. The server plays the animation,
+-- sends whoever the wave reaches flying and puts the greatsword in his hand (server/Skills/XTCross/
+-- PhaseTransition).
+--   Everyone: the heart before his chest, its white half gone; the red one in his hand, put piece by piece
+--   where the white was; the gathering, and the wave.
+--   His own player alone: the bars with his words, and the camera. Everyone else gets those over his head.
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const SoundService = game:GetService("SoundService")
+const Debris = game:GetService("Debris")
+
+const V = Vector3.new
+const CAMERA_BIND = "XTCrossPhaseCamera"
+const RED = Color3.fromRGB(255, 0, 0)
+const WHITE = Color3.new(1, 1, 1)
+-- The original's two purples
+const PURPLE = Color3.fromRGB(191, 5, 204)
+const BRIGHT = Color3.fromRGB(234, 0, 255)
+-- A moment this late (a client that came in late) is not played
+const LATE = 0.5
+const TYPE_TIME = 0.04
+-- How long before the wave the world goes dim and the heart shrinks to a point
+const HUSH = 0.4
+-- How long what the wave left in the air takes to come into his hand as the greatsword
+const COLLECT = 1.15
+
+const GREETING_AT = Times.Knife + 0.05
+const LINES: { Text: string, At: number, Until: number, Color: Color3 }[] = [
+    { Text: "Oh, boy. You've made a huge mistake.", At: Times.Heart, Until: 6.1, Color: RED },
+    { Text: "Greetings.", At: GREETING_AT, Until: Times.End, Color: BRIGHT }
+]
+
+-- The heart --------------------------------------------------------------------------------------
+
+-- Where the middle of each heart (its Union) is from his root, seen live on his 0.95
+const CHEST = CFrame.new(0, -1, 0)
+const HAND = CFrame.new(-1.70087, 0.506287, 0.444923, 0.977104545, 0.186538517, 0.102323964, 0.0648066029, 0.197137237, -0.978231609, -0.202649757, 0.962465763, 0.180534765)
+const PIECES = ["p1", "p2", "p3"]
+-- A piece leaves the hand this long before it is in place
+const PIECE_FLY = 0.16
+
+function MakeHeart(Name: string, At: CFrame): Model | nil {
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild(Name)
+    if(not Template or not Template:IsA("Model")) return nil
+    const Heart = Template:Clone()
+    const Middle = Heart:FindFirstChild("Union")
+    if(not Middle or not Middle:IsA("BasePart")) return nil
+    Heart:PivotTo(At * Middle.CFrame:Inverse() * Heart:GetPivot())
+    Heart.Parent = EffectsFolder
+    return Heart
+}
+
+function PartOf(Heart: Model | nil, Name: string): BasePart | nil {
+    const Found = Heart?:FindFirstChild(Name)
+    return Found and Found:IsA("BasePart") ? Found : nil
+}
+
+-- In the world -----------------------------------------------------------------------------------
+
+function Bare(Size: Vector3, At: CFrame, Color: Color3, Life: number): Part {
+    const Part = Instance.new("Part")
+    Part.Size = Size
+    Part.CFrame = At
+    Part.Color = Color
+    Part.Material = Enum.Material.Neon
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Parent = EffectsFolder
+    Debris:AddItem(Part, Life)
+    return Part
+}
+
+-- Streaks and motes drawn in to At, faster as Share (0 to 1) of the gathering goes by
+function Gather(At: Vector3, Share: number, Rng: Random) {
+    for(_ = 1, 2 + math.floor(Share * 4)) {
+        const Way = Rng:NextUnitVector()
+        const Far = Rng:NextNumber(6, 13)
+        const Time = Lerp(0.4, 0.2, Share)
+        const From = At + V(Way.X, math.abs(Way.Y) * 0.8 - 0.1, Way.Z) * Far
+        const Place = CFrame.lookAt(From, At)
+        const Streak = Bare(V(0.035, 0.035, 1.2), Place, Rng:NextInteger(1, 4) == 1 ? RED : BRIGHT, Time + 0.1)
+        Streak.Transparency = 0.6
+        Tween(Streak, Time, { CFrame: Place * CFrame.new(0, 0, -Far), Size: V(0.012, 0.012, 3), Transparency: 0 }, Enum.EasingStyle.Quad)
+        task.delay(Time, () => Streak:Destroy())
+    }
+}
+
+-- The camera -------------------------------------------------------------------------------------
+
+-- One shot: from At on, where it stands and what it looks at, from his root as it was when the change
+-- started (he faces -Z), eased from the first to the second over the shot. On: looks at his head instead,
+-- Look added to it. Hard: comes in fast, then hangs
+type Shot = { At: number, From: Vector3, To: Vector3, Look: Vector3, LookTo: Vector3, On?: boolean, Hard?: boolean, Fov: number, FovTo: number }
+const SHOTS: Shot[] = [
+    -- Flat on his back, his feet to -Z
+    { At: 0, From: V(-7.5, 4, -6.5), To: V(-5.2, 2.2, -4.6), Look: V(0, -2.2, 0.6), LookTo: V(0, -2, 0.4), Fov: 52, FovTo: 44 },
+    -- The heart over his chest, filling the frame as its white goes
+    { At: Times.Heart, From: V(1.4, 0, -4.6), To: V(0.5, -0.6, -3), Look: V(0, -1.2, 0), LookTo: V(0, -1.05, 0), Fov: 48, FovTo: 38 },
+    -- His face
+    { At: 4.85, From: V(2.2, 1.7, -0.6), To: V(1.7, 1.2, -0.2), Look: V(0, 0, 0), LookTo: V(0, 0, 0), On: true, Fov: 52, FovTo: 46 },
+    -- What he has in his hand
+    { At: Times.Hand, From: V(-5, 1.5, -2.6), To: V(-4.2, 1.2, -1.8), Look: V(-1.7, 0.2, 0.4), LookTo: V(-1.6, 0.2, 0.3), Fov: 46, FovTo: 38 },
+    -- Each piece going in, closer and closer
+    { At: Times.Pieces[1] - 0.24, From: V(-3.4, 0.7, -5), To: V(-2.7, 0.4, -4.2), Look: V(-0.8, -0.5, 0), LookTo: V(-0.6, -0.7, 0), Hard: true, Fov: 48, FovTo: 42 },
+    { At: Times.Pieces[2] - 0.24, From: V(2.2, -0.2, -3.7), To: V(1.6, -0.5, -3), Look: V(-0.1, -0.9, 0), LookTo: V(0, -1, 0), Hard: true, Fov: 44, FovTo: 38 },
+    { At: Times.Pieces[3] - 0.2, From: V(-0.6, -0.5, -3), To: V(-0.2, -0.8, -2.4), Look: V(0, -1, 0), LookTo: V(0, -1, 0), Hard: true, Fov: 42, FovTo: 34 },
+    -- Whole again: everything drawn in to it
+    { At: 9.3, From: V(0, 0, -5.4), To: V(0, -0.5, -3.6), Look: V(0, -1, 0), LookTo: V(0, -1, 0), Fov: 58, FovTo: 28 },
+    -- The wave, low, its front coming over the camera
+    { At: Times.Wave, From: V(9, -0.8, -24), To: V(13, 0.5, -36), Look: V(0, 3, 0), LookTo: V(0, 7, 0), Hard: true, Fov: 62, FovTo: 78 },
+    -- From above: its rings, the cracks and the heartbeats
+    { At: Times.Wave + 0.55, From: V(20, 26, -34), To: V(27, 38, -46), Look: V(0, -2, 0), LookTo: V(0, -2, 0), Hard: true, Fov: 62, FovTo: 70 },
+    -- Him getting up, what is left of it hanging round him
+    { At: 11.95, From: V(-5, -1.9, -11), To: V(-3.6, -1.5, -8.6), Look: V(0, -0.4, 0), LookTo: V(0, 0.2, 0), Fov: 60, FovTo: 50 },
+    -- The greatsword, out to his right
+    { At: Times.Knife - 0.25, From: V(-3.4, -0.9, -13), To: V(-2.4, -1.2, -11), Look: V(2, 0.5, 0), LookTo: V(2, 0.6, 0), Hard: true, Fov: 54, FovTo: 46 },
+]
+-- Each piece going in jolts the field of view this much, settling over this
+const PUNCH = 7
+const PUNCH_TIME = 0.3
+
+function ShotAt(Time: number): { Shot: Shot, Share: number } {
+    let Index = 1
+    for(const [i, Each] of SHOTS:entries()) {
+        if(Time >= Each.At) Index = i
+    }
+    const Now = SHOTS[Index]
+    const Until = Index < SHOTS.length ? SHOTS[Index + 1].At : Times.End
+    const Raw = Clamp01((Time - Now.At) / (Until - Now.At))
+    return { Shot: Now, Share: Now.Hard ? EaseOut(Raw) : Smooth(Raw) }
+}
+
+-- The change -------------------------------------------------------------------------------------
+
+-- Greet: his last words over his head, unless this client has them there already
+type Running = { Skip: () => void, Greet: () => void }
+const Playing: { [Model]: Running } = {}
+
+-- Plays it on Character from StartedAt (the server's time)
+export function PlayPhaseTransition(Character: Model, StartedAt: number) {
+    Playing[Character]?.Skip()
+    const Found = Character:FindFirstChild("HumanoidRootPart")
+    if(not Found or not Found:IsA("BasePart")) return
+    const Root = Found
+    const Start = Root.CFrame
+    const Scale = Character:GetScale() / 0.95
+    const Viewer = Character == Players.LocalPlayer.Character
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    const Place = (Offset: CFrame) => Start * CFrame.new(Offset.Position * Scale) * Offset.Rotation
+    const Sounds = FindClassFolder("Sounds", "XTCross", 2)
+    const Rng = Random.new()
+
+    const Blip = Sounds?:FindFirstChild("Knives")?:FindFirstChild("Say") as Sound | nil
+
+    let Ended = false
+    let Waved = false
+    let Show: PhaseWaveShow | nil = nil
+    let Screen: CutsceneScreen | nil = nil
+    let ReleaseCamera: (() => void) | nil = nil
+    let Step: RBXScriptConnection | nil = nil
+    let Chest: Model | nil = nil
+    let Hand: Model | nil = nil
+    let Glow: PointLight | nil = nil
+    -- His name tag and the like, over the camera's close shots
+    const Hidden: BillboardGui[] = []
+
+    const Hear = (Name: string) => {
+        const Sound = Sounds?:FindFirstChild(Name)
+        if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Root)
+    }
+    const DropHearts = () => {
+        Chest?:Destroy()
+        Hand?:Destroy()
+        Glow?:Destroy()
+    }
+    const Wave = () => {
+        if(Waved or Root.Parent == nil) return
+        Waved = true
+        Show = PlayPhaseWave(Character, Root)
+    }
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        Playing[Character] = nil
+        -- The camera back first, so nothing failing after can keep it
+        ReleaseCamera?.()
+        for(const Gui of Hidden) Gui.Enabled = true
+        Step?:Disconnect()
+        CloseScreen(Screen)
+        DropHearts()
+    }
+    Playing[Character] = {
+        Skip: () => {
+            Finish()
+            -- The server's wave comes as it is skipped, if it has not yet
+            Wave()
+        },
+        Greet: () => {
+            if(not Viewer and Now() >= GREETING_AT) return
+            const Line = LINES[LINES.length]
+            SayOver(Character, Line.Text, Line.Color, Blip)
+        }
+    }
+    task.delay(math.max(Times.End - Now(), 0), Finish)
+
+    const At = (Time: number, Do: () => void) => {
+        if(Now() > Time + LATE) return
+        task.delay(math.max(Time - Now(), 0), () => {
+            if(not Ended and Character.Parent ~= nil) Do()
+        })
+    }
+
+    WarmPhaseWave()
+    At(Times.Heart, () => {
+        Chest = MakeHeart("PhaseHeart1", Place(CHEST))
+        const Middle = PartOf(Chest, "Union")
+        if(not Middle) return
+        const Light = Instance.new("PointLight")
+        Light.Color = RED
+        Light.Brightness = 1.5
+        Light.Range = 7
+        Light.Parent = Middle
+        Glow = Light
+        Sphere(Middle.Position, 0.4, 1.8, 0.35, WHITE, 0.6)
+    })
+    At(Times.White, () => {
+        const White = PartOf(Chest, "Heart1")
+        if(not White) return
+        Tween(White, Times.WhiteFade, { Transparency: 1 })
+        -- Crumbling away as it fades
+        for(_ = 1, 22) {
+            const From = White.CFrame * CFrame.new(Rng:NextNumber(-0.25, 0.25), Rng:NextNumber(-0.42, 0.42), 0)
+            const Time = Rng:NextNumber(0.5, 1.1)
+            const Wide = Rng:NextNumber(0.03, 0.09)
+            const Bit = Bare(Vector3.one * Wide, From, WHITE, Time + 0.1)
+            const Drift = Start:VectorToWorldSpace(V(Rng:NextNumber(-0.9, 0.1), Rng:NextNumber(0.2, 1.2), Rng:NextNumber(-0.5, 0.2)))
+            Tween(Bit, Time, { CFrame: From + Drift, Size: Vector3.zero, Transparency: 0.4 })
+        }
+    })
+    At(Times.Hand, () => {
+        Hand = MakeHeart("PhaseHeart2", Place(HAND))
+        Hear("PhaseHeal")
+        const Middle = PartOf(Hand, "Union")
+        if(not Middle) return
+        Sphere(Middle.Position, 0.4, 1.9, 0.3, RED, 0.6)
+        Sparks(Middle.Position, Vector3.yAxis, 8, RED, 0.35)
+    })
+    for(const [i, Time] of Times.Pieces:entries()) {
+        const Name = PIECES[i]
+        At(Time - PIECE_FLY, () => {
+            const From = PartOf(Hand, Name)
+            const To = PartOf(Chest, Name)
+            if(not From or not To) return
+            const Flying = From:Clone()
+            From.Transparency = 1
+            Flying.Transparency = 0
+            Flying.Parent = EffectsFolder
+            Debris:AddItem(Flying, PIECE_FLY + 0.05)
+            Tween(Flying, PIECE_FLY, { CFrame: To.CFrame }, Enum.EasingStyle.Quad)
+        })
+        At(Time, () => {
+            const Piece = PartOf(Chest, Name)
+            if(not Piece) return
+            Piece.Transparency = 0
+            Hear("PhaseHurt")
+            Hear("PhaseHeal")
+            Sphere(Piece.Position, 0.2, 0.7 + i * 0.2, 0.16, WHITE, 0.45)
+            Ring(Piece.Position, Start.LookVector, 0.4, 3 + i * 1.5, 0.15, 0.3, i == Times.Pieces.length ? BRIGHT : RED, 0.45)
+            Sparks(Piece.Position, Start.LookVector, 6 + i * 3, RED, 0.4)
+            ShakeNear(Piece.Position, 40, 2 + i * 1.5, 14, 0.02, 0.25, V(0.1, 0.12, 0.1), V(0.3, 0.3, 0.6))
+            if(Glow) Tween(Glow, 0.2, { Brightness: 1.5 + i * 1.5, Range: 7 + i * 3 })
+        })
+    }
+    -- Whole: it beats, faster and faster, turning purple, everything drawn in to it
+    const GatherFrom = Times.Pieces[3] + 0.25
+    At(GatherFrom, () => {
+        const Heart = Chest
+        const Middle = PartOf(Heart, "Union")
+        if(not Heart or not Middle) return
+        for(const Name of ["Heart2", ...PIECES]) {
+            const Part = PartOf(Heart, Name)
+            if(Part) Tween(Part, Times.Wave - GatherFrom, { Color: BRIGHT }, Enum.EasingStyle.Quint)
+        }
+        if(Glow) Tween(Glow, Times.Wave - GatherFrom, { Color: BRIGHT, Brightness: 9, Range: 26 }, Enum.EasingStyle.Quad)
+        const Base = Heart:GetScale()
+        task.spawn(() => {
+            let Beat = 0
+            while(not Ended and Heart.Parent ~= nil and Now() < Times.Wave) {
+                const Share = Clamp01((Now() - GatherFrom) / (Times.Wave - GatherFrom))
+                Gather(Middle.Position, Share, Rng)
+                Beat += Lerp(0.12, 0.34, Share)
+                const Shrunk = 1 - 0.85 * math.pow(Clamp01((Now() - Times.Wave + HUSH) / HUSH), 3)
+                Heart:ScaleTo(Base * (1 + 0.16 * math.abs(math.sin(Beat * math.pi)) * (0.5 + Share)) * Shrunk)
+                task.wait(0.03)
+            }
+        })
+        for(const Share of [0.1, 0.42, 0.66, 0.84, 0.95]) {
+            task.delay((Times.Wave - GatherFrom) * Share, () => {
+                if(not Ended) Sphere(Middle.Position, 9, 0.5, 0.3, Share > 0.8 ? WHITE : PURPLE, 0.75)
+            })
+        }
+    })
+    At(Times.Wave - HUSH, () => {
+        PlayHush(Root.Position, HUSH)
+        if(Chest) {
+            -- Drawn in on itself, to a point
+            const Middle = PartOf(Chest, "Union")
+            if(Middle) Sphere(Middle.Position, 5, 0.3, HUSH, WHITE, 0.6)
+        }
+    })
+    At(Times.Wave, () => {
+        DropHearts()
+        Wave()
+        -- After his black shape has been seen
+        task.delay(0.09, FlashScreen, Screen, WHITE, 0.55, 0.16)
+    })
+    At(Times.Knife - COLLECT, () => {
+        const Arm = Character:FindFirstChild("Right Arm")
+        if(not Show or not Arm or not Arm:IsA("BasePart")) return
+        Show.Collect(() => Arm.Parent ? (Arm.CFrame * CFrame.new(0, -1, 0)).Position : nil, COLLECT)
+    })
+    At(Times.Knife, () => {
+        const Arm = Character:FindFirstChild("Right Arm")
+        if(not Arm or not Arm:IsA("BasePart")) return
+        const Tip = (Arm.CFrame * CFrame.new(0, -1, 0)).Position
+        Sphere(Tip, 0.6, 4, 0.25, WHITE, 0.3)
+        Sparks(Tip, Vector3.yAxis, 12, BRIGHT, 0.9)
+    })
+
+    if(not Viewer) {
+        for(const Line of LINES) At(Line.At, () => SayOver(Character, Line.Text, Line.Color, Blip))
+        return
+    }
+
+    Screen = OpenScreen(false)
+    -- It may have been skipped while the screen was being made
+    if(Ended) {
+        CloseScreen(Screen)
+        return
+    }
+    const Subtitle = Screen?.Subtitle
+    if(Subtitle) Subtitle.MaxVisibleGraphemes = 0
+    let Typed = 0
+    let Saying = 0
+    Step = RunService.RenderStepped:Connect(() => {
+        if(not Subtitle) return
+        const Time = Now()
+        for(const [i, Line] of LINES:entries()) {
+            if(Time < Line.At or Time >= Line.Until) continue
+            if(Saying ~= i) {
+                Saying = i
+                Typed = 0
+                Subtitle.Text = Line.Text
+                Subtitle.TextColor3 = Line.Color
+            }
+            const Shown = math.min(math.floor((Time - Line.At) / TYPE_TIME), Line.Text.length)
+            Subtitle.MaxVisibleGraphemes = Shown
+            if(Shown > Typed) {
+                Typed = Shown
+                if(Blip and Line.Text:sub(Shown, Shown) ~= " ") {
+                    const Clone = Blip:Clone()
+                    Clone.Parent = SoundService
+                    Clone:Play()
+                    Debris:AddItem(Clone, 1)
+                }
+            }
+            return
+        }
+        if(Subtitle.Text ~= "") Subtitle.Text = ""
+    })
+
+    for(const [_, Gui] of ipairs(Character:GetDescendants())) {
+        if(not Gui:IsA("BillboardGui") or not Gui.Enabled) continue
+        Gui.Enabled = false
+        Hidden:push(Gui)
+    }
+
+    const Camera = workspace.CurrentCamera
+    const Params = MapParams()
+    ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+        const Time = Now()
+        const { Shot, Share } = ShotAt(Time)
+        const Head = Character:FindFirstChild("Head")
+        const Middle = Shot.On and Head and Head:IsA("BasePart") ? Head.Position : Start.Position
+        const Look = Middle + Start:VectorToWorldSpace(Shot.Look:Lerp(Shot.LookTo, Share) * Scale)
+        let Eye = Start:PointToWorldSpace(Shot.From:Lerp(Shot.To, Share) * Scale)
+        -- Never through a wall or the floor
+        const Way = Eye - Look
+        const Hit = workspace:Raycast(Look, Way, Params)
+        if(Hit) Eye = Look + Way.Unit * math.max(Hit.Distance - 0.5, 1)
+        let Fov = Lerp(Shot.Fov, Shot.FovTo, Share)
+        for(const Piece of Times.Pieces) {
+            const Since = (Time - Piece) / PUNCH_TIME
+            if(Since >= 0 and Since < 1) Fov -= PUNCH * (1 - EaseOut(Since))
+        }
+        -- Shaking under it as it is about to go
+        const Tense = Clamp01((Time - GatherFrom) / (Times.Wave - GatherFrom))
+        if(Time < Times.Wave and Tense > 0) {
+            const Much = 0.05 * Tense * Tense
+            Eye += V(Rng:NextNumber(-Much, Much), Rng:NextNumber(-Much, Much), Rng:NextNumber(-Much, Much))
+        }
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = CFrame.lookAt(Eye, Look)
+        Camera.FieldOfView = Fov
+    })
+}
+
+-- Skipped (server/Core/Cutscene): it ends at once, but for the wave and his last words
+export function StopPhaseTransition(Character: Model) {
+    const Running = Playing[Character]
+    if(not Running) return
+    Running.Skip()
+    Running.Greet()
+}

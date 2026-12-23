@@ -1,4 +1,5 @@
 import type { BodyPose } from "../GTGaster/CounterTimeline"
+import { Clamp01 } from "../../Common/Math"
 
 -- XTFrisk's counter (Normal's fifth skill, ABR's own), shared by the server (server/Skills/XTFrisk/
 -- Counter), which holds both and hits, and every client (shared/SkillEffects/XTFrisk/
@@ -66,7 +67,7 @@ export const SWINGER_AT = TOUCH + 3.6
 -- caster's; TargetScale: its own
 export function SwingerCFrame(Base: CFrame, Scale: number, TargetScale: number, Cut: number): CFrame {
     const Times = XTFriskCounterTimes
-    const Left = 1 - math.clamp((Cut - Times.FlyFrom) / (Times.Near - Times.FlyFrom), 0, 1)
+    const Left = 1 - Clamp01((Cut - Times.FlyFrom) / (Times.Near - Times.FlyFrom))
     const Ahead = TOUCH * Scale - FLY_HAND.Z * TargetScale + FLY_DISTANCE * Left
     const Height = FIST_Y * Scale - FLY_HAND.Y * TargetScale
     const Side = FIST_X * Scale + FLY_HAND.X * TargetScale

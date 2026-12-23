@@ -73,7 +73,7 @@ export function GroundPart(Floor: Vector3): BasePart | nil {
         if(Folder) Ignored:push(Folder)
     }
     Params.FilterDescendantsInstances = Ignored
-    const Hit = workspace:Raycast(Floor + Vector3.new(0, 1, 0), Vector3.new(0, -5, 0), Params)
+    const Hit = workspace:Raycast(Floor + Vector3.yAxis, Vector3.new(0, -5, 0), Params)
     return Hit and Hit.Instance:IsA("BasePart") ? Hit.Instance : nil
 }
 

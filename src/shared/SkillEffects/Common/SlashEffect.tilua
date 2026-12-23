@@ -59,7 +59,7 @@ export function PlaySlash(Character: Model, Rotation: CFrame, Speed: number, Col
 
     let Alpha = 0
     let At = Start
-    const Connection = RunService.RenderStepped:Connect(function(Delta: number) {
+    const Connection = RunService.RenderStepped:Connect((Delta: number) => {
         if(Root.Parent == nil or Slash.Parent == nil) {
             Connection:Disconnect()
             Slash:Destroy()
@@ -92,7 +92,7 @@ export function PlayMeleeSlash(Character: Model, Slashes: { [Swing: number]: Mel
     if(not Slashes) return
     const Slash = Slashes[Swing]
     if(not Slash) return
-    task.delay(Slash.Delay, function() {
+    task.delay(Slash.Delay, () => {
         if(Character.Parent == nil) return
         PlaySlash(Character, Slash.Rotation, Slash.Speed, Slash.Color)
         if(Slash.Cross) PlaySlash(Character, Slash.Cross, Slash.Speed, Slash.Color)

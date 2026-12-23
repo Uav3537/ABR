@@ -1,0 +1,227 @@
+import { MakePose, SampleKeys, TurnOf } from "../XTFrisk/RewriteTimeline"
+import type { Key, PoseSpec, RewriteFrame, RewriteJoints } from "../XTFrisk/RewriteTimeline"
+
+-- X-Event's Ult (Normal page's third skill, ABR's own, the user's, 2026-12-23, after reference/
+-- Cross_Phase1_Ult.mp4), shared by the server (server/Skills/XTCross/Ult), which moves, holds and hits,
+-- and every client (UltEffect), which shows it. Two clocks:
+--   the cast (XTCrossUltCast), from the press: he brings the greatsword out, then dashes, posed on his
+--   own character;
+--   the cutscene (XTCrossUltTimes), from catching one: shown with R6 copies of the two (server/Core/
+--   StandIn's SnapshotStandIn), posed joint by joint as XTFrisk's Rewrite's.
+-- Places are in studs at scale 1 from the ground under him as he caught them (Origin), facing them:
+-- X right, Y up, Z back. A root's place is given from where it stands at its own height
+
+export const XTCrossUltCast = {
+    -- The red knives come out round his hand one by one from Knives to Ring, glitch, go dark at Dark, close
+    -- in from Close, and the greatsword is in his hand at Sword, red until Real
+    Knives: 0.06,
+    Ring: 0.4,
+    Dark: 0.52,
+    Close: 0.6,
+    Sword: 0.7,
+    Real: 0.8,
+    -- He dashes
+    Dash: 0.9,
+}
+
+export const XTCrossUltTimes = {
+    -- His face, close, his eyes lighting at Glint; then the one he comes for, alone, from Facing
+    Glint: 0.22,
+    Facing: 0.75,
+    -- Past them in one dash from Dash to Passed. Nothing, for a moment; then the cut opens on them at Slash
+    Dash: 1.2,
+    Passed: 1.33,
+    Slash: 1.85,
+    SlashShown: 1.97,
+    -- He is gone at Vanish; they look round for him from Behind
+    Vanish: 2.4,
+    Behind: 2.55,
+    -- Over them at Appear, seen at Noticed, coming down from Drop, the blade in them at Slam
+    Appear: 3.1,
+    Noticed: 3.3,
+    Drop: 3.72,
+    Slam: 3.84,
+    SlamShown: 3.95,
+    -- The blade torn out, sending them up; he is down low, the blade drawn back, by Crouch
+    Rip: 4.6,
+    Crouch: 5,
+    -- The colour runs out of it all from Drain: white on black by White
+    Drain: 5.3,
+    White: 5.5,
+    -- All white, the red cut across it from Arc, the one cut shown split from Split to Fallen
+    Cut: 5.8,
+    Arc: 5.9,
+    Split: 6.18,
+    Fallen: 7.1,
+    -- The greatsword driven into the ground at Plant, him sat on it by Sat; his face from Face, his words
+    -- typed from Say to Said
+    Plant: 7.42,
+    Sat: 7.85,
+    Face: 8.05,
+    Say: 8.2,
+    Said: 9.4,
+    -- The black: once, open again at Open, then shut from Shut until End
+    Blink: 10.2,
+    Open: 10.3,
+    Shut: 10.42,
+    End: 10.75,
+}
+const Cast = XTCrossUltCast
+const Times = XTCrossUltTimes
+
+-- How far ahead of Origin it all needs, at scale 1
+export const ROOM = 13
+-- Where they stand, where they come down once cut, and where he sits
+const TARGET_Z = -4.6
+export const FALLEN = Vector3.new(0, 0, -6.4)
+export const SEAT = Vector3.new(0, 0, -9.6)
+-- The greatsword stood in the ground: how high its top is, and its lean (degrees, back from him)
+export const SEAT_HEIGHT = 2.35
+export const SEAT_LEAN = 14
+
+-- Poses ----------------------------------------------------------------------------------------
+
+const V = Vector3.new
+-- Where his hand holds the greatsword, from the middle of his arm: it turns about there
+const GRIP = V(0, -1.3, 0)
+
+-- As Rewrite's MakePose, K the greatsword's turn: at 0 it points at right angles to the arm (forward with
+-- the arm down), at 90 on from it, at 90 more than the arm's own swing straight down
+function Pose(Spec: PoseSpec): RewriteJoints {
+    const Made = MakePose(Spec)
+    Made.Main = { Turn: V(-(Spec.K ?? 0), 0, 0), Move: Vector3.zero }
+    return Made
+}
+
+const STAND = Pose({ RA: V(-6, 0, 8), LA: V(-6, 0, -8), RL: V(0, 0, 4), LL: V(0, 0, -4), H: V(-6, 0, 0), K: 40 })
+const SUMMON = Pose({ RA: V(22, 0, 78), LA: V(-8, 0, -12), RL: V(4, 0, 8), LL: V(-4, 0, -8), H: V(-12, 0, 0) })
+-- Its flat to the front as it comes
+SUMMON.Main = { Turn: V(-90, 0, 90), Move: Vector3.zero }
+const DRAWN = Pose({ RA: V(-62, 0, 22), LA: V(62, 0, -12), RL: V(-34, 0, 8), LL: V(62, 0, -6), H: V(26, 0, 0), K: 80 })
+-- Stretched out flat behind the blade
+const LUNGE = Pose({ RA: V(158, 0, -6), LA: V(-22, 0, -22), RL: V(-22, 0, 6), LL: V(18, 0, -4), H: V(52, 0, 0), K: 92 })
+-- Past them, slid to a stop down low, the blade held out from the cut
+const PASSED = Pose({ RA: V(30, 0, 98), LA: V(-70, 0, -46), RL: V(-52, 0, 14), LL: V(88, 0, -12), H: V(-12, 0, 0), K: 90, Hips: V(0, 0.3, 0) })
+const RISEN = Pose({ RA: V(-12, 0, 40), LA: V(-14, 0, -18), RL: V(-8, 0, 7), LL: V(12, 0, -7), H: V(4, 0, 0), K: 70 })
+-- The blade held point down in both hands over his head, then before him
+const HANG = Pose({ RA: V(148, 0, -16), LA: V(148, 0, 16), RL: V(-42, 0, 10), LL: V(42, 0, -10), H: V(-34, 0, 0), K: 238 })
+const FALL = Pose({ RA: V(138, 0, -16), LA: V(138, 0, 16), RL: V(-52, 0, 14), LL: V(-20, 0, -14), H: V(-38, 0, 0), K: 228 })
+const DRIVEN = Pose({ RA: V(92, 0, -20), LA: V(92, 0, 20), RL: V(-32, 0, 14), LL: V(82, 0, -10), H: V(-20, 0, 0), K: 182, Hips: V(0, 0.2, 0) })
+const RIPPED = Pose({ RA: V(172, 0, 34), LA: V(-40, 0, -42), RL: V(-30, 0, 12), LL: V(44, 0, -8), H: V(20, 0, 0), K: 70 })
+const LOW = Pose({ RA: V(-58, 0, 26), LA: V(98, 0, -22), RL: V(-42, 0, 14), LL: V(112, 0, -10), H: V(34, 0, 0), K: 84, Hips: V(0, 0.35, 0) })
+const SWUNG = Pose({ RA: V(70, 0, 88), LA: V(-60, 0, -40), RL: V(-42, 0, 10), LL: V(76, 0, -8), H: V(24, 0, 0), K: 90 })
+const RAISED = Pose({ RA: V(136, 0, -14), LA: V(136, 0, 14), RL: V(-6, 0, 8), LL: V(6, 0, -8), H: V(8, 0, 0), K: 226 })
+const PLANTED = Pose({ RA: V(76, 0, -16), LA: V(76, 0, 16), RL: V(-10, 0, 10), LL: V(28, 0, -8), H: V(-18, 0, 0), K: 166 })
+const SEATED = Pose({ RA: V(30, 0, 5), LA: V(72, 0, -4), RL: V(48, 0, 12), LL: V(98, 0, -6), H: V(-22, 0, 0) })
+
+-- Theirs: on guard; frozen as he goes by; opened by the cut; staggering; flat on the ground; thrown up;
+-- bent back round the cut
+const GUARD = Pose({ RA: V(52, 0, 26), LA: V(64, 0, -22), RL: V(-14, 0, 12), LL: V(20, 0, -12), H: V(-6, 0, 0) })
+const FROZEN = Pose({ RA: V(30, 0, 48), LA: V(22, 0, -50), RL: V(-20, 0, 14), LL: V(16, 0, -14), H: V(10, 0, 0) })
+const OPENED = Pose({ RA: V(-46, 0, 74), LA: V(-34, 0, -82), RL: V(34, 0, 16), LL: V(-22, 0, -16), H: V(46, 0, 0) })
+const CLUTCH = Pose({ RA: V(58, 0, -34), LA: V(48, 0, 30), RL: V(-20, 0, 10), LL: V(30, 0, -10), H: V(-34, 0, 0) })
+const SEARCH = Pose({ RA: V(46, 0, -30), LA: V(-10, 0, -34), RL: V(-12, 0, 12), LL: V(20, 0, -12), H: V(6, 0, 0) })
+const LOOK_UP = Pose({ RA: V(-14, 0, 32), LA: V(-14, 0, -32), RL: V(-14, 0, 8), LL: V(18, 0, -8), H: V(44, 0, 0) })
+const NAILED = Pose({ RA: V(74, 0, 48), LA: V(64, 0, -52), RL: V(52, 0, 16), LL: V(38, 0, -18), H: V(-20, 0, 0) })
+const LIMP = Pose({ RA: V(6, 0, 72), LA: V(-6, 0, -84), RL: V(4, 0, 14), LL: V(-4, 0, -18), H: V(8, 0, 6) })
+const THROWN = Pose({ RA: V(-58, 0, 52), LA: V(-48, 0, -58), RL: V(-28, 0, 18), LL: V(-46, 0, -20), H: V(38, 0, 0) })
+const CUT_OPEN = Pose({ RA: V(-30, 0, 118), LA: V(-24, 0, -104), RL: V(-12, 0, 24), LL: V(-20, 0, -30), H: V(24, 0, 0) })
+
+-- Moves ----------------------------------------------------------------------------------------
+
+const CAST: Key[] = [
+    { T: 0, At: V(0, 0, 0), Turn: V(0, 0, 0), Pose: STAND, Ease: "Linear" },
+    { T: 0.14, At: V(0, 0, 0), Turn: V(0, 0, 0), Pose: SUMMON, Ease: "Out" },
+    { T: Cast.Real - 0.02, At: V(0, 0, 0), Turn: V(0, 0, 0), Pose: SUMMON, Ease: "Linear" },
+    { T: Cast.Dash - 0.02, At: V(0, -0.55, 0.3), Turn: V(-26, 0, 0), Pose: DRAWN, Ease: "Out" },
+    { T: Cast.Dash + 0.05, At: V(0, -0.35, 0), Turn: V(-66, 0, 0), Pose: LUNGE, Ease: "Out" },
+]
+
+-- Where he comes out past them, a little to one side so both are seen
+const PAST = V(7, -0.95, -11.2)
+const CASTER: Key[] = [
+    { T: 0, At: V(0, -0.5, 1.2), Turn: V(-22, 0, 0), Pose: DRAWN, Ease: "Linear" },
+    { T: Times.Facing, At: V(0, -0.65, 1), Turn: V(-26, 0, 0), Pose: DRAWN, Ease: "Out" },
+    -- Out from behind the camera
+    { T: Times.Facing + 0.01, At: V(2.6, -0.3, 9), Turn: V(-62, 0, 0), Pose: LUNGE, Ease: "Linear" },
+    { T: Times.Dash - 0.01, At: V(2.6, -0.3, 9), Turn: V(-62, 0, 0), Pose: LUNGE, Ease: "Linear" },
+    { T: Times.Dash + 0.05, At: V(2.6, -0.4, TARGET_Z + 1.5), Turn: V(-60, -26, 0), Pose: LUNGE, Ease: "Linear" },
+    { T: Times.Passed, At: PAST, Turn: V(-20, -18, 0), Pose: PASSED, Ease: "Out" },
+    { T: Times.Slash - 0.1, At: PAST + V(0, -0.05, -0.5), Turn: V(-22, -20, 0), Pose: PASSED, Ease: "Out" },
+    { T: Times.Vanish - 0.08, At: PAST + V(0, 0.95, -0.5), Turn: V(0, -8, 0), Pose: RISEN, Ease: "Smooth" },
+    { T: Times.Vanish, At: PAST + V(0, 0.95, -0.5), Turn: V(0, -8, 0), Pose: RISEN, Ease: "Linear" },
+    -- Out of sight until Appear (CasterSeen)
+    { T: Times.Appear, At: V(0, 6.5, -2.7), Turn: V(6, 0, 0), Pose: HANG, Ease: "Linear" },
+    { T: Times.Drop - 0.08, At: V(0, 7, -2.7), Turn: V(12, 0, 0), Pose: HANG, Ease: "Out" },
+    { T: Times.Drop, At: V(0, 7.2, -2.7), Turn: V(16, 0, 0), Pose: HANG, Ease: "Smooth" },
+    { T: Times.Slam - 0.03, At: V(0, 2.4, -2.7), Turn: V(-6, 0, 0), Pose: FALL, Ease: "In" },
+    { T: Times.Slam, At: V(0, -0.9, -2.7), Turn: V(-14, 0, 0), Pose: DRIVEN, Ease: "Linear" },
+    { T: Times.Rip - 0.16, At: V(0, -1.05, -2.7), Turn: V(-18, 0, 0), Pose: DRIVEN, Ease: "Out" },
+    { T: Times.Rip - 0.04, At: V(0, -1.2, -2.7), Turn: V(-24, 0, 0), Pose: DRIVEN, Ease: "Out" },
+    { T: Times.Rip + 0.08, At: V(0, -0.3, -2.4), Turn: V(10, 18, 0), Pose: RIPPED, Ease: "Out" },
+    { T: Times.Crouch, At: V(0, -1.3, -0.4), Turn: V(-34, -14, 0), Pose: LOW, Ease: "Smooth" },
+    { T: Times.Cut, At: V(0, -1.45, -0.1), Turn: V(-40, -20, 0), Pose: LOW, Ease: "Linear" },
+    { T: Times.Arc + 0.08, At: SEAT + V(0, -0.7, -0.4), Turn: V(-30, 24, 0), Pose: SWUNG, Ease: "Out" },
+    { T: Times.Fallen - 0.1, At: SEAT + V(0, -0.8, -0.6), Turn: V(-24, 28, 0), Pose: SWUNG, Ease: "Out" },
+    { T: Times.Fallen + 0.02, At: SEAT + V(0, 0, 1.7), Turn: V(6, 0, 0), Pose: RAISED, Ease: "Smooth" },
+    { T: Times.Plant - 0.09, At: SEAT + V(0, 0.15, 1.7), Turn: V(10, 0, 0), Pose: RAISED, Ease: "Out" },
+    { T: Times.Plant, At: SEAT + V(0, -0.2, 1.7), Turn: V(-16, 0, 0), Pose: PLANTED, Ease: "In" },
+    { T: Times.Plant + 0.12, At: SEAT + V(0, -0.2, 1.7), Turn: V(-16, 0, 0), Pose: PLANTED, Ease: "Linear" },
+    { T: Times.Sat, At: SEAT + V(0, SEAT_HEIGHT - 2, 0), Turn: V(-10, 0, 0), Pose: SEATED, Ease: "Smooth" },
+    { T: Times.End, At: SEAT + V(0, SEAT_HEIGHT - 2.05, 0), Turn: V(-14, 0, 0), Pose: SEATED, Ease: "Linear" },
+]
+
+-- They face where he came from: turned half round. DOWN: a root lying on the ground, from where it stands
+const FACE = 180
+const DOWN = -2.45
+const TARGET: Key[] = [
+    { T: 0, At: V(0, 0, TARGET_Z), Turn: V(0, FACE, 0), Pose: GUARD, Ease: "Linear" },
+    { T: Times.Dash, At: V(0, -0.1, TARGET_Z), Turn: V(-4, FACE, 0), Pose: GUARD, Ease: "Smooth" },
+    -- Blown a little back by his going by, then not a thing moves
+    { T: Times.Passed + 0.05, At: V(-0.2, 0, TARGET_Z - 0.4), Turn: V(6, FACE + 10, 0), Pose: FROZEN, Ease: "Out" },
+    { T: Times.Slash, At: V(-0.2, 0, TARGET_Z - 0.4), Turn: V(7, FACE + 10, 0), Pose: FROZEN, Ease: "Linear" },
+    { T: Times.Slash + 0.03, At: V(-0.2, 0.35, TARGET_Z - 0.2), Turn: V(20, FACE + 14, -4), Pose: OPENED, Ease: "Out" },
+    { T: Times.SlashShown + 0.08, At: V(-0.2, 0.4, TARGET_Z - 0.2), Turn: V(24, FACE + 14, -5), Pose: OPENED, Ease: "Linear" },
+    { T: Times.Vanish, At: V(0, -0.25, TARGET_Z), Turn: V(-26, FACE, 0), Pose: CLUTCH, Ease: "Smooth" },
+    -- Round to where he was: no one there
+    { T: Times.Behind + 0.08, At: V(0, -0.2, TARGET_Z), Turn: V(-20, FACE, 0), Pose: CLUTCH, Ease: "Linear" },
+    { T: Times.Behind + 0.3, At: V(0, -0.05, TARGET_Z), Turn: V(-6, FACE + 150, 0), Pose: SEARCH, Ease: "Smooth" },
+    { T: Times.Noticed, At: V(0, -0.05, TARGET_Z), Turn: V(-5, FACE + 158, 0), Pose: SEARCH, Ease: "Linear" },
+    { T: Times.Noticed + 0.2, At: V(0, 0, TARGET_Z), Turn: V(12, FACE, 0), Pose: LOOK_UP, Ease: "Smooth" },
+    { T: Times.Slam - 0.02, At: V(0, 0, TARGET_Z), Turn: V(14, FACE, 0), Pose: LOOK_UP, Ease: "Linear" },
+    { T: Times.Slam + 0.03, At: V(0, DOWN, TARGET_Z), Turn: V(90, FACE, 0), Pose: NAILED, Ease: "Out" },
+    { T: Times.SlamShown, At: V(0, DOWN, TARGET_Z), Turn: V(90, FACE, 0), Pose: NAILED, Ease: "Linear" },
+    { T: Times.Rip - 0.1, At: V(0, DOWN, TARGET_Z), Turn: V(90, FACE, 0), Pose: LIMP, Ease: "Out" },
+    { T: Times.Rip, At: V(0, DOWN + 0.2, TARGET_Z), Turn: V(84, FACE, 0), Pose: NAILED, Ease: "In" },
+    { T: Times.Crouch + 0.1, At: V(0, 4.4, TARGET_Z - 2.6), Turn: V(38, FACE, 6), Pose: THROWN, Ease: "Out" },
+    { T: Times.Arc, At: V(0, 4.1, TARGET_Z - 2.8), Turn: V(20, FACE, 8), Pose: THROWN, Ease: "Linear" },
+    { T: Times.Split, At: V(0, 4, TARGET_Z - 2.8), Turn: V(12, FACE, 6), Pose: CUT_OPEN, Ease: "Out" },
+    { T: Times.Split + 0.4, At: V(0, 3, TARGET_Z - 2.6), Turn: V(20, FACE, 4), Pose: CUT_OPEN, Ease: "Linear" },
+    { T: Times.Fallen - 0.06, At: V(FALLEN.X, DOWN, FALLEN.Z), Turn: V(90, FACE + 24, 0), Pose: LIMP, Ease: "In" },
+]
+
+function FrameOf(Keys: Key[], Time: number): RewriteFrame {
+    const Now = SampleKeys(Keys, Time)
+    const Joints = table.clone(Now.Pose)
+    const Blade = Joints.Main
+    if(Blade) Joints.Main = { Turn: Blade.Turn, Move: GRIP - TurnOf(Blade.Turn):VectorToWorldSpace(GRIP) }
+    return { At: Now.At, Turn: TurnOf(Now.Turn), Joints: Joints }
+}
+
+-- He Time seconds after the press
+export function CastFrame(Time: number): RewriteFrame {
+    return FrameOf(CAST, Time)
+}
+
+-- Each of the two Time seconds into the cutscene
+export function CasterUlt(Time: number): RewriteFrame {
+    return FrameOf(CASTER, Time)
+}
+export function TargetUlt(Time: number): RewriteFrame {
+    return FrameOf(TARGET, Time)
+}
+
+-- Between the first two blows he is nowhere
+export function CasterSeen(Time: number): boolean {
+    return Time < Times.Vanish or Time >= Times.Appear
+}

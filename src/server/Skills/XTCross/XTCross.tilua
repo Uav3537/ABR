@@ -1,0 +1,25 @@
+import type { XTCrossConfig } from "../../../shared/Classes/Configs/XTCross"
+import type { ClassSkillHandlers } from "../Skills"
+import { BoneBarrage } from "./BoneBarrage"
+import { Blast1 } from "./Blast1"
+import { KnifeSlam } from "./KnifeSlam"
+import { KnifeSlash } from "./KnifeSlash"
+import { KnifeBarrage, KnifeBarrage2 } from "./KnifeBarrage"
+import { Impale, KnifeImpale } from "./KnifeImpale"
+import { SneakAttack } from "./SneakAttack"
+import { Ult } from "./Ult"
+import { Heal } from "./Heal"
+import { Corruption } from "./Corruption"
+import { Betrayal } from "./Betrayal"
+import { XSlash } from "./XSlash"
+import { Scream } from "./Scream"
+import { Takedown } from "./Takedown"
+import { RapidHits } from "./RapidHits"
+
+-- X-Event's skills on the server, one per phase of XTCrossConfig: each page by its name, holding one
+-- handler per skill in the order the page lists them. All of phase 1's are made, of phase 2's, its
+-- Normal page's (Takedown is ABR's own), and Overwrite's Heal, Corruption, Betrayal and XSlash (ABR's own take)
+export const XTCrossSkills = [
+    { Normal: [BoneBarrage, Blast1, Ult], Knives: [KnifeSlam, KnifeSlash, KnifeBarrage, KnifeImpale, SneakAttack] },
+    { Normal: [RapidHits, Impale, KnifeBarrage2, Takedown, Scream], Overwrite: [Heal, Corruption, Betrayal, XSlash] },
+] as const satisfies ClassSkillHandlers<typeof XTCrossConfig>

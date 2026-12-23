@@ -17,7 +17,7 @@ import { StartDisplayBars } from "../shared/UIs/DisplayBars"
 import { OpenCombatList } from "../shared/UIs/CombatList"
 import { OpenDuel as OpenDuelModule } from "../shared/UIs/Duel"
 import { StartMeshScale } from "../shared/Common/MeshScale"
-import { StartTetherWatch } from "../shared/SkillEffects/Asgore/PerseveranceTether"
+import { StartChainWatch } from "../shared/SkillEffects/Asgore/PerseveranceChains"
 import { State, StateChanged } from "../shared/State/ClientState"
 import { StartFov } from "../shared/Camera/Fov"
 import { StartHandsLoop } from "../shared/SkillEffects/GTGaster/Hands"
@@ -35,8 +35,8 @@ StartDisplayBars()
 -- Every character's scaled head and accessories kept at their size, against the engine putting
 -- them back on this client alone
 StartMeshScale()
--- Asgore's Perseverance chains, seen by everyone, and this client's own character kept within one
-StartTetherWatch()
+-- Asgore's Perseverance chains, seen by everyone
+StartChainWatch()
 -- The field of view widening with speed and punched by dashes, left to cutscenes while they run
 StartFov()
 -- GTGaster's hands bobbing behind this client's own character, while they are out
@@ -95,7 +95,7 @@ Send("AdminCheck")
 -- the original. The default PlayerModule (now under StarterPlayer) takes its keys from Input
 -- Action System bindings: the mouse lock's primary keyboard one is moved off Left Shift. Changed
 -- here, it is this client's alone, and the binding goes by it at once
-task.spawn(function() {
+task.spawn(() => {
     const StarterPlayer = game:GetService("StarterPlayer")
     -- Each step waited for in turn, nil once one doesn't come
     let Binding: Instance | nil = StarterPlayer
@@ -109,7 +109,7 @@ task.spawn(function() {
 })
 
 const ResetEvent = Instance.new("BindableEvent")
-ResetEvent.Event:Connect(function() {
+ResetEvent.Event:Connect(() => {
     Send("Reset")
 })
 
@@ -155,7 +155,7 @@ for(const [_, Gui] of ipairs(PlayerGui:GetChildren())) {
 function ResetButton(): BindableEvent | boolean {
     return State ~= nil and State.Stats.Cutscene ? false : ResetEvent
 }
-while(not pcall(function() {
+while(not pcall(() => {
     StarterGui:SetCore("ResetButtonCallback", ResetButton())
 }).success) {
     task.wait(0.1)

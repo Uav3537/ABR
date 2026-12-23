@@ -2,7 +2,7 @@ import type { SkillContext } from "../Skills"
 import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
 import type { Hate3Catch, Hate3Layout } from "../../../shared/SkillEffects/GTFrisk/Hate3Timeline"
 import { CATCH_BELOW, CATCH_MARGIN, CaughtAt, CasterAt, Hate3Cut as Cut, Hate3Times as Times, KickWay, LayoutApex, LayoutDir, LayoutKick, MOVE_TIME, ORBIT_TIME, PUSH_DISTANCE, RadiusAt, RISE_TIME, SLASH_COUNT, SLASH_LEAVE, SLASH_TRAVEL, STAB_EVERY, TargetAt, TICK_EVERY, TICKS, VORTEX_AHEAD, VORTEX_HEIGHT, VORTEX_SPEED, VortexCenter } from "../../../shared/SkillEffects/GTFrisk/Hate3Timeline"
-import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { MapParams } from "../../../shared/Common/Folders"
 import { CommonFolder, FindPath } from "../../../shared/Common/AssetFolders"
 import { GetTargetEntities } from "../../../shared/Common/Hitbox"
 import { Damage } from "../../Combat/Damage"
@@ -18,7 +18,8 @@ import { PlaySound } from "../../Core/Sound"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { GTFriskAnimation, GTFriskSound } from "./Animations"
 import { FireAll } from "../../Core/ClientSend"
-import { FlatUnit } from "../../../shared/Common/Math"
+import { FlatUnit, Flat } from "../../../shared/Common/Math"
+import { RootOf } from "../../../shared/Common/Instances"
 
 -- GTFrisk's Hate3 (Hate, the third skill of phase 2), an Ult: the user's (2026-12-09). The caster,
 -- held where it stands, gathers (Hate3Cast) and thrusts out (Hate3Vortex) a black vortex
@@ -50,7 +51,6 @@ const CUTSCENE_DAMAGE = 40
 const CUTSCENE_TICK = 1
 const KICK_DAMAGE = 4
 const SLASH_DAMAGE = 1
-const FINAL_DAMAGE = CUTSCENE_DAMAGE - TICKS * CUTSCENE_TICK - KICK_DAMAGE - SLASH_COUNT * SLASH_DAMAGE
 
 -- True damage, past any block. The Ult's own hits give no Ult back. The target's go through the
 -- cutscene's hold on it
@@ -86,23 +86,6 @@ function HateSound(Phase: number, Name: string, Fallback?: string): Sound | nil 
     if(not Fallback) return nil
     const Found = FindPath(CommonFolder("Sounds"), Fallback)
     return Found and Found:IsA("Sound") and Found.SoundId ~= "" ? Found : nil
-}
-
--- What the vortex and the kick can't go through: the map, not the entities or what is made at run time
-function MapParams(): RaycastParams {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    Params.RespectCanCollide = true
-    const Ignored: Instance[] = RuntimeFolders()
-    const Entities = workspace:FindFirstChild("Entities")
-    if(Entities) Ignored:push(Entities)
-    Params.FilterDescendantsInstances = Ignored
-    return Params
-}
-
-function RootOf(Model: Model): BasePart | nil {
-    const Root = Model:FindFirstChild("HumanoidRootPart")
-    return Root and Root:IsA("BasePart") ? Root : nil
 }
 
 -- One vortex, as it goes
@@ -141,7 +124,7 @@ function FindInVortex(Vortex: Vortex, Time: number): Model[] {
         if(not Root) continue
         const Height = Root.Position.Y - Center.Y
         if(Height < -CATCH_BELOW or Height > VORTEX_HEIGHT) continue
-        const Across = Vector3.new(Root.Position.X - Center.X, 0, Root.Position.Z - Center.Z).Magnitude
+        const Across = Flat(Root.Position - Center).Magnitude
         if(Across <= RadiusAt(Height) + CATCH_MARGIN) Found:push(Victim)
     }
     return Found
@@ -171,7 +154,7 @@ function FindLanding(Apex: Vector3, Way: Vector3, Floor: number, Feet: number, P
 
 -- Spot, kept short of any wall between From and it, its root Feet over the ground there
 function OnGround(From: Vector3, Spot: Vector3, Feet: number, Fallback: number, Params: RaycastParams): Vector3 {
-    const Way = Vector3.new(Spot.X - From.X, 0, Spot.Z - From.Z)
+    const Way = Flat(Spot - From)
     let To = Spot
     if(Way.Magnitude > 1e-3) {
         const Wall = workspace:Raycast(From, Way, Params)
@@ -190,7 +173,7 @@ function Spin(Vortex: Vortex, Victim: Model, CaughtTime: number, Cutscene: boole
     const ReleaseStun = HoldStun(Victim)
     const Body = HoldBody(Victim, Root)
     const Center = VortexCenter(Vortex.Start, Vortex.Distance, CaughtTime)
-    const Out = Vector3.new(Root.Position.X - Center.X, 0, Root.Position.Z - Center.Z)
+    const Out = Flat(Root.Position - Center)
     const Catch: Hate3Catch = {
         Time: CaughtTime,
         Angle: math.atan2(Out:Dot(Vortex.Start.LookVector), Out:Dot(Vortex.Start.RightVector)),
@@ -407,7 +390,7 @@ function PlayCutscene(Vortex: Vortex, Target: Model, TargetRoot: BasePart, Catch
         if(not At(Cut.Final)) return
         Completed = true
     })
-    if(not Result.success) warn(`GTFrisk Hate3: ${tostring(Result.error)}`)
+    if(not Result.success) warn("GTFrisk's Hate3:", Result.error)
 
     const Skipped = Scene.Skipped()
     if(not Completed or Skipped) {

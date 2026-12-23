@@ -1,5 +1,6 @@
 import { z } from "zod"
 import type { SkillKeyType } from "../../Classes/ClassConfig"
+import { Clamp01 } from "../../Common/Math"
 
 -- Asgore's Soul Ult (AsgoreUlt.txt), what the server (server/Skills/Asgore/Ult) and each
 -- client (shared/SkillEffects/Asgore/UltCutscene, shared/UIs/SoulChoice) both go by: the seven
@@ -116,29 +117,70 @@ export const BRAVERY_TIMES = {
     -- carrying it up on its tip, and throws it off up to LAUNCH_HEIGHT, slowing to Top
     Throw: 0.85,
     Land: 1.15,
-    Spear: 1.65,
+    Spear: 1.55,
     SpearRise: 0.5,
-    Top: 3.15,
+    Top: 2.75,
     -- The caster is gone from where it stood (it is too fast to see)
-    Hide: 3.0,
-    -- HITS hits, one every HitEvery from Juggle, each by a copy of the caster round the one up there
-    Juggle: 3.2,
-    HitEvery: 0.05,
-    Hits: 60,
+    Hide: 2.6,
     -- Once the camera is up there, the big spear goes back down into the ground (over SpearSinkTime)
-    SpearSink: 3.35,
+    SpearSink: 2.95,
     SpearSinkTime: 1,
-    -- The hits over, the camera pulls back and down (over PullTime) until all of it shows
-    PullBack: 6.2,
-    PullTime: 0.6,
-    -- The caster shows over it, both hands raised together, and brings them down at Smash: the
-    -- one hit is driven into the ground (on it at Landed); only then does the caster come down
-    -- after it, standing beside the hole at CasterLand
-    Appear: 6.3,
-    Smash: 6.6,
-    Landed: 7.1,
-    CasterLand: 7.7,
-    End: 8.15,
+    -- One copy of the caster shows far off from the one up there, its guard up
+    Gather: 2.85,
+    -- Then a shot of a copy at each of Dashes, crouching and dashing out of the picture at it, each
+    -- shorter than the last (the last over at DashesEnd)
+    Dashes: [3.5, 3.92, 4.24, 4.48],
+    DashesEnd: 4.68,
+    -- Hits hits from Juggle, each by a copy, closer and closer together (BraveryHitAt); the last is
+    -- held for HitHold
+    Juggle: 4.8,
+    Hits: 24,
+    HitHold: 0.2,
+    -- The caster shows over it, both hands raised together, and brings them down at Smash (Ult.
+    -- HammerFist's 0.38), held on the blow for SmashHold; the one hit is driven into the ground
+    -- (on it at Landed); only then does the caster come down after it, standing beside the hole
+    -- at CasterLand
+    Appear: 7.4,
+    Smash: 7.78,
+    SmashHold: 0.12,
+    Landed: 8.4,
+    CasterLand: 8.85,
+    End: 9.35,
+}
+
+-- From one of Bravery's hits to the next: this long after the first, each this share of the one
+-- before, down to BRAVERY_FASTEST. The last must come before Appear by HitHold at least
+const BRAVERY_SLOWEST = 0.34
+const BRAVERY_QUICKEN = 0.82
+const BRAVERY_FASTEST = 0.05
+
+-- How long the Index-th hit is before the next
+export function BraveryGap(Index: number): number {
+    return math.max(BRAVERY_SLOWEST * BRAVERY_QUICKEN ^ (Index - 1), BRAVERY_FASTEST)
+}
+
+const BRAVERY_HITS: number[] = []
+let BraveryAt = BRAVERY_TIMES.Juggle
+for(i = 1, BRAVERY_TIMES.Hits) {
+    BRAVERY_HITS:push(BraveryAt)
+    BraveryAt += BraveryGap(i)
+}
+
+-- When (from the start of Bravery) the Index-th hit lands
+export function BraveryHitAt(Index: number): number {
+    return BRAVERY_HITS[Index]
+}
+
+-- The way from the one up there to the copy that lands the Index-th hit, the same on the server
+-- (which knocks it the other way) and every client. From alternate sides, never from the caster's
+-- right, where the camera watches from; the last from low down
+export function BraveryHitWay(Id: number, Index: number, Forward: Vector3): Vector3 {
+    const Pick = Random.new(Id * 1000 + Index)
+    const Last = Index == BRAVERY_TIMES.Hits
+    const Turn = math.rad(Last ? 100 : Pick:NextNumber(65, 145)) * (Index % 2 == 0 ? 1 : -1)
+    const Rise = math.rad(Last ? -35 : Pick:NextNumber(-20, 35))
+    const Flat = Forward:Cross(Vector3.yAxis) * math.cos(Turn) + Forward * math.sin(Turn)
+    return Flat * math.cos(Rise) + Vector3.yAxis * math.sin(Rise)
 }
 -- How far ahead the one thrown lands, and how high the big spear throws it (both less if
 -- something is in the way)
@@ -152,8 +194,8 @@ export const BIG_SPEAR_UP = 12
 -- The big spear's tip, how high over the ground Since into Bravery: up from under it, faster and
 -- faster, then, once the camera has gone up, slowly back down
 export function SpearTip(Since: number): number {
-    const Rise = math.clamp((Since - BRAVERY_TIMES.Spear) / BRAVERY_TIMES.SpearRise, 0, 1)
-    const Sink = math.clamp((Since - BRAVERY_TIMES.SpearSink) / BRAVERY_TIMES.SpearSinkTime, 0, 1)
+    const Rise = Clamp01((Since - BRAVERY_TIMES.Spear) / BRAVERY_TIMES.SpearRise)
+    const Sink = Clamp01((Since - BRAVERY_TIMES.SpearSink) / BRAVERY_TIMES.SpearSinkTime)
     return -1 + (BIG_SPEAR_UP + 1) * Rise * Rise * (1 - Sink * Sink * (3 - 2 * Sink))
 }
 
@@ -197,7 +239,7 @@ const JUSTICE_SLOW = 0.95
 -- How fast time runs Since into the shooting (from JUSTICE_TIMES.Shoot): 1 as usual, down to
 -- nearly stopped at its end
 export function JusticeRate(Since: number): number {
-    const A = math.clamp(Since / JUSTICE_TIMES.ShootTime, 0, 1)
+    const A = Clamp01(Since / JUSTICE_TIMES.ShootTime)
     return 1 - JUSTICE_SLOW * A
 }
 
@@ -239,12 +281,12 @@ export const PATIENCE_TIMES = {
     Pull: 0.95,
     Impale: 1.4,
     -- The rope gone a moment after
-    RopeGone: 1.65,
+    RopeGone: 1.75,
     -- On the tip until Spin: the spear drawn out, the caster spins round (Ult.SpinKick) and its
     -- heel drives it off up and ahead at SpinHit; over at End
-    Spin: 1.75,
-    SpinHit: 1.97,
-    End: 2.07,
+    Spin: 1.95,
+    SpinHit: 2.17,
+    End: 2.42,
 }
 -- How far ahead the kick would throw it (the rope stops it on the way; less with a wall in the
 -- way), and how high its flight bulges up
@@ -306,7 +348,7 @@ export const KINDNESS_TIMES = {
     Wave: 1.95,
     WaveTime: 0.6,
     -- The one pinned is thrown out of the ground and off by it; over at End
-    End: 2.5,
+    End: 2.8,
 }
 -- How much the caster is healed, and how far out the shockwave goes (studs)
 export const KINDNESS_HEAL = 50
@@ -314,13 +356,13 @@ export const KINDNESS_RADIUS = 50
 
 -- When (from Wave) the ring gets Distance studs out: fast at first, slowing
 export function KindnessReach(Since: number): number {
-    const A = math.clamp(Since / KINDNESS_TIMES.WaveTime, 0, 1)
+    const A = Clamp01(Since / KINDNESS_TIMES.WaveTime)
     return KINDNESS_RADIUS * (1 - (1 - A) * (1 - A))
 }
 
 -- How long after Wave the ring gets Distance studs out (KindnessReach turned round)
 export function KindnessReachAt(Distance: number): number {
-    const Share = math.clamp(Distance / KINDNESS_RADIUS, 0, 1)
+    const Share = Clamp01(Distance / KINDNESS_RADIUS)
     return (1 - math.sqrt(1 - Share)) * KINDNESS_TIMES.WaveTime
 }
 
@@ -358,9 +400,10 @@ export function IntegrityFlipHit(Index: number): number {
 export const INTEGRITY_FLIPS_END = INTEGRITY_TIMES.Appear + INTEGRITY_FLIPS * INTEGRITY_TIMES.FlipTime
 
 -- Each hit stops everything of it (the two, their animations, the chain) for this long as it lands
--- (the hit stop); only then is the one hit knocked on. INTEGRITY_TIMES are its own time, which
--- does not run while it is stopped (IntegrityStory)
-export const INTEGRITY_HITSTOP = 0.3
+-- (the hit stop), in IntegrityHits' order: the swing, then each flip's, the last held longest; only
+-- then is the one hit knocked on. INTEGRITY_TIMES are its own time, which does not run while it is
+-- stopped (IntegrityStory)
+export const INTEGRITY_HITSTOPS = [0.3, 0.1, 0.12, 0.15, 0.2, 0.5]
 
 -- Its hits in order, in its own time: the swing, then each flip's
 export function IntegrityHits(): number[] {
@@ -370,13 +413,13 @@ export function IntegrityHits(): number[] {
 }
 
 -- Its own time (INTEGRITY_TIMES'), Real seconds (the server's clock) into Integrity: held at each
--- hit for INTEGRITY_HITSTOP
+-- hit for its INTEGRITY_HITSTOPS
 export function IntegrityStory(Real: number): number {
     let Stopped = 0
-    for(const Hit of IntegrityHits()) {
+    for(const [Index, Hit] of ipairs(IntegrityHits())) {
         if(Real < Hit + Stopped) return Real - Stopped
-        if(Real < Hit + Stopped + INTEGRITY_HITSTOP) return Hit
-        Stopped += INTEGRITY_HITSTOP
+        if(Real < Hit + Stopped + INTEGRITY_HITSTOPS[Index]) return Hit
+        Stopped += INTEGRITY_HITSTOPS[Index]
     }
     return Real - Stopped
 }
@@ -385,15 +428,15 @@ export function IntegrityStory(Real: number): number {
 -- lands (its stop starting)
 export function IntegrityReal(Story: number): number {
     let Stopped = 0
-    for(const Hit of IntegrityHits()) {
-        if(Hit < Story) Stopped += INTEGRITY_HITSTOP
+    for(const [Index, Hit] of ipairs(IntegrityHits())) {
+        if(Hit < Story) Stopped += INTEGRITY_HITSTOPS[Index]
     }
     return Story + Stopped
 }
 
 -- How far the caster has turned forward (radians) Since into Integrity: evenly over the flips
 export function IntegrityTurn(Since: number): number {
-    const Alpha = math.clamp((Since - INTEGRITY_TIMES.Appear) / (INTEGRITY_FLIPS_END - INTEGRITY_TIMES.Appear), 0, 1)
+    const Alpha = Clamp01((Since - INTEGRITY_TIMES.Appear) / (INTEGRITY_FLIPS_END - INTEGRITY_TIMES.Appear))
     return Alpha * INTEGRITY_FLIPS * math.pi * 2
 }
 
@@ -415,12 +458,15 @@ export const PERSEVERANCE_TIMES = {
     Jump: 1.85,
     Apex: 2.1,
     -- A hammer hurled down at each nail, one at each of Hammers (right hand, left, right, left),
-    -- each in HAMMER_FLY later, driving its nail in; the last one hurts
-    Hammers: [2.15, 2.2, 2.25, 2.3],
+    -- each in HAMMER_FLY later, driving its nail in: quicker and quicker, then a longer wind-up for
+    -- the last one, which hurts
+    Hammers: [2.15, 2.45, 2.67, 3.05],
     -- Back on the ground behind its feet at Land; over at End
-    Land: 2.75,
-    End: 3.2,
+    Land: 3.5,
+    End: 3.95,
 }
+-- Where in Ult.HammerToss each hammer is let go of; between them it is slowed to fit Hammers
+export const HAMMER_POSES = [0.6, 0.65, 0.7, 0.75]
 -- How long a hammer flies from the hand to its nail
 export const HAMMER_FLY = 0.2
 -- When (from the start of Perseverance) the Index-th hammer drives its nail in
@@ -443,10 +489,6 @@ export const NAIL_DRIVEN = 0.35
 -- Nailed down: from the end of the cutscene it lies there this long (seconds), stunned, still hit
 -- by everything but moved by nothing (server/Combat/KnockbackImmune)
 export const BIND_TIME = 8
--- The ball tether's (server/Combat/Tether, shared/SkillEffects/Asgore/PerseveranceTether), which
--- Perseverance no longer ties: its chain's length and its ball's radius
-export const TETHER_LENGTH = 20
-export const BALL_RADIUS = 1.3
 
 -- From the start of the kick (nothing picked, or a soul not made yet)
 export const KICK_TIMES = {
@@ -459,3 +501,11 @@ export const KICK_TIMES = {
 -- What the server tells every client as it goes (ClientHandler's AsgoreUlt)
 export const AsgoreUltStageSchema = z.enum(["Start", "Slam", "Souls", "Choose", "Determination", "Bravery", "Justice", "Patience", "Kindness", "Integrity", "Perseverance", "Kick", "End"])
 export type AsgoreUltStage = z.infer<typeof AsgoreUltStageSchema>
+
+-- Perseverance's nails, the server's and the ones each client flies in: this long and wide, the
+-- head this wide and thick
+export const NAIL_LENGTH = 2.6
+export const NAIL_WIDTH = 0.3
+export const NAIL_HEAD = 0.75
+export const NAIL_HEAD_THICK = 0.18
+export const NAIL_COLOR = Color3.fromRGB(70, 66, 74)

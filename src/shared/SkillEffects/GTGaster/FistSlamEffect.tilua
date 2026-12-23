@@ -107,7 +107,7 @@ export function PlayFistSlam(Where: CFrame, Scale: number, Part: BasePart | nil)
         const Angle = i / SMOKE * math.pi * 2
         const Out = Vector3.new(math.cos(Angle), 0, math.sin(Angle))
         const Grey = Rng:NextNumber(0.35, 0.6)
-        Puff(At + Out * 6 * Scale + Vector3.new(0, 1, 0), Color3.new(Grey, Grey, Grey), Rng:NextNumber(5, 9) * Scale, (Out * Rng:NextNumber(12, 22) + Vector3.new(0, Rng:NextNumber(1, 4), 0)) * Scale)
+        Puff(At + Out * 6 * Scale + Vector3.yAxis, Color3.new(Grey, Grey, Grey), Rng:NextNumber(5, 9) * Scale, (Out * Rng:NextNumber(12, 22) + Vector3.new(0, Rng:NextNumber(1, 4), 0)) * Scale)
     }
 
     -- The ground broken in a wider ring than a landing's, and chunks thrown up and outward

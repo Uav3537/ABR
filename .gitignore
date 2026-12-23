@@ -30,6 +30,9 @@ images
 tools
 reference
 
+# npm run publish output
+scripts/dist
+
 # npm run build output
 out
 .tilua

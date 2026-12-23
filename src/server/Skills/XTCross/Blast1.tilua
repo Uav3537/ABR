@@ -1,0 +1,116 @@
+import type { SkillContext } from "../Skills"
+import type { XBeamHits } from "./XBeam"
+import { Burst } from "../../../shared/Knockback/Knockback"
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import { XBlasterTimeline as Timeline } from "../../../shared/SkillEffects/XTCross/XBlasterTimeline"
+import { Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { PlayAnimation } from "../../Core/Animation"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+import { AllowPush } from "../../Movement/Movement"
+import { FollowAim } from "../Sans/Aim"
+import { XTCrossAnimation } from "./Animations"
+import { FireXBeam } from "./XBeam"
+
+-- X-Event's Blast1 (Normal page's second skill), as the original's, seen live 2026-12-22
+-- (observed/XTCross/Blast1): he winds up, is thrown back, a Blaster comes out over him and follows the locked target
+-- (or the cursor) until it fires, then its beam grows out and hits whoever is in it (XBeam).
+-- Drawn by every client (shared/SkillEffects/XTCross/XBlasterEffect)
+
+const Players = game:GetService("Players")
+
+-- The caster is stunned this long, the jump back playing at CASTER_SPEED
+const CASTER_STUN = 3.546
+const CASTER_SPEED = 1.25
+-- He stands where he is until JUMP_AT after the cast, then is thrown this far straight back from the way
+-- he faces, wherever he aims (shared/Knockback's Burst). Seen every frame, 2026-12-23
+-- (observed/XTCross/Blast1_PushBack)
+const JUMP_AT = 0.5
+const JUMP_BACK = 25
+-- The Blaster appears this long after the cast (seen: 1.04 to 1.11)
+const APPEAR_AT = 1.07
+-- Hits: how often, and how long each stuns (a little over the interval keeps it stunned all through).
+-- Seen: a hit of 0.8486 on the 150 Defense dummy at his Attack 65, which is this much Damage
+const BEAM: XBeamHits = { Time: Timeline.FireTime, First: 0, Interval: 0.098, Steady: false, Damage: 0.8486 * 150 / 65, Stun: 0.2 }
+
+-- The caster thrown JUMP_BACK studs along Way: a player's own client moves it (the movement check told
+-- of it, all at once as it is far faster at first than at an even speed), the server a dummy
+function JumpBack(Character: Model, Way: Vector3) {
+    const Player = Players:GetPlayerFromCharacter(Character)
+    if(Player) {
+        AllowPush(Player, JUMP_BACK, 0)
+        FireClient(Player, "Burst", Way * JUMP_BACK)
+    } else {
+        Burst(Character, Way * JUMP_BACK)
+    }
+}
+
+-- Where the Blaster looks from Spot at what he aims at
+function FaceAt(Context: SkillContext, Spot: Vector3): CFrame {
+    const Aim = FollowAim(Context)
+    return (Aim - Spot).Magnitude > 1e-3 ? CFrame.lookAt(Spot, Aim) : CFrame.new(Spot)
+}
+
+export function Blast1(Context: SkillContext) {
+    const Character = Context.Character
+    const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart")) return
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, CASTER_STUN, true)
+    const Anim = XTCrossAnimation(Context.Phase, "Normal", "Blast1")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", CASTER_SPEED)
+
+    const CastAt = os.clock()
+    if(not WaitUnlessInterrupted(JUMP_AT, Watch)) {
+        Watch.Stop()
+        return
+    }
+    if(Character.Parent == nil or CasterRoot.Parent == nil or IsDead(Character)) {
+        Watch.Stop()
+        return
+    }
+    const Look = CasterRoot.CFrame.LookVector
+    const Behind = Vector3.new(-Look.X, 0, -Look.Z)
+    const Back = Behind.Magnitude > 1e-3 ? Behind.Unit : Vector3.new(0, 0, 1)
+    -- Over where the leap was to end, even if a wall stopped him short or he fell off an edge, as the
+    -- original's
+    const Spot = CasterRoot.Position + Back * JUMP_BACK + Vector3.new(0, Timeline.Height, 0)
+    JumpBack(Character, Back)
+    if(not WaitUnlessInterrupted(CastAt + APPEAR_AT - os.clock(), Watch)) {
+        Watch.Stop()
+        return
+    }
+    if(Character.Parent == nil or CasterRoot.Parent == nil or IsDead(Character)) {
+        Watch.Stop()
+        return
+    }
+
+    let Face = FaceAt(Context, Spot)
+    const Reach = (At: CFrame) => BeamLength((At * CFrame.new(0, 0, -Timeline.BeamStart)).Position, At.LookVector, Timeline.MaxLength)
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("XBlaster", Id, Face, StartedAt, Reach(Face), "Blast1")
+
+    -- Re-aimed every AimEvery until it fires. The last is sent AimEvery before, as the client eases
+    -- each over AimTween, so the beam goes the way it was seen turning
+    const FireAt = os.clock() + Timeline.ChargeTime
+    while(os.clock() < FireAt - Timeline.AimEvery) {
+        if(not WaitUnlessInterrupted(Timeline.AimEvery, Watch)) {
+            CancelEffect(Id)
+            Watch.Stop()
+            return
+        }
+        Face = FaceAt(Context, Spot)
+        FireAll("XBlasterAim", Id, Face, Reach(Face))
+    }
+    if(not WaitUnlessInterrupted(math.max(FireAt - os.clock(), 0), Watch)) {
+        CancelEffect(Id)
+        Watch.Stop()
+        return
+    }
+
+    const Fired = FireXBeam(Character, Face, Reach(Face), Timeline, BEAM, Watch)
+    Watch.Stop()
+    if(not Fired) CancelEffect(Id)
+}

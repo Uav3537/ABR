@@ -1,40 +1,6 @@
--- Plays a KeyframeSequence straight onto a rig's Motor6Ds, at whatever time it is given, with
--- no AnimationTrack: for a cutscene whose clock can slow down (Blaster4Cutscene), and with
--- nothing to publish. Each Pose goes on the Motor6D whose Part1 has its name, through its C0
--- (as it was built, then the pose): unlike Transform, nothing else on the rig writes that
-
-const TweenService = game:GetService("TweenService")
-
-type Key = {
-    Time: number,
-    CFrame: CFrame,
-    Style: Enum.PoseEasingStyle,
-    Direction: Enum.PoseEasingDirection,
-}
-
--- Every pose's keys, by the part it moves, in time order
-export type PoseTracks = { [string]: Key[] }
-
-export function LoadSequence(Sequence: KeyframeSequence): PoseTracks {
-    const Tracks: PoseTracks = {}
-    for(const [_, Frame] of ipairs(Sequence:GetChildren())) {
-        if(not Frame:IsA("Keyframe")) continue
-        for(const [_, Pose] of ipairs(Frame:GetDescendants())) {
-            -- A Pose of weight 0 only holds the ones under it: it isn't keyed
-            if(not Pose:IsA("Pose") or Pose.Weight <= 0) continue
-            let List = Tracks[Pose.Name]
-            if(not List) {
-                List = []
-                Tracks[Pose.Name] = List
-            }
-            List:push({ Time: Frame.Time, CFrame: Pose.CFrame, Style: Pose.EasingStyle, Direction: Pose.EasingDirection })
-        }
-    }
-    for(const [_, List] of pairs(Tracks)) {
-        table.sort(List, (A, B) => A.Time < B.Time)
-    }
-    return Tracks
-}
+-- A rig's Motor6Ds, for what poses it straight through their C0s, with no AnimationTrack: for a
+-- cutscene whose clock can slow down (Blaster4Cutscene). Each is known by its Part1's name, and
+-- posed from its C0 as it was built: unlike Transform, nothing else on the rig writes that
 
 -- Avatars built with the avatar joint upgrade on are held together by AnimationConstraints
 -- (with BallSocketConstraints beside them), not Motor6Ds: each is put back as the Motor6D it
@@ -65,7 +31,7 @@ export function UseMotors(Model: Model): number {
     return Changed
 }
 
--- A rig's Motor6Ds by their Part1's name, where each Pose goes, and each one's C0 as it was built
+-- A rig's Motor6Ds by their Part1's name, and each one's C0 as it was built
 export type PoseRig = { Motors: { [string]: Motor6D }, Base: { [string]: CFrame } }
 
 export function RigOf(Model: Model): PoseRig {
@@ -78,62 +44,4 @@ export function RigOf(Model: Model): PoseRig {
         }
     }
     return { Motors: Motors, Base: Base }
-}
-
--- The parts the sequence moves that the rig has no Motor6D for yet: with streaming on, its
--- parts can come in after the model does. The root's pose moves nothing
-export function MissingMotors(Motors: { [string]: Motor6D }, Tracks: PoseTracks): string[] {
-    const Missing: string[] = []
-    for(const [Name] of pairs(Tracks)) {
-        if(Name ~= "HumanoidRootPart" and not Motors[Name]) Missing:push(Name)
-    }
-    return Missing
-}
-
--- How far along a key's ease Alpha is. PoseEasingDirection's In and Out are the other way round
--- from EasingDirection's, as the Animation Editor plays them
-function Ease(Alpha: number, Style: Enum.PoseEasingStyle, Direction: Enum.PoseEasingDirection): number {
-    if(Style == Enum.PoseEasingStyle.Constant) return 0
-    if(Style == Enum.PoseEasingStyle.Linear) return Alpha
-    let TweenStyle = Enum.EasingStyle.Cubic
-    if(Style == Enum.PoseEasingStyle.Elastic) TweenStyle = Enum.EasingStyle.Elastic
-    if(Style == Enum.PoseEasingStyle.Bounce) TweenStyle = Enum.EasingStyle.Bounce
-    let TweenDirection = Enum.EasingDirection.InOut
-    if(Direction == Enum.PoseEasingDirection.In) TweenDirection = Enum.EasingDirection.Out
-    if(Direction == Enum.PoseEasingDirection.Out) TweenDirection = Enum.EasingDirection.In
-    return TweenService:GetValue(Alpha, TweenStyle, TweenDirection)
-}
-
-function Sample(Keys: Key[], Time: number): CFrame {
-    if(Time <= Keys[1].Time) return Keys[1].CFrame
-    for(i = 1, Keys.length - 1) {
-        const From = Keys[i]
-        const To = Keys[i + 1]
-        if(Time < To.Time) {
-            const Span = To.Time - From.Time
-            const Alpha = Span > 0 ? (Time - From.Time) / Span : 1
-            return From.CFrame:Lerp(To.CFrame, Ease(Alpha, From.Style, From.Direction))
-        }
-    }
-    return Keys[Keys.length].CFrame
-}
-
--- Poses the rig as the sequence has it at Time. Scale is the rig's (Model:GetScale()): the
--- sequence's moves are made at 1
-export function ApplySequence(Rig: PoseRig, Tracks: PoseTracks, Time: number, Scale: number) {
-    for(const [Name, Keys] of pairs(Tracks)) {
-        const Motor = Rig.Motors[Name]
-        const Base = Rig.Base[Name]
-        if(not Motor or not Base or Keys.length == 0) continue
-        const At = Sample(Keys, Time)
-        Motor.C0 = Base * CFrame.new(At.Position * Scale) * At.Rotation
-    }
-}
-
--- Puts the rig back as it was built
-export function ResetPose(Rig: PoseRig) {
-    for(const [Name, Motor] of pairs(Rig.Motors)) {
-        const Base = Rig.Base[Name]
-        if(Base) Motor.C0 = Base
-    }
 }

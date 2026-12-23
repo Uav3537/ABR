@@ -1,3 +1,5 @@
+import { Clamp01 } from "../../Common/Math"
+
 -- Where GTGaster's Fist's hand is along its punch, for the server's hits (server/Skills/GTGaster/
 -- Normal) and every client's drawing (FistEffect) alike
 
@@ -15,6 +17,6 @@ export type FistTimes = {
 -- Studs from where the hand came out at Time from the start, as the original's tween goes
 -- (Back Out, overshooting a little and coming back)
 export function FistReach(Time: number, Times: FistTimes): number {
-    const Alpha = math.clamp((Time - Times.Punch) / Times.PunchTime, 0, 1)
+    const Alpha = Clamp01((Time - Times.Punch) / Times.PunchTime)
     return Times.Distance * TweenService:GetValue(Alpha, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 }

@@ -31,7 +31,7 @@ const RunService = game:GetService("RunService")
 
 const CAMERA_BIND = "XTFriskCounterCamera"
 const PURPLE = Color3.fromRGB(183, 0, 255)
-const WHITE = Color3.fromRGB(255, 255, 255)
+const WHITE = Color3.new(1, 1, 1)
 
 -- His knife, this many times its size, its bright edge this much past its black inside (across
 -- and along it)

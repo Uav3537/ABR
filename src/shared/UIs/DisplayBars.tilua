@@ -57,7 +57,7 @@ function DrawEntity(Model: Model, Alpha: number) {
 }
 
 export function StartDisplayBars() {
-    RunService.RenderStepped:Connect(function(Delta: number) {
+    RunService.RenderStepped:Connect((Delta: number) => {
         const Entities = workspace:FindFirstChild("Entities")
         if(not Entities) return
         const Alpha = 1 - math.exp(-EASE_RATE * Delta)

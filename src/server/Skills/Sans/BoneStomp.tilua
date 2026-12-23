@@ -7,6 +7,7 @@ import { Interruption, WaitUnlessInterrupted } from "../../Combat/Stun"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { FireAll } from "../../Core/ClientSend"
 import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { Flat } from "../../../shared/Common/Math"
 
 -- A Bone Stomp, for any skill that makes one: a bone thrusts up out of the ground in front of
 -- the caster, slanted forward, as the BoneStomp model lays it out: its Root is where the
@@ -99,7 +100,7 @@ export function BoneStomp(Attacker: Model, Settings: BoneStompSettings, Watch?: 
     const Layout = GetLayout()
     const Root = Attacker:FindFirstChild("HumanoidRootPart")
     if(not Layout or not Root or not Root:IsA("BasePart")) return
-    let Forward = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    let Forward = Flat(Root.CFrame.LookVector)
     if(Forward.Magnitude < 1e-3) Forward = Vector3.new(0, 0, -1)
     Forward = Forward.Unit
     -- Where the model's Root goes: the caster's root, upright
@@ -128,7 +129,7 @@ export function BoneStomp(Attacker: Model, Settings: BoneStompSettings, Watch?: 
     if(Attacker.Parent == nil or Victim.Parent == nil or IsDead(Victim) or not VictimRoot or not VictimRoot:IsA("BasePart")) return
     -- The way the caster faces as it comes, not as the stomp did: it can have turned since (a
     -- lock, shift lock). Across the ground; the stomp's way if it faces straight up or down
-    let Facing = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    let Facing = Flat(Root.CFrame.LookVector)
     Facing = Root.Parent ~= nil and Facing.Magnitude > 1e-3 ? Facing.Unit : Forward
     const Angle = math.rad(Settings.FunnyAngle)
     const Way = Facing * math.cos(Angle) + Vector3.new(0, math.sin(Angle), 0)

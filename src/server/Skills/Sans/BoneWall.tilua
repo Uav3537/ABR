@@ -7,7 +7,8 @@ import { PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockb
 import { Interruption, Stun, WaitUnlessInterrupted } from "../../Combat/Stun"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { FireAll } from "../../Core/ClientSend"
-import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { BoneWallTemplate } from "../../../shared/SkillEffects/Sans/BoneTemplates"
+import { Flat } from "../../../shared/Common/Math"
 
 -- A Bone Wall, for any skill that raises one: it rises out of the ground facing the way it
 -- will go, waits a moment, then slides that way across the ground through everything, the map
@@ -39,24 +40,16 @@ export type BoneWallSettings = {
     ShoveDodger: boolean,
 }
 
--- The wall's model: a Model whose root Part is its hitbox, the bones on it under Bones.
--- Looked up as a wall rises
-function GetTemplate(): Model | nil {
-    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("BoneWall")
-    if(Found and Found:IsA("Model") and Found:FindFirstChild("Part")?:IsA("BasePart")) return Found
-    return nil
-}
-
 -- Raises a wall for Attacker, whose hits it deals and who it never hits, in front of From,
 -- going the way Toward is from there across the ground. Returns once it stops hitting. Its
 -- caster interrupted (Watch), it hits no more and every client sinks it where it is
 export function RaiseBoneWall(Attacker: Model, From: CFrame, Toward: Vector3, Settings: BoneWallSettings, Watch?: Interruption) {
-    const Template = GetTemplate()
+    const Template = BoneWallTemplate()
     if(not Template) return
     const Box = (Template:FindFirstChild("Part") as BasePart).Size
 
-    let Way = Vector3.new(Toward.X - From.Position.X, 0, Toward.Z - From.Position.Z)
-    if(Way.Magnitude < 1e-3) Way = Vector3.new(From.LookVector.X, 0, From.LookVector.Z)
+    let Way = Flat(Toward - From.Position)
+    if(Way.Magnitude < 1e-3) Way = Flat(From.LookVector)
     if(Way.Magnitude < 1e-3) Way = Vector3.new(0, 0, -1)
     Way = Way.Unit
 

@@ -4,7 +4,7 @@ import { SayOver } from "../../Effects/Speech"
 import { BASE_FOV } from "../../Camera/Fov"
 import { AssetModels, ClassFolder } from "../../Common/AssetFolders"
 import { PlaySound } from "../../Common/Sound"
-import { Smooth } from "../../Common/Math"
+import { Smooth, Clamp01 } from "../../Common/Math"
 
 -- XTFrisk's Awakening (Overwrite4): his change into phase 2, as each client sees it, the original's
 -- animation, sounds and times (live ABL, 2026-12-18). The server holds him, invulnerable, for
@@ -161,8 +161,8 @@ export function PlayXTFriskAwakening(Character: Model, StartedAt: number, Color:
         const Facing = Root.CFrame.Rotation
         ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
             const Cut = Now()
-            const In = Smooth(math.clamp(Cut / SCREAM_AT, 0, 1))
-            const Jolt = Smooth(math.clamp((Cut - SCREAM_AT) / CAMERA_JOLT, 0, 1))
+            const In = Smooth(Clamp01(Cut / SCREAM_AT))
+            const Jolt = Smooth(Clamp01((Cut - SCREAM_AT) / CAMERA_JOLT))
             const Distance = CAMERA_FROM + (CAMERA_TO - CAMERA_FROM) * In + (CAMERA_SCREAM - CAMERA_TO) * Jolt
             const Look = Head.Position
             const Shake = Vector3.new(math.random() - 0.5, math.random() - 0.5, 0) * (SHAKE * 2 * Jolt)

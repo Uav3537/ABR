@@ -1,6 +1,6 @@
 import type { SkillContext } from "../Skills"
 import { BlasterSettings, SummonBlaster } from "./Blaster"
-import { FootDepth, Knockback } from "../../Combat/Knockback"
+import { FootDepth, Knockback, LAND_SLIDE_SPEED } from "../../Combat/Knockback"
 import type { KnockbackInfo } from "../../../shared/Classes/Stats"
 import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
 import { PlaySkillAnimation } from "../../Core/Animation"
@@ -13,7 +13,7 @@ import { PlayBlaster4 } from "./Blaster4"
 import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
 import { GetTargetEntities } from "../../../shared/Common/Hitbox"
 import { CanHit, IsDead } from "../../Core/Entity"
-import { YawOf } from "../../../shared/Common/Math"
+import { YawOf, Flat } from "../../../shared/Common/Math"
 
 -- Sans's Blasters page, on the server: one handler per skill, in the page's order (Sans)
 
@@ -31,7 +31,7 @@ function RingFace(Context: SkillContext, CasterRoot: BasePart, Radius: number): 
     const Raw = Context.Aim
     let Spot = NearestOnCircle(Center, Raw, Radius, CasterRoot.CFrame.LookVector)
     let Aim = OnSurface ? LevelAim(Context.Character, CasterRoot, Spot, Raw) : Raw
-    const Inside = Vector3.new(Raw.X - Center.X, 0, Raw.Z - Center.Z).Magnitude < Radius
+    const Inside = Flat(Raw - Center).Magnitude < Radius
     if(Inside and Blocked(Spot, Aim)) {
         Spot = Center - (Spot - Center)
         if(OnSurface) Aim = LevelAim(Context.Character, CasterRoot, Spot, Raw)
@@ -76,7 +76,7 @@ const SNAP_ANGLE = 5
 -- dead, or those further than Range or behind it
 function SnapToEntity(Attacker: Model, Face: CFrame, Range: number): CFrame {
     const Look = Face.LookVector
-    if(Vector3.new(Look.X, 0, Look.Z).Magnitude < 1e-3) return Face
+    if(Flat(Look).Magnitude < 1e-3) return Face
     const Yaw = YawOf(Look)
     let Best: number | nil = nil
     for(const Victim of GetTargetEntities(Attacker, (Victim) => not IsDead(Victim))) {
@@ -85,10 +85,10 @@ function SnapToEntity(Attacker: Model, Face: CFrame, Range: number): CFrame {
         -- Never toward one it can't hit (a 1v1 keeps them apart)
         if(not CanHit(Attacker, Victim)) continue
         const To = Root.Position - Face.Position
-        const Flat = Vector3.new(To.X, 0, To.Z)
-        if(Flat.Magnitude < 1e-3 or Flat.Magnitude > Range) continue
+        const Level = Flat(To)
+        if(Level.Magnitude < 1e-3 or Level.Magnitude > Range) continue
         -- Into -pi..pi, the shorter way round
-        const Delta = (YawOf(Flat) - Yaw + math.pi) % (2 * math.pi) - math.pi
+        const Delta = (YawOf(Level) - Yaw + math.pi) % (2 * math.pi) - math.pi
         if(math.abs(Delta) > math.rad(SNAP_ANGLE)) continue
         if(Best == nil or math.abs(Delta) < math.abs(Best)) Best = Delta
     }
@@ -114,7 +114,7 @@ function Blaster1(Context: SkillContext) {
         Damage: { Damage: BLASTER_DAMAGE / (BLASTER_DURATION / BLASTER_INTERVAL), KR: true, TrueDamage: true, BreakBlock: false },
         -- Measured on the original (tools/ObserveKnockback): Vel 1.15 studs a frame, Linear 0.5 s,
         -- slide State 1.03
-        Knockback: { Strength: 75, AirTime: 0.5, SlideDivide: 1.03 },
+        Knockback: { Strength: 69, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true, LandSpeed: LAND_SLIDE_SPEED },
         Length: 160
     }
 
@@ -147,7 +147,7 @@ function Blaster2(Context: SkillContext) {
         Stun: 0.2,
         Damage: { Damage: BLASTER_DAMAGE / (BLASTER_DURATION / BLASTER_INTERVAL), KR: true, TrueDamage: true, BreakBlock: false },
         -- Measured on the original, as Blaster1
-        Knockback: { Strength: 75, AirTime: 0.5, SlideDivide: 1.03 },
+        Knockback: { Strength: 69, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true, LandSpeed: LAND_SLIDE_SPEED },
         Length: 320
     }
 
@@ -194,7 +194,7 @@ function Blaster3(Context: SkillContext) {
     -- Once all three beams are gone, everyone any of them hit flies once, away from the caster
     -- (caster to them, across the ground), whichever Blaster hit them. Measured on the original
     -- (tools/ObserveKnockback): Vel 1.15 studs a frame, Linear 0.5 s, slide State 1.03
-    const KNOCKBACK: KnockbackInfo = { Strength: 75, AirTime: 0.5, SlideDivide: 1.03 }
+    const KNOCKBACK: KnockbackInfo = { Strength: 69, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true, LandSpeed: LAND_SLIDE_SPEED }
 
     const Character = Context.Character
     const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
@@ -210,8 +210,8 @@ function Blaster3(Context: SkillContext) {
     const Aim = ToAim.Magnitude > BLASTER_RANGE ? From + ToAim.Unit * BLASTER_RANGE : Context.Aim
 
     -- The way from the caster to the aim, across the ground: where the far Blaster stands
-    let Away = Vector3.new(Aim.X - From.X, 0, Aim.Z - From.Z)
-    if(Away.Magnitude < 1e-3) Away = Vector3.new(CasterRoot.CFrame.LookVector.X, 0, CasterRoot.CFrame.LookVector.Z)
+    let Away = Flat(Aim - From)
+    if(Away.Magnitude < 1e-3) Away = Flat(CasterRoot.CFrame.LookVector)
     if(Away.Magnitude < 1e-3) Away = Vector3.new(0, 0, -1)
     Away = Away.Unit
 
@@ -222,7 +222,7 @@ function Blaster3(Context: SkillContext) {
         -- 0: the far one; 1 and 2 a third of the way round either side
         const Corner = CFrame.Angles(0, i * 2 * math.pi / 3, 0):VectorToWorldSpace(Away)
         const Spot = Centre + Corner * BLASTER_RADIUS
-        task.spawn(function() {
+        task.spawn(() => {
             -- Counted down however it ends, so a Blaster that fails doesn't hold up the rest
             -- Through a closure: passed as arguments, BLASTER's DamageInfo would be widened
             -- (KR: true to boolean) and no longer fit
@@ -242,7 +242,7 @@ function Blaster3(Context: SkillContext) {
     for(const [Victim] of pairs(Struck)) {
         const Root = Victim:FindFirstChild("HumanoidRootPart")
         if(Victim.Parent == nil or not Root or not Root:IsA("BasePart")) continue
-        let Way = Vector3.new(Root.Position.X - Caster.X, 0, Root.Position.Z - Caster.Z)
+        let Way = Flat(Root.Position - Caster)
         if(Way.Magnitude < 1e-3) Way = Away
         Knockback(Victim, Way.X, Way.Y, Way.Z, KNOCKBACK)
     }

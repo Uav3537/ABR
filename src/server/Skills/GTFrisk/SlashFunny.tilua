@@ -13,6 +13,7 @@ import { GetTargets, PickOne } from "../../../shared/Common/Hitbox"
 import { GTFriskAnimation, GTFriskSound } from "./Animations"
 import { FireAll, FireClient } from "../../Core/ClientSend"
 import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { Flat } from "../../../shared/Common/Math"
 
 -- GTFrisk's SlashFunny (Determination, the third skill of both phases): held still where it
 -- stands while the shield charges, the caster then dashes DASH_DISTANCE the way it aims (toward
@@ -51,7 +52,7 @@ const DASH_TIME = 0.2
 const HIT: DamageInfo = { Damage: 8, KR: false, BreakBlock: false, IgnoreBlock: true }
 -- Thrown the way it dashed: the original's Vel 1 stud a frame, "Linear" for 0.71 s, then State
 -- 1.03 sliding, its burst red
-const THROW: KnockbackInfo = { Strength: 60, AirTime: 0.7, SlideDivide: 1.03, Color: Color3.fromRGB(255, 0, 0) }
+const THROW: KnockbackInfo = { Strength: 60, AirTime: 0.7, SlideDivide: 1.03, CentreLanding: true, Color: Color3.fromRGB(255, 0, 0) }
 -- Its speed when it dashed straight up or down, and none of it was across: still thrown (stunned,
 -- a very short slide), as the original's, not left out as no knockback at all
 const MIN_THROW = 0.1
@@ -75,10 +76,10 @@ function Strike(Attacker: Model, Victim: Model, Way: Vector3, Phase: number) {
     -- again, so it goes across the ground only as far as the dash did, never up or down (seen live,
     -- 2026-12-12: dashed up at 0.94 of the way, Vel 0.345; down from a jump, Vel 0.122; each the
     -- usual 0.7 s Linear then 1.03 slide, along the ground)
-    const Across = Vector3.new(Way.X, 0, Way.Z)
-    const Flat = Across.Magnitude > 1e-3 ? Across : Vector3.new(Attacker:GetPivot().LookVector.X, 0, Attacker:GetPivot().LookVector.Z)
+    const Across = Flat(Way)
+    const Level = Across.Magnitude > 1e-3 ? Across : Vector3.new(Attacker:GetPivot().LookVector.X, 0, Attacker:GetPivot().LookVector.Z)
     const Throw: KnockbackInfo = { ...THROW, Strength: math.max(THROW.Strength * Across.Magnitude, MIN_THROW) }
-    Knockback(Victim, Flat.X, 0, Flat.Z, Throw)
+    Knockback(Victim, Level.X, 0, Level.Z, Throw)
 }
 
 -- The caster moved by Offset across the ground over DASH_TIME, facing Way: a player's own client

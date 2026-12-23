@@ -1,5 +1,7 @@
 import { bridge } from "bridge"
 import type { ServerSend } from "../shared/Network/ServerSend"
+import { TouchOnly } from "../shared/Common/Input"
+import { Clamp01, Flat } from "../shared/Common/Math"
 
 -- Watching a 1v1 (server/Combat/Duel's Spectate): no character, a camera only, kept inside the
 -- arena (Area, its inside, as the server measured it). Two modes:
@@ -70,6 +72,9 @@ type Session = {
     Looking: boolean,
     -- The touch that turns the camera, if any
     Drag: InputObject | nil,
+    -- Keys pressed since this began. Not IsKeyDown: one held on the way in can read as down
+    -- after it is let go, and the camera would fly on by itself
+    Held: { [Enum.KeyCode]: boolean },
     Gui: ScreenGui,
     Buttons: { Mode: Mode, Button: TextButton }[],
     Connections: RBXScriptConnection[],
@@ -110,16 +115,16 @@ function Typing(): boolean {
     return UserInputService:GetFocusedTextBox() ~= nil
 }
 
-function Axis(Plus: Enum.KeyCode[], Minus: Enum.KeyCode[]): number {
+function Axis(Session: Session, Plus: Enum.KeyCode[], Minus: Enum.KeyCode[]): number {
     let Value = 0
     for(const Key of Plus) {
-        if(UserInputService:IsKeyDown(Key)) {
+        if(Session.Held[Key]) {
             Value += 1
             break
         }
     }
     for(const Key of Minus) {
-        if(UserInputService:IsKeyDown(Key)) {
+        if(Session.Held[Key]) {
             Value -= 1
             break
         }
@@ -138,15 +143,15 @@ function Step(Delta: number) {
         let Move = Vector3.zero
         if(not Typing()) {
             Move = Vector3.new(
-                Axis([Enum.KeyCode.D], [Enum.KeyCode.A]),
-                Axis([Enum.KeyCode.E, Enum.KeyCode.Space], [Enum.KeyCode.Q, Enum.KeyCode.LeftControl]),
-                -Axis([Enum.KeyCode.W], [Enum.KeyCode.S]) - Session.TouchMove,
+                Axis(Session, [Enum.KeyCode.D], [Enum.KeyCode.A]),
+                Axis(Session, [Enum.KeyCode.E, Enum.KeyCode.Space], [Enum.KeyCode.Q, Enum.KeyCode.LeftControl]),
+                -Axis(Session, [Enum.KeyCode.W], [Enum.KeyCode.S]) - Session.TouchMove,
             )
         }
-        const Fast = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+        const Fast = Session.Held[Enum.KeyCode.LeftShift] == true or Session.Held[Enum.KeyCode.RightShift] == true
         let At: Vector3 = Session.Position
         if(Move.Magnitude > 0) {
-            const Way = Rotation(Session):VectorToWorldSpace(Vector3.new(Move.X, 0, Move.Z)) + Vector3.new(0, Move.Y, 0)
+            const Way = Rotation(Session):VectorToWorldSpace(Flat(Move)) + Vector3.new(0, Move.Y, 0)
             At = Clamp(Session, At + Way.Unit * (Fast ? FAST_SPEED : FREE_SPEED) * Delta)
             Session.Position = At
         }
@@ -160,7 +165,7 @@ function Step(Delta: number) {
     if(not Root) return
     const Focus = Root.Position + Vector3.new(0, FOLLOW_HEIGHT, 0)
     const Goal = Clamp(Session, Focus - Rotation(Session).LookVector * Session.Distance)
-    const Alpha = math.clamp(Delta * FOLLOW_SMOOTHING, 0, 1)
+    const Alpha = Clamp01(Delta * FOLLOW_SMOOTHING)
     Session.Position = Session.Position:Lerp(Goal, Alpha)
     if((Session.Position - Focus).Magnitude < 1e-3) return
     Camera.CFrame = CFrame.lookAt(Session.Position, Focus)
@@ -231,10 +236,6 @@ function NewLabel(Parent: Instance, Text: string, Size: number, Color: Color3, Y
     Label.Text = Text
     Label.Parent = Parent
     return Label
-}
-
-function TouchOnly(): boolean {
-    return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 }
 
 -- The title, the hint, and the buttons along the bottom
@@ -326,6 +327,8 @@ function Listen(Session: Session) {
             if(not Processed and Session.Drag == nil) Session.Drag = Input
             return
         }
+        -- Processed or not: what else is bound to a key (jump on Space) must not stop it flying
+        Session.Held[Input.KeyCode] = true
         if(Processed or Typing()) return
         const Number = NumberKeys[Input.KeyCode]
         if(Number == nil) return
@@ -348,6 +351,11 @@ function Listen(Session: Session) {
     Connections:push(UserInputService.InputEnded:Connect((Input: InputObject) => {
         if(Input.UserInputType == Enum.UserInputType.MouseButton2) Session.Looking = false
         if(Input == Session.Drag) Session.Drag = nil
+        Session.Held[Input.KeyCode] = nil
+    }))
+    -- A release while the window is away never arrives
+    Connections:push(UserInputService.WindowFocusReleased:Connect(() => {
+        table.clear(Session.Held)
     }))
 }
 
@@ -370,6 +378,7 @@ export function StartSpectate(Area: CFrame, Size: Vector3, A: Player, B: Player)
         TouchMove: 0,
         Looking: false,
         Drag: nil,
+        Held: {},
         Gui: nil as any,
         Buttons: [],
         Connections: [],

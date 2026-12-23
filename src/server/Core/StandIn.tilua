@@ -57,7 +57,7 @@ function Prepare(Model: Model, Name: string) {
 function Make(Player: Player): Model | nil {
     let Description = Instance.new("HumanoidDescription")
     if(Player.UserId > 0) {
-        const Fetched = pcall(() => Players:GetHumanoidDescriptionFromUserId(Player.UserId))
+        const Fetched = pcall(() => Players:GetHumanoidDescriptionFromUserIdAsync(Player.UserId))
         if(Fetched.success) Description = Fetched.data
     }
     return Build(Description, `StandIn_${Player.UserId}`)
@@ -65,7 +65,7 @@ function Make(Player: Player): Model | nil {
 
 -- A rig as Description has it (R15 unless Rig says), prepared, named Name
 function Build(Description: HumanoidDescription, Name: string, Rig: Enum.HumanoidRigType = Enum.HumanoidRigType.R15): Model | nil {
-    const Built = pcall(() => Players:CreateHumanoidModelFromDescription(Description, Rig))
+    const Built = pcall(() => Players:CreateHumanoidModelFromDescriptionAsync(Description, Rig))
     if(not Built.success) {
         return nil
     }
@@ -89,7 +89,7 @@ function Create(Player: Player) {
 }
 
 Players.PlayerAdded:Connect((Player) => task.spawn(Create, Player))
-for(const Player of Players:GetPlayers()) task.spawn(Create, Player)
+for(const [_, Player] of ipairs(Players:GetPlayers())) task.spawn(Create, Player)
 Players.PlayerRemoving:Connect((Player) => {
     StandIns[Player]?:Destroy()
     StandIns[Player] = nil
@@ -146,7 +146,7 @@ type Friend = { UserId: number, Name: string, Description: HumanoidDescription }
 
 function FriendDescription(UserId: number): HumanoidDescription | nil {
     if(UserId <= 0) return nil
-    const Fetched = pcall(() => Players:GetHumanoidDescriptionFromUserId(UserId))
+    const Fetched = pcall(() => Players:GetHumanoidDescriptionFromUserIdAsync(UserId))
     return Fetched.success ? Fetched.data : nil
 }
 

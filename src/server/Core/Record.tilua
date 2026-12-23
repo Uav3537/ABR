@@ -120,8 +120,7 @@ function Load(UserId: number) {
     for(Try = 1, READ_TRIES) {
         const Result = pcall(() => Store:GetAsync(`${UserId}`))
         if(Result.success) {
-            -- GetAsync answers [value, DataStoreKeyInfo] as one array in tilua
-            const [Value] = Result.data
+            const { Value } = Result.data
             Saved[UserId] = FromStore(Value)
             return
         }
@@ -209,7 +208,7 @@ export function ApplyDeaths(Player: Player) {
 
 function OnJoin(Player: Player) {
     -- Everyone else's record that's known; their own is sent to everyone once read
-    for(const Other of Players:GetPlayers()) {
+    for(const [_, Other] of ipairs(Players:GetPlayers())) {
         if(Other == Player) continue
         const Record = Current(Other.UserId)
         if(Record) FireClient(Player, "Record", Other.UserId, Record)
@@ -223,7 +222,7 @@ function OnJoin(Player: Player) {
 }
 
 Players.PlayerAdded:Connect(OnJoin)
-for(const Player of Players:GetPlayers()) task.spawn(OnJoin, Player)
+for(const [_, Player] of ipairs(Players:GetPlayers())) task.spawn(OnJoin, Player)
 
 Players.PlayerRemoving:Connect((Player) => {
     const UserId = Player.UserId

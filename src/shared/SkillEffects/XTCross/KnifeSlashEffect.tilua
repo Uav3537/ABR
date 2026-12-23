@@ -1,0 +1,68 @@
+import { IsViewer, TakeCamera } from "../../Effects/Cutscene"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { KNIFE_SLASH_CAMERA } from "./KnifeSlashCamera"
+import { CUT_TIME, HeldAt } from "./KnifeSlashTimeline"
+
+-- X-Event's KnifeSlash cutscene on every client: the one he caught floating up before him, and, for the
+-- two of them alone, the camera (KnifeSlashCamera), which goes on a little past the hit. The hit is the
+-- server's (server/Skills/XTCross/KnifeSlash), which calls this off (SkillCancel) once he is hit
+
+const RunService = game:GetService("RunService")
+
+const CAMERA_BIND = "XTCrossKnifeSlashCamera"
+const CAMERA_RATE = 60
+
+function CameraFrame(Index: number): { Offset: CFrame, Fov: number } {
+    const Row = KNIFE_SLASH_CAMERA[math.clamp(Index, 1, KNIFE_SLASH_CAMERA.length)]
+    return {
+        Offset: CFrame.new(Row[2], Row[3], Row[4], Row[5], Row[6], Row[7], Row[8], Row[9], Row[10], Row[11], Row[12], Row[13]),
+        Fov: Row[1],
+    }
+}
+
+-- At: where he is held, facing the one he caught, who is held at Held. Size: his scale over his own
+export function PlayKnifeSlash(Id: number, StartedAt: number, Caster: Model, Target: Model, At: CFrame, Held: CFrame, Size: number) {
+    const CasterRoot = Caster:FindFirstChild("HumanoidRootPart")
+    const TargetRoot = Target:FindFirstChild("HumanoidRootPart")
+    if(not CasterRoot or not CasterRoot:IsA("BasePart") or not TargetRoot or not TargetRoot:IsA("BasePart")) return
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    const CameraTime = KNIFE_SLASH_CAMERA.length / CAMERA_RATE
+
+    let ReleaseCamera: (() => void) | nil = nil
+    let Rising: RBXScriptConnection | nil = nil
+    const Stop = () => {
+        ClearCancel(Id)
+        Rising?:Disconnect()
+        ReleaseCamera?.()
+    }
+    OnCancel(Id, Stop)
+
+    Rising = RunService.RenderStepped:Connect(() => {
+        const Time = Now()
+        if(Time < CUT_TIME and TargetRoot.Parent ~= nil) {
+            TargetRoot.CFrame = HeldAt(Held, Size, Time)
+            return
+        }
+        Rising?:Disconnect()
+        if(not ReleaseCamera) Stop()
+    })
+
+    if(not IsViewer(Caster.Name, Target.Name)) return
+    ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+        const Time = math.max(Now(), 0)
+        if(Time >= CameraTime or CasterRoot.Parent == nil) {
+            Stop()
+            return
+        }
+        -- Let go after the hit, he may walk off: the camera goes with him, but doesn't turn with him
+        const From = Time < CUT_TIME ? At : At.Rotation + CasterRoot.Position
+        const Frame = 1 + Time * CAMERA_RATE
+        const Before = CameraFrame(math.floor(Frame))
+        const After = CameraFrame(math.floor(Frame) + 1)
+        const Offset = Before.Offset:Lerp(After.Offset, Frame % 1)
+        const Camera = workspace.CurrentCamera
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = From * (Offset.Rotation + Offset.Position * Size)
+        Camera.FieldOfView = Before.Fov + (After.Fov - Before.Fov) * (Frame % 1)
+    })
+}

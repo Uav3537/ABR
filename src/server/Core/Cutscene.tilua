@@ -1,5 +1,5 @@
 import { InstanceMap } from "../../shared/Common/InstanceMap"
-import { RuntimeFolders } from "../../shared/Common/Folders"
+import { MapParams } from "../../shared/Common/Folders"
 import { GetEntity, MarkChanged } from "./Entity"
 import { HoldStun } from "../Combat/Stun"
 import { HoldInvulnerable } from "../Combat/Invulnerable"
@@ -237,13 +237,23 @@ const GROUND_SEARCH = 50
 -- spot), or nil with none within GROUND_SEARCH. The entities and the skills' own parts are seen
 -- through; so is anything that doesn't collide, unless RespectCanCollide is false
 export function GroundHeight(Position: Vector3, Lift: number = 3, RespectCanCollide: boolean = true): number | nil {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
+    const Params = MapParams()
     Params.RespectCanCollide = RespectCanCollide
-    const Ignored: Instance[] = RuntimeFolders()
-    const Entities = workspace:FindFirstChild("Entities")
-    if(Entities) Ignored:push(Entities)
-    Params.FilterDescendantsInstances = Ignored
     const Hit = workspace:Raycast(Position + Vector3.new(0, Lift, 0), Vector3.new(0, -(GROUND_SEARCH + Lift), 0), Params)
     return Hit ? Hit.Position.Y : nil
+}
+
+-- How far under a spot the map is looked for, for a skill that stands on it
+const MAP_SEARCH = 200
+-- And from how far over it, so a spot right on the floor finds that floor
+const MAP_LIFT = 3
+
+-- The spot on workspace.Map straight under Position, or nil with none within MAP_SEARCH: a skill
+-- that stands on the ground doesn't come out there
+export function MapUnder(Position: Vector3): Vector3 | nil {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = [workspace:WaitForChild("Map")]
+    const Hit = workspace:Raycast(Position + Vector3.new(0, MAP_LIFT, 0), Vector3.new(0, -(MAP_SEARCH + MAP_LIFT), 0), Params)
+    return Hit?.Position
 }

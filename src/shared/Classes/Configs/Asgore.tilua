@@ -136,7 +136,8 @@ export const AsgoreConfig = {
             Knockback: {
                 Strength: 60,
                 AirTime: 0.5,
-                SlideDivide: 1.03
+                SlideDivide: 1.03,
+                CentreLanding: true
             }
         }
     },
@@ -152,8 +153,9 @@ export const AsgoreConfig = {
             Name: "Tridents",
             Skills: [
                 -- SpearThrow: the original's cooldown, from the press. Held 1 s, it throws by
-                -- itself, charged (server/Skills/Asgore/Tridents). Mana is a placeholder
-                { Cooldown: 26, Ult: 0, Holdable: true, HoldMax: 1, Mana: 7.5 },
+                -- itself, charged (server/Skills/Asgore/Tridents). Mana is a placeholder. AimTime: the
+                -- aim is followed until the spear leaves, a moment after the key is let go
+                { Cooldown: 26, Ult: 0, Holdable: true, HoldMax: 1, Mana: 7.5, AimTime: 1.1 },
                 -- SpearHits: the original's cooldown, from the press. Mana is a placeholder. No
                 -- aim: its card uses it at once (as SpearBlock, SpearCharge, SpearFireCharge)
                 { Cooldown: 33.5, Ult: 0, Holdable: false, Mana: 20, NoAim: true },
@@ -173,12 +175,13 @@ export const AsgoreConfig = {
         {
             Name: "Fire",
             Skills: [
-                -- FireGroup: used 3 times before its cooldown, as Sans's Bone Wall
-                { Cooldown: 20, Ult: 0, Holdable: false, Mana: 5, Uses: 3 },
+                -- FireGroup: used 3 times before its cooldown, as Sans's Bone Wall. AimTime: until
+                -- the last fireball sets off, 1.12 s in
+                { Cooldown: 20, Ult: 0, Holdable: false, Mana: 5, Uses: 3, AimTime: 1.2 },
                 -- FireCircle: the original's cooldown and Mana, from the press. Each ring after the
                 -- first adds to both (server/Skills/Asgore/Fire); held past the third, it
-                -- summons no more, so HoldMax is just past it
-                { Cooldown: 38, Ult: 0, Holdable: true, HoldMax: 1.5, Mana: 15 },
+                -- summons no more, so HoldMax is just past it. AimTime: until the third ring, 1.36 s in
+                { Cooldown: 38, Ult: 0, Holdable: true, HoldMax: 1.5, Mana: 15, AimTime: 1.4 },
                 -- Counter: the original's cooldown and Mana, from the press. No aim: its card
                 -- uses it at once
                 { Cooldown: 50, Ult: 0, Holdable: false, Mana: 7.5, NoAim: true },

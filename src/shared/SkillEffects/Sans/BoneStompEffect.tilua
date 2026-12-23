@@ -1,6 +1,7 @@
 import { MovesFolder } from "../../Common/Folders"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { AssetModels } from "../../Common/AssetFolders"
+import { Flat } from "../../Common/Math"
 
 -- Sans's Bone Stomp as each client sees it (server/Skills/Sans/BoneStomp). As the original
 -- (decompiled/SansBo5): the stomp bone shows over 0.15 s as it thrusts out Back Out, and goes
@@ -94,10 +95,10 @@ export function PlayFunnyBone(Id: number, Tip: Vector3, Way: Vector3, StartedAt:
     const Part = Template:Clone()
     Ready(Part)
     -- Its UpVector along Way, its LookVector leaning back from it, as the original's
-    let Flat = Vector3.new(Way.X, 0, Way.Z)
-    if(Flat.Magnitude < 1e-3) Flat = Vector3.new(0, 0, -1)
+    let Level = Flat(Way)
+    if(Level.Magnitude < 1e-3) Level = Vector3.new(0, 0, -1)
     const Up = Way.Unit
-    const Right = Flat.Unit:Cross(Vector3.yAxis).Unit
+    const Right = Level.Unit:Cross(Vector3.yAxis).Unit
     const Rotation = CFrame.fromMatrix(Vector3.zero, Right, Up)
     const Final = CFrame.new(Tip - Up * (Part.Size.Y / 2)) * Rotation
     const Shown = Part.Transparency < 1 ? Part.Transparency : 0

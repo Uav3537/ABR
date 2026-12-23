@@ -65,7 +65,7 @@ export function ShowDamage(Character: Model, Amount: number, Kind: DamageKind) {
     if(Grey ~= nil) {
         Label.Text = Grey
         Label.TextColor3 = Color3.fromRGB(86, 86, 86)
-        Label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+        Label.TextStrokeColor3 = Color3.new(0, 0, 0)
     } else if(Kind == "KR") {
         Label.Text = `-${Tenths(Amount)}`
         Label.TextColor3 = Color3.fromRGB(155, 0, 255)

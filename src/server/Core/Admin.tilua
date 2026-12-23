@@ -11,6 +11,7 @@ import { MoveByServer } from "../Movement/Movement"
 import { FireClient } from "./ClientSend"
 import { IsCreator, IsCreatorUserId, IsPrivateOwner, IsPrivateServer } from "./Creator"
 import { BanFromServer, UnbanFromServer } from "./ServerBans"
+import { RootOf } from "../../shared/Common/Instances"
 
 -- The command bar on the server (shared/Admin/Commands, client/CommandBar): who may use it, and
 -- what each command does. Every command is checked here, whoever sent it: one who may not use
@@ -113,14 +114,9 @@ function Ingame(Player: Player, Out: Output): IngameState | nil {
     return State
 }
 
-function RootOf(Player: Player): BasePart | nil {
-    const Root = Player.Character?:FindFirstChild("HumanoidRootPart")
-    return Root and Root:IsA("BasePart") ? Root : nil
-}
-
 -- Puts Player PUT_DISTANCE in front of Root, facing it, as the server puts a character itself
 function PutBy(Player: Player, State: IngameState, Root: BasePart) {
-    const Own = RootOf(Player)
+    const Own = RootOf(Player.Character)
     if(not Own) return
     const Place = (Root.CFrame * CFrame.new(0, 0, -PUT_DISTANCE)).Position
     const Goal = CFrame.lookAt(Place, Vector3.new(Root.Position.X, Place.Y, Root.Position.Z))
@@ -278,7 +274,7 @@ function ToMenu(Targets: Player[], Out: Output) {
 
 -- Each of Targets put by To
 function Teleport(Targets: Player[], To: Player, Out: Output) {
-    const Root = RootOf(To)
+    const Root = RootOf(To.Character)
     if(not Ingame(To, Out) or not Root) return
     let Moved = false
     for(const Target of Targets) {

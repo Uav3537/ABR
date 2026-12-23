@@ -1,4 +1,4 @@
-import { Smooth, Flat, FlatUnit } from "../../Common/Math"
+import { Smooth, Flat, FlatUnit, Clamp01 } from "../../Common/Math"
 
 -- GTFrisk's Hate3 (Hate, the third skill of phase 2, his second Ult), shared by the server
 -- (server/Skills/GTFrisk/Hate3), which moves everyone and hits, and every client
@@ -54,7 +54,7 @@ export const VORTEX_LIFE = MOVE_TIME + RISE_TIME + 0.2 + VORTEX_FADE
 
 -- How wide its outside is at Height over its foot
 export function RadiusAt(Height: number): number {
-    const A = math.clamp(Height / VORTEX_HEIGHT, 0, 1)
+    const A = Clamp01(Height / VORTEX_HEIGHT)
     -- Opening out faster toward the top, as a funnel
     return VORTEX_FOOT + (VORTEX_TOP - VORTEX_FOOT) * A ^ 1.6
 }
@@ -259,10 +259,10 @@ function PushedAt(Layout: Hate3Layout, Time: number): Vector3 {
         const U = Since / PUSH_BURST_TIME
         Gone = PUSH_BURST * (1 - (1 - U) ^ 2)
     } else {
-        const U = math.clamp((Since - PUSH_BURST_TIME) / (Times.PushEnd - Times.PushStart - PUSH_BURST_TIME), 0, 1)
+        const U = Clamp01((Since - PUSH_BURST_TIME) / (Times.PushEnd - Times.PushStart - PUSH_BURST_TIME))
         Gone = PUSH_BURST + (1 - PUSH_BURST) * U
     }
-    const Rise = 1 - (1 - math.clamp(Since / PUSH_BURST_TIME, 0, 1)) ^ 2
+    const Rise = 1 - (1 - Clamp01(Since / PUSH_BURST_TIME)) ^ 2
     return Layout.Land:Lerp(Layout.Slide, Gone) + UP * PUSH_HEIGHT * Rise
 }
 
@@ -291,7 +291,7 @@ export function TargetAt(Layout: Hate3Layout, Time: number): CFrame {
     const Dir = LayoutDir(Layout)
     const Apex = LayoutApex(Layout)
     if(Time <= Times.UpEnd) {
-        const U = math.clamp(Time / Times.UpEnd, 0, 1)
+        const U = Clamp01(Time / Times.UpEnd)
         return Facing(Layout.Launch:Lerp(Apex, 1 - (1 - U) * (1 - U)), -Dir, -Dir)
     }
     if(Time <= Times.KickHit) {
@@ -336,7 +336,7 @@ export function CasterAt(Layout: Hate3Layout, Time: number): CFrame {
     -- right side toward it as the heel lands, held there
     const Toward = FlatUnit(Apex - Kick, Dir)
     if(Time <= Times.TurnStart) {
-        const U = math.clamp((Time - Times.JumpEnd) / (Times.KickHit - Times.JumpEnd), 0, 1)
+        const U = Clamp01((Time - Times.JumpEnd) / (Times.KickHit - Times.JumpEnd))
         const Spin = -math.rad(270) * (U * U * (3 - 2 * U))
         const Face = CFrame.lookAt(Vector3.zero, Toward)
         return CFrame.new(Kick) * Face * CFrame.Angles(0, Spin, 0)
@@ -444,7 +444,7 @@ export function SlashAt(Layout: Hate3Layout, Index: number, Time: number): CFram
     const Up = math.rad(Spot.Lift)
     const Way = (Out * math.cos(Angle) + Side * math.sin(Angle)) * math.cos(Up) + Lift * math.sin(Up)
     const From = Goal + Way * (Radius + Spot.Out)
-    const U = math.clamp((Time - SLASH_LEAVE[Index]) / SLASH_TRAVEL, 0, 1)
+    const U = Clamp01((Time - SLASH_LEAVE[Index]) / SLASH_TRAVEL)
     const Position = From:Lerp(Goal, U ^ 2.6)
     return CFrame.lookAt(Position, Position + (Goal - From).Unit) * CFrame.Angles(0, 0, math.rad(Spot.Roll))
 }

@@ -1,13 +1,14 @@
-import { HAMMER_FLY, HammerHit, NAIL_SPOTS, NAIL_STUCK, PERSEVERANCE_TIMES } from "../UltTimeline"
-import { EffectsFolder } from "../../../Common/Folders"
-import { CHAIN_COLOR } from "../PerseveranceTether"
-import { ImpaleBurst, MapParams, Now, PartOf, Shake } from "./Common"
+import { HAMMER_FLY, HammerHit, NAIL_SPOTS, NAIL_STUCK, PERSEVERANCE_TIMES, SOULS, NAIL_LENGTH, NAIL_WIDTH, NAIL_HEAD, NAIL_HEAD_THICK, NAIL_COLOR } from "../UltTimeline"
+import { EffectsFolder, MapParams } from "../../../Common/Folders"
+import { CHAIN_COLOR } from "../PerseveranceChains"
+import { ImpaleBurst, Impact, Now, PartOf } from "./Common"
 import type { PerseveranceState, Playing } from "./Common"
+import { Clamp01 } from "../../../Common/Math"
 
 -- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Perseverance's
 -- part. The nails standing in the ground are the server's (server/Skills/Asgore/UltPerseverance) and
 -- its chains are drawn by every client from what the server makes (shared/SkillEffects/Asgore/
--- PerseveranceTether's bound chains). Here: the nails flying out of the caster's left hand to where
+-- PerseveranceChains' bound chains). Here: the nails flying out of the caster's left hand to where
 -- they stick, the hammers hurled down at them from the top of the leap, each a burst as it drives
 -- its nail in; and, for its two, the camera's shakes
 
@@ -15,12 +16,7 @@ import type { PerseveranceState, Playing } from "./Common"
 const NAIL_ARC = 4
 -- The flying nails are left where they stuck this long after, until the server's show there
 const NAIL_LINGER = 0.3
--- The look of a nail (as the server's) and of a hammer: a wooden handle and an iron head
-const NAIL_LENGTH = 2.6
-const NAIL_WIDTH = 0.3
-const NAIL_HEAD = 0.75
-const NAIL_HEAD_THICK = 0.18
-const NAIL_COLOR = Color3.fromRGB(70, 66, 74)
+-- The look of a hammer: a wooden handle and an iron head
 const HANDLE_LENGTH = 2.4
 const HANDLE_WIDTH = 0.25
 const HANDLE_COLOR = Color3.fromRGB(110, 72, 40)
@@ -115,7 +111,7 @@ export function StepPerseverance(Play: Playing) {
     if(Since >= Times.NailOut and Since < Times.NailLand + NAIL_LINGER) {
         const From = Perseverance.NailFrom ?? HandOf(Caster, "Left Arm") ?? Perseverance.Laid.Position
         Perseverance.NailFrom = From
-        const Alpha = math.clamp((Since - Times.NailOut) / (Times.NailLand - Times.NailOut), 0, 1)
+        const Alpha = Clamp01((Since - Times.NailOut) / (Times.NailLand - Times.NailOut))
         for(const [Index, Floor] of ipairs(Floors)) {
             const Stuck = Floor + Vector3.new(0, NAIL_STUCK - NAIL_LENGTH / 2, 0)
             const Arc = (A: number) => From:Lerp(Stuck, A) + Vector3.new(0, NAIL_ARC * 4 * A * (1 - A), 0)
@@ -154,7 +150,7 @@ export function StepPerseverance(Play: Playing) {
             Hammer = MakeHammer()
             Perseverance.Hammers[Index] = Hammer
         }
-        const Alpha = math.clamp((Since - Out) / HAMMER_FLY, 0, 1)
+        const Alpha = Clamp01((Since - Out) / HAMMER_FLY)
         const Head = Floor + Vector3.new(0, NAIL_STUCK + HAMMER_HEAD.Y / 2, 0)
         const At = From:Lerp(Head, Alpha)
         const Way = Head - From
@@ -174,14 +170,19 @@ export function StepPerseveranceView(Play: Playing) {
         return true
     }
     const Times = PERSEVERANCE_TIMES
-    if(Once("ViewBind", Times.Bind)) Shake(1.5, 0.3)
-    if(Once("ViewLay", Times.Lay)) Shake(2, 0.3)
-    if(Once("ViewNails", Times.NailLand)) Shake(2, 0.25)
+    if(Once("ViewBind", Times.Bind)) Impact(Play, 2, 0.3, 6)
+    if(Once("ViewLay", Times.Lay)) Impact(Play, 2.5, 0.3, 4)
+    if(Once("ViewNails", Times.NailLand)) Impact(Play, 2.5, 0.25, 5)
     const Count = Times.Hammers.length
     for(i = 1, Count) {
-        if(Once(`ViewHammer${i}`, HammerHit(i))) Shake(i == Count ? 5 : 2.5, i == Count ? 0.5 : 0.25)
+        if(not Once(`ViewHammer${i}`, HammerHit(i))) continue
+        if(i == Count) {
+            Impact(Play, 7, 0.6, 12, SOULS[7].Color)
+        } else {
+            Impact(Play, 2 + 0.7 * i, 0.25, 4 + i)
+        }
     }
-    if(Once("ViewLand", Times.Land)) Shake(2, 0.3)
+    if(Once("ViewLand", Times.Land)) Impact(Play, 2, 0.3, 3)
 }
 
 function DropNails(Perseverance: PerseveranceState) {

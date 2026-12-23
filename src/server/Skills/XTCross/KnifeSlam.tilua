@@ -1,0 +1,167 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { RISE_TIME, RiseAt } from "../../../shared/SkillEffects/XTCross/KnifeSlamTimeline"
+import { Damage } from "../../Combat/Damage"
+import { Knockback } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { HoldBody } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { FindInBall, FlatFacing } from "../XTFrisk/Catch"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+import { MapParams } from "../../../shared/Common/Folders"
+import { OWN_SCALE } from "./Scale"
+
+-- X-Event's KnifeSlam (Knives page's first skill), as the original's, seen live 2026-12-22
+-- (observed/XTCross/Knives1 and Knives1_Miss). His greatsword lit, he winds up, and at HIT_AT cuts up
+-- through one in the ball before him:
+--   missed, or taken by a block (which it breaks), he is left open until MISS_END;
+--   landed, the one hit is sent flying up ahead of him; he goes up after them, over where they will be,
+--   and at STRIKE_AT knocks them down into the ground, and is let go there to fall himself.
+-- The user's word on it: one only, and one with Dodge left is hit and sent flying all the same, both
+-- hits coming off their Dodge. Hit meanwhile, it is called off, and the one sent up just falls
+
+-- From the press, in seconds
+const HIT_AT = 0.702
+const MISS_END = 1.319
+const RISE_AT = 1.417
+const STRIKE_AT = 2.336
+-- The ball it hits in: its radius, centred this far before his root
+const RADIUS = 4
+const FORWARD = 4
+const SPEED = 1.1
+
+-- Seen: each of the two hits deals 2.571 on the 150 Defense dummy at his Attack 65
+const HIT_DAMAGE = 2.571 * 150 / 65
+const RISING: DamageInfo = { Damage: HIT_DAMAGE, KR: false, BreakBlock: true }
+const STRIKE: DamageInfo = { Damage: HIT_DAMAGE, KR: false, BreakBlock: true }
+
+-- Up: the original's Vel, half his facing and 0.7 up, straight ("Linear") for 1.544 s
+const UP_WAY = [0.5, 0.7]
+const UP: KnockbackInfo = { Strength: 60 * math.sqrt(0.5 ^ 2 + 0.7 ^ 2), AirTime: 1.544, SlideDivide: 1.03, CentreLanding: true }
+-- Down: half his facing and 2 down, straight until it meets the ground
+const DOWN_WAY = [0.5, -2]
+const DOWN: KnockbackInfo = { Strength: 60 * math.sqrt(0.5 ^ 2 + 2 ^ 2), AirTime: 2, SlideDivide: 1.03, CentreLanding: true }
+
+-- He goes to this far over and short of where the one sent up will be as its straight flight ends
+const OVER = 10.1
+const SHORT = 2.8
+-- Kept this far under a ceiling
+const CEILING_GAP = 4
+-- Struck down only from this near: seen 9 studs off. Further, something else has taken them away
+const STRIKE_REACH = 25
+
+export function KnifeSlam(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = XTCrossAnimation(Phase, "Knives", "KnifeSlam")
+    const StrikeAnim = XTCrossAnimation(Phase, "Knives", "KnifeSlamStrike")
+
+    const StartedAt = os.clock()
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const WaitFor = (At: number): boolean => WaitUnlessInterrupted(StartedAt + At - os.clock(), Watch) and not Gone()
+    const Finish = () => {
+        if(Anim) StopAnimations(Character, [Anim], 0.2)
+        -- Whole, the strike's plays on to its own end
+        if(StrikeAnim and Watch.Interrupted()) StopAnimations(Character, [StrikeAnim], 0.1)
+        if(Character.Parent ~= nil) FireAll("KnifeSlamGlow", Character, false)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", SPEED)
+    FireAll("KnifeSlamGlow", Character, true)
+    if(not WaitFor(HIT_AT)) {
+        Finish()
+        return
+    }
+
+    const Victim = FindInBall(Character, Root.CFrame, FORWARD * Size, RADIUS * Size, Context.Target)
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    const Landed = Victim and VictimRoot and VictimRoot:IsA("BasePart") and not Damage(Character, Victim, RISING).Blocked
+    if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or not Landed) {
+        if(Anim) StopAnimations(Character, [Anim], 0.2)
+        WaitFor(MISS_END)
+        Finish()
+        return
+    }
+
+    const HitSound = XTCrossSound(Phase, "Knives", "LmbHit")
+    const ShowHit = () => {
+        FireAll("KnifeSlamHit", Victim)
+        if(HitSound) PlaySound(HitSound, VictimRoot)
+    }
+    const Way = FlatFacing(Root)
+    const SlashSound = XTCrossSound(Phase, "Knives", "KnifeSlam")
+    if(SlashSound) PlaySound(SlashSound, VictimRoot)
+    ShowHit()
+    Knockback(Victim, Way.X * UP_WAY[1], UP_WAY[2], Way.Z * UP_WAY[1], UP)
+    const SentAt = os.clock()
+
+    if(not WaitFor(RISE_AT)) {
+        Finish()
+        return
+    }
+    const Lost = () => Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim)
+    -- Killed by the first hit, or gone: nothing to go up after
+    if(Lost()) {
+        Finish()
+        return
+    }
+
+    -- Where the flight takes them by its end, short of what is in the way
+    const Walls = MapParams()
+    const Flying = (Way * UP_WAY[1] + Vector3.new(0, UP_WAY[2], 0)).Unit * UP.Strength
+    let Rest = Flying * math.max(UP.AirTime - (os.clock() - SentAt), 0)
+    const Stopped = workspace:Raycast(VictimRoot.Position, Rest, Walls)
+    if(Stopped) Rest = Stopped.Position - VictimRoot.Position
+    const End = VictimRoot.Position + Rest
+    const Ceiling = workspace:Raycast(End, Vector3.new(0, OVER * Size + CEILING_GAP, 0), Walls)
+    const Up = Ceiling ? math.max(Ceiling.Position.Y - End.Y - CEILING_GAP, 0) : OVER * Size
+    const Goal = End - Way * SHORT * Size + Vector3.new(0, Up, 0)
+
+    const From = CFrame.lookAt(Root.Position, Root.Position + Way)
+    const Held = HoldBody(Character, Root)
+    const To = OpenTeleportGoal(Character, Root, CFrame.new(Goal) * From.Rotation).Position
+    const RiseFrom = workspace:GetServerTimeNow()
+    FireAll("KnifeSlamRise", Root, RiseFrom, From, To)
+    if(StrikeAnim) PlayAnimation(Character, StrikeAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    const LetGo = () => {
+        FireAll("KnifeSlamRiseStop", Root)
+        Held.Release()
+    }
+    Watch.OnInterrupt(LetGo)
+
+    let Whole = true
+    while(Whole) {
+        const Time = workspace:GetServerTimeNow() - RiseFrom
+        Root.CFrame = CFrame.new(RiseAt(From.Position, To, Time)) * From.Rotation
+        if(Time >= RISE_TIME) break
+        task.wait()
+        Whole = not Watch.Interrupted() and not Gone()
+    }
+    if(not Whole or not WaitFor(STRIKE_AT)) {
+        if(not Watch.Interrupted()) LetGo()
+        Finish()
+        return
+    }
+
+    if(not Lost() and (VictimRoot.Position - Root.Position).Magnitude <= STRIKE_REACH * Size) {
+        if(not Damage(Character, Victim, STRIKE).Blocked) {
+            ShowHit()
+            Knockback(Victim, Way.X * DOWN_WAY[1], DOWN_WAY[2], Way.Z * DOWN_WAY[1], DOWN)
+        }
+    }
+    LetGo()
+    Finish()
+}

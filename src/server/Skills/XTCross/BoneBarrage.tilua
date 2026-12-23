@@ -1,0 +1,81 @@
+import type { SkillContext } from "../Skills"
+import { FadeBone, FireBone } from "../Sans/Bone"
+import type { BoneSettings } from "../Sans/Bone"
+import { FollowAim } from "../Sans/Aim"
+import { Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { PlayAnimation } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+
+-- X-Event's BoneBarrage (Normal page's first skill), as the original's, seen live 2026-12-22
+-- (observed/XTCross/BoneBarrage): he points, and bones come out to his left, over him, one after
+-- another, and are thrown at his aim, followed as they go (the locked target, else the cursor). They
+-- fly, hit and are drawn as Sans's Bones are (server/Skills/Sans/Bone), only as his long bone
+
+-- The caster is stunned this long
+const CASTER_STUN = 1.065
+-- 31 bones, the first thrown BONES_FROM after the press and the last BONES_SPAN after it, evenly
+const BONE_COUNT = 31
+const BONES_FROM = 0.35
+const BONES_SPAN = 1.05
+-- Each grows into place over BONE.GrowTime and is thrown the moment it is there
+-- In the caster's root's space (X right, Y up, Z back): where each is thrown from. Seen: ahead 2.5 to
+-- behind 14.7, 2.2 to 11.7 to his left, 2.2 to 9.4 up
+const SPREAD_X = [-11.7, -2.2]
+const SPREAD_Y = [2.2, 9.4]
+const SPREAD_Z = [-2.5, 14.7]
+-- They appear at his root, ahead a little
+const APPEAR = CFrame.new(0, 0, -2.5)
+-- Seen: every bone hit for 0.2571 on the 150 Defense dummy at his Attack 65, which is this much Damage
+const BONE_DAMAGE = 0.2571 * 150 / 65
+
+const BONE: BoneSettings = {
+    GrowTime: 0.25,
+    HoldTime: 0,
+    -- Seen: 6 studs a step, 360 studs a second, gone a second after it is thrown
+    Speed: 360,
+    Lifetime: 1,
+    FadeTime: 0.1,
+    Damage: { Damage: BONE_DAMAGE, KR: false, TrueDamage: false, BreakBlock: false },
+    -- Seen: each hit plays a hurt animation and its sound; the next comes too soon for it to end
+    Stun: 0.3,
+    ShoveDodger: false,
+    Long: true,
+}
+
+export function BoneBarrage(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, CASTER_STUN, true)
+    const Anim = XTCrossAnimation(Context.Phase, "Normal", "BoneBarrage")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    const Spawn = XTCrossSound(Context.Phase, "Normal", "BoneBarrageSpawn")
+    if(Spawn) PlaySound(Spawn, Root)
+    const Throw = XTCrossSound(Context.Phase, "Normal", "BoneBarrageThrow")
+
+    -- Interrupted, it stops, and every bone out fades where it is
+    const Ids: number[] = []
+    Watch.OnInterrupt(() => {
+        for(const Id of Ids) FadeBone(Id)
+    })
+
+    const Spread = Random.new()
+    const StartedAt = os.clock()
+    for(i = 0, BONE_COUNT - 1) {
+        -- It is thrown at ThrowAt, so it starts growing GrowTime before
+        const ThrowAt = BONES_FROM + BONES_SPAN * i / (BONE_COUNT - 1)
+        if(not WaitUnlessInterrupted(math.max(ThrowAt - BONE.GrowTime - (os.clock() - StartedAt), 0), Watch)) break
+        if(Character.Parent == nil or Root.Parent == nil or IsDead(Character)) break
+        const Offset = CFrame.new(
+            Spread:NextNumber(SPREAD_X[1], SPREAD_X[2]),
+            Spread:NextNumber(SPREAD_Y[1], SPREAD_Y[2]),
+            Spread:NextNumber(SPREAD_Z[1], SPREAD_Z[2])
+        )
+        Ids:push(FireBone(Character, (Root.CFrame * APPEAR).Position, (Root.CFrame * Offset).Position, () => FollowAim(Context), BONE))
+        if(Throw) task.delay(BONE.GrowTime, PlaySound, Throw, Root)
+    }
+    task.delay(BONE.GrowTime + BONE.Lifetime, Watch.Stop)
+}

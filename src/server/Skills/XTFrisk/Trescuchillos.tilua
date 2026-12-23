@@ -4,10 +4,10 @@ import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
 import { BreakThrough } from "../../Combat/Block"
 import { Damage } from "../../Combat/Damage"
 import { IsInvulnerable } from "../../Combat/Invulnerable"
-import { FootDepth, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
 import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
 import { CanHit, IsDead } from "../../Core/Entity"
-import { GroundHeight, InCutscene } from "../../Core/Cutscene"
+import { InCutscene, MapUnder } from "../../Core/Cutscene"
 import { PlayAnimation, StopAnimations } from "../../Core/Animation"
 import { FireAll } from "../../Core/ClientSend"
 import { SendHitbox } from "../GTFrisk/FlyingSlash"
@@ -22,7 +22,8 @@ import { FlatFacing, OWN_SCALE } from "./Catch"
 -- hitting whoever is round it and throwing them back past him. Both go through everyone and the map.
 -- A block is broken by either, with no hit, and they are thrown all the same; one with Dodge left
 -- is thrown too. Hit before the slash leaves, he sends none; after, it all goes on without him,
--- unless he dies. Times, places, damage and throws are the original's, seen live
+-- unless he dies. It runs along the map under him, not used with none there (Skills'
+-- SkillChecks: ABR's own, the user's). Times, places, damage and throws are the original's, seen live
 -- (observed/XTFrisk/Trescuchillos and its _Miss, _Block, _BlockSide). Drawn by every client
 -- (shared/SkillEffects/XTFrisk/TrescuchillosEffect)
 
@@ -44,11 +45,11 @@ const SLASH_THROW: KnockbackInfo = { Strength: 18, AirTime: 0.53, SlideDivide: 1
 -- 0.24 to 0.3 s, then State 1.03
 const BLAST_BACK = 1.25
 const BLAST_UP = 1
-const BLAST_THROW: KnockbackInfo = { Strength: math.sqrt(BLAST_BACK ^ 2 + BLAST_UP ^ 2) * 60, AirTime: 0.29, SlideDivide: 1.03 }
+const BLAST_THROW: KnockbackInfo = { Strength: math.sqrt(BLAST_BACK ^ 2 + BLAST_UP ^ 2) * 60, AirTime: 0.29, SlideDivide: 1.03, CentreLanding: true }
 
 -- Victim hit with Info and thrown along To; its block broken in place of the hit, if it has one
 -- that can be (an unbreakable one takes it all)
-function Strike(Attacker: Model, Victim: Model, Info: DamageInfo, To: Vector3, Throw: KnockbackInfo) {
+export function Strike(Attacker: Model, Victim: Model, Info: DamageInfo, To: Vector3, Throw: KnockbackInfo) {
     if(IsDead(Attacker) or IsInvulnerable(Victim) or InCutscene(Victim)) return
     if(BreakThrough(Victim) ~= "Broken") {
         const Result = Damage(Attacker, Victim, Info)
@@ -58,19 +59,26 @@ function Strike(Attacker: Model, Victim: Model, Info: DamageInfo, To: Vector3, T
     Knockback(Victim, To.X, To.Y, To.Z, Throw)
 }
 
--- Everyone in the cylinder along the line from Floor (the ground under him, facing along it), once each
 function Blast(Attacker: Model, Floor: CFrame, Size: number) {
+    const To = Vector3.new(0, BLAST_UP, 0) - Floor.LookVector * BLAST_BACK
+    for(const Victim of FindAlongLine(Attacker, Floor, LINE_FROM * Size, LENGTH * Size, BLAST_RADIUS * Size)) {
+        Strike(Attacker, Victim, BLAST_HIT, To, BLAST_THROW)
+    }
+}
+
+-- Everyone in the cylinder lying along the line from Floor (the ground under him, facing along it), its
+-- middle on the ground, from From to Length further (X-Event's Scream too)
+export function FindAlongLine(Attacker: Model, Floor: CFrame, From: number, Length: number, Radius: number): Model[] {
+    const Found: Model[] = []
     const Targets = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
-    if(Targets.length == 0) return
+    if(Targets.length == 0) return Found
     const Params = OverlapParams.new()
     Params.FilterType = Enum.RaycastFilterType.Include
     Params.FilterDescendantsInstances = Targets
-    const Radius = BLAST_RADIUS * Size
     const Way = Floor.LookVector
-    const Middle = Floor * CFrame.new(0, 0, -(LINE_FROM + LENGTH / 2) * Size)
-    const To = Vector3.new(0, BLAST_UP, 0) - Way * BLAST_BACK
+    const Middle = Floor * CFrame.new(0, 0, -(From + Length / 2))
     const Hit: { [Model]: boolean } = {}
-    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Middle, Vector3.new(Radius * 2, Radius * 2, LENGTH * Size), Params))) {
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Middle, Vector3.new(Radius * 2, Radius * 2, Length), Params))) {
         const Victim = GetEntityOf(Part)
         if(not Victim or Hit[Victim]) continue
         -- In the box, but past the cylinder's round side
@@ -78,8 +86,9 @@ function Blast(Attacker: Model, Floor: CFrame, Size: number) {
         const Out = Off - Way * Off:Dot(Way)
         if(Out.Magnitude - math.min(Part.Size.X, Part.Size.Y, Part.Size.Z) / 2 > Radius) continue
         Hit[Victim] = true
-        Strike(Attacker, Victim, BLAST_HIT, To, BLAST_THROW)
+        Found:push(Victim)
     }
+    return Found
 }
 
 export function Trescuchillos(Context: SkillContext) {
@@ -109,9 +118,13 @@ export function Trescuchillos(Context: SkillContext) {
     }
 
     const Way = FlatFacing(Root)
-    const At = Root.Position
-    const Ground = GroundHeight(At) ?? At.Y - FootDepth(Character, Root)
-    const Under = Vector3.new(At.X, Ground, At.Z)
+    const Under = MapUnder(Root.Position)
+    -- Moved off the map since the press
+    if(not Under) {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        Finish()
+        return
+    }
     const Floor = CFrame.lookAt(Under, Under + Way)
     const StartedAt = workspace:GetServerTimeNow()
     FireAll("Trescuchillos", Floor, StartedAt, Size, Phase)

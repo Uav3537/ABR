@@ -1,0 +1,157 @@
+import type { SkillContext } from "../Skills"
+import type { BoneSettings } from "../Sans/Bone"
+import type { XBeamHits } from "./XBeam"
+import { ClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import { CorruptionTimeline as Timeline, FriendHeight } from "../../../shared/SkillEffects/XTCross/CorruptionTimeline"
+import { CorruptionBlasterTimeline as Blaster } from "../../../shared/SkillEffects/XTCross/XBlasterTimeline"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { GroundHeight } from "../../Core/Cutscene"
+import { IsDead } from "../../Core/Entity"
+import { GetFriendStandIn } from "../../Core/StandIn"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FadeBone, FireBone } from "../Sans/Bone"
+import { FlatFacing } from "../XTFrisk/Catch"
+import { FireXBeam } from "./XBeam"
+import { XTCrossSound } from "./Animations"
+import { OWN_SCALE } from "./Scale"
+
+-- X-Event's Corruption (phase 2, Overwrite page's second skill), as the original's, seen live 2026-12-23
+-- (observed/XTCross/Corruption): his friend (server/Core/StandIn) drops in on his right and throws a
+-- stream of bones, and a Blaster comes out on his left and fires once they are out. Both go where he
+-- aimed at the press, whatever he aims at after. Everyone in the way is hit: the bones and the beam are
+-- stopped by a block, pull one out of a knockback, and stun one with Dodge left as anyone else.
+-- The original has a second friend standing under the Blaster, left out here: the user's description
+-- has the one alone. The user's word too: he is hit, and all of it is called off
+
+-- The original's friend was at scale 1, its root this far off the ground
+const FRIEND_ROOT = 3
+
+const LINE = "[Act] = [Control_Players]"
+const CASTER_STUN = 2.234
+
+-- One bone a frame at 60 a second, from this far behind the friend's root
+const BONE_COUNT = 35
+const BONES_FROM = 0.118
+const BONES_SPAN = 0.578
+const BONE_BACK = 2.5
+-- Each is thrown at a point of its own in the cube this far each way round the aim
+const SPREAD = 4
+
+-- Seen: 0.6 and 0.9 on the 150 Defense dummy at his Attack 80
+const BONE_DAMAGE = 0.6 * 150 / 80
+const BEAM_DAMAGE = 0.9 * 150 / 80
+-- One with Dodge left was free 0.76 s after the last hit; no one was seen getting free between two (0.6 s)
+const HIT_STUN = 0.75
+
+const BONE: BoneSettings = {
+    GrowTime: 0,
+    HoldTime: 0,
+    -- 3.5 studs a frame, gone a second on, faded over the last quarter
+    Speed: 210,
+    Lifetime: 1,
+    FadeTime: 0.25,
+    Damage: { Damage: BONE_DAMAGE, KR: false, TrueDamage: false, BreakBlock: false },
+    Stun: HIT_STUN,
+    ShoveDodger: false,
+    Long: true,
+    HoldsAll: true,
+    Chips: true,
+}
+
+-- The Blaster, from his root as the friend's place is, and when it appears
+const BLASTER_PLACE = [-18, 8.2, -5]
+const BLASTER_AT = 0.222
+-- Eight hits, then whoever is left in it sent flying
+const BEAM: XBeamHits = { Time: 1.082, First: 0.134, Interval: 0.1335, Steady: true, Damage: BEAM_DAMAGE, Stun: HIT_STUN }
+
+export function Corruption(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Aim = Context.Aim
+    const Size = Character:GetScale() / OWN_SCALE
+
+    const Watch = WatchInterrupt(Character)
+    const ReleaseCaster = HoldStun(Character, true)
+    Watch.OnInterrupt(ReleaseCaster)
+    const StandIn = GetFriendStandIn(Context.Player, Size)
+    const Gone = () => Watch.Interrupted() or Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    if(Gone()) {
+        ReleaseCaster()
+        Watch.Stop()
+        return
+    }
+
+    const StartedAt = os.clock()
+    const Elapsed = () => os.clock() - StartedAt
+    const WaitFor = (At: number): boolean => WaitUnlessInterrupted(math.max(At - Elapsed(), 0), Watch) and not Gone()
+    task.delay(CASTER_STUN, ReleaseCaster)
+
+    const Facing = CFrame.lookAt(Root.Position, Root.Position + FlatFacing(Root))
+    const Place = (At: readonly number[]) => Facing * CFrame.new(At[1] * Size, At[2] * Size, At[3] * Size)
+    const FriendFrom = Place(Timeline.FriendAt)
+    const Floor = GroundHeight(FriendFrom.Position)
+    const Ground = Floor ~= nil ? Floor + FRIEND_ROOT * Size : Root.Position.Y
+
+    -- All of it out in the world, for the call off
+    const Ids: number[] = []
+    const Bones: number[] = []
+    let Out = true
+    const CallOff = () => {
+        if(not Out) return
+        Out = false
+        for(const Id of Ids) CancelEffect(Id)
+        for(const Id of Bones) FadeBone(Id)
+    }
+    Watch.OnInterrupt(CallOff)
+
+    const FriendId = NewEffectId()
+    Ids:push(FriendId)
+    FireAll("XTCrossOverwriteSay", Character, LINE)
+    FireAll("CorruptionFriend", FriendId, workspace:GetServerTimeNow(), StandIn ? StandIn.Name : "", Size, FriendFrom, Ground, Phase)
+
+    const Throw = XTCrossSound(Phase, "Normal", "BoneBarrageThrow")
+    const Hit = FindPath(ClassFolder("Sounds", "Sans"), "Bones/BoneHit")
+    const Settings: BoneSettings = Hit and Hit:IsA("Sound") ? { ...BONE, HitSound: Hit } : BONE
+    task.spawn(() => {
+        const Rng = Random.new()
+        const Off = () => Rng:NextNumber(-SPREAD, SPREAD) * Size
+        for(i = 0, BONE_COUNT - 1) {
+            const At = BONES_FROM + BONES_SPAN * i / (BONE_COUNT - 1)
+            if(At > Elapsed() and not WaitFor(At)) return
+            if(Gone()) return
+            const Height = FriendHeight(FriendFrom.Position.Y, Ground, Elapsed())
+            const Friend = FriendFrom + Vector3.new(0, Height - FriendFrom.Position.Y, 0)
+            const From = (Friend * CFrame.new(0, 0, BONE_BACK * Size)).Position
+            const Toward = Aim + Vector3.new(Off(), Off(), Off())
+            Bones:push(FireBone(Character, From, From, () => Toward, Settings))
+            if(Throw) PlaySound(Throw, Friend.Position)
+        }
+    })
+
+    const Finish = () => {
+        if(Gone()) CallOff()
+        ReleaseCaster()
+        Watch.Stop()
+    }
+    if(not WaitFor(BLASTER_AT)) {
+        Finish()
+        return
+    }
+    const Spot = Place(BLASTER_PLACE).Position
+    const Face = (Aim - Spot).Magnitude > 1e-3 ? CFrame.lookAt(Spot, Aim) : CFrame.new(Spot) * Facing.Rotation
+    const Length = BeamLength((Face * CFrame.new(0, 0, -Blaster.BeamStart)).Position, Face.LookVector, Blaster.MaxLength)
+    const BlasterId = NewEffectId()
+    Ids:push(BlasterId)
+    FireAll("XBlaster", BlasterId, Face, workspace:GetServerTimeNow(), Length, "Corruption")
+    if(not WaitFor(BLASTER_AT + Blaster.ChargeTime)) {
+        Finish()
+        return
+    }
+    FireXBeam(Character, Face, Length, Blaster, BEAM, Watch)
+    Finish()
+}

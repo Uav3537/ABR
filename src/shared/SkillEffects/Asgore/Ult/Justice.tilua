@@ -2,8 +2,9 @@ import { JUSTICE_SHOTS, JUSTICE_TIMES, JusticeRate, JusticeShotAt, SOULS } from 
 import { EffectsFolder } from "../../../Common/Folders"
 import { PlaySound } from "../../../Common/Sound"
 import { Assets } from "../../../Common/AssetFolders"
-import { SLOW_SATURATION, SLOW_CONTRAST, FindSound, Now, RootOf, PartOf, Conceal, Reveal, FadeGloves, Shake } from "./Common"
+import { SLOW_SATURATION, SLOW_CONTRAST, FindSound, Now, PartOf, Conceal, Reveal, FadeGloves, Impact, Shake } from "./Common"
 import type { JusticeState, Playing, Shot } from "./Common"
+import { RootOf } from "../../../Common/Instances"
 
 -- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Justice's part
 
@@ -307,8 +308,8 @@ export function StepJusticeView(Play: Playing) {
     for(i = 1, JUSTICE_SHOTS) {
         if(Once(`ViewShot${i}`, JUSTICE_TIMES.Shoot + JusticeShotAt(i))) Shake(0.8, 0.15)
     }
-    if(Once("ViewBurst", JUSTICE_TIMES.Burst)) Shake(5, 0.6)
-    if(Once("ViewSpear", JUSTICE_TIMES.Throw + JUSTICE_TIMES.ThrowOut + 0.06)) Shake(4, 0.5)
+    if(Once("ViewBurst", JUSTICE_TIMES.Burst)) Impact(Play, 6, 0.6, 10, SOULS[3].Color)
+    if(Once("ViewSpear", JUSTICE_TIMES.Throw + JUSTICE_TIMES.ThrowOut + 0.06)) Impact(Play, 5, 0.5, 8)
 }
 
 -- Everything of Justice put back or taken away, however it ended

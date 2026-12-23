@@ -2,6 +2,7 @@ import { DefaultLayout, DefaultSettings, MAX_BUTTON_SIZE, MAX_FRIEND_ID, MIN_BUT
 import type { MobileLayout, PlayerSettings } from "../../shared/State/SettingsState"
 import { FireClient } from "./ClientSend"
 import { MakeFriendStandIn } from "./StandIn"
+import { Clamp01 } from "../../shared/Common/Math"
 
 -- Each player's settings (client/Settings), kept for good in a DataStore, one key per player
 -- (their UserId). Read as they join and sent to their client (Settings); written when the client
@@ -43,7 +44,7 @@ const SentSince: { [number]: boolean } = {}
 -- One volume as stored: a number from 0 to 1, or the default
 function Volume(Value: any, Default: number): number {
     if(typeof Value ~= "number" or Value ~= Value) return Default
-    return math.clamp(Value, 0, 1)
+    return Clamp01(Value)
 }
 
 -- One on/off as stored: a boolean, or the default (settings saved before it was there)
@@ -142,7 +143,7 @@ function Read(Player: Player): PlayerSettings | nil {
     for(Try = 1, READ_TRIES) {
         const Result = pcall(() => Store:GetAsync(`${UserId}`))
         if(Result.success) {
-            const [Value] = Result.data
+            const { Value } = Result.data
             if(Value == nil or Player.Parent == nil or SentSince[UserId]) return nil
             const Loaded = FromStore(Value)
             FireClient(Player, "Settings", Loaded)
@@ -162,7 +163,7 @@ function OnJoin(Player: Player) {
 }
 
 Players.PlayerAdded:Connect(OnJoin)
-for(const Player of Players:GetPlayers()) task.spawn(OnJoin, Player)
+for(const [_, Player] of ipairs(Players:GetPlayers())) task.spawn(OnJoin, Player)
 
 Players.PlayerRemoving:Connect((Player) => {
     SentSince[Player.UserId] = nil

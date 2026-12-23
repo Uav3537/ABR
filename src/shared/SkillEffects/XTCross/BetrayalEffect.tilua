@@ -1,0 +1,179 @@
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { GetConfig } from "../../Classes/ClassConfig"
+import { AnimatorOf, CloneStandIn, CloseScreen, IsViewer, OpenScreen, PlayEncounter, SetBlack, TakeCamera } from "../../Effects/Cutscene"
+import type { CutsceneScreen } from "../../Effects/Cutscene"
+import { SayOver } from "../../Effects/Speech"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { BetrayalTimes as Times, CASTER_LINE, HALL_AMBIENT, HALL_COLOR, HallParts, NEAR_FOV, STAB_BURST, VICTIM_COLOR, WIDE_FOV } from "./BetrayalTimeline"
+
+-- X-Event's Betrayal as each client sees it (server/Skills/XTCross/Betrayal), as the original's
+-- (observed/XTCross/Betrayal): its own copy of the Judgement Hall (Assets.Models.XTCross.JudgementHall)
+-- where the server put it, the bone's stab, the victim's friend stand-in (server/Core/StandIn, R6)
+-- praying across from him, and the two lines. Its two viewers also get the original's screen: the
+-- black blinking, the hall's light, its music, and the camera far off and going on, then close.
+-- Called off or skipped (SkillCancel), all of it is gone at once
+
+const Lighting = game:GetService("Lighting")
+const SoundService = game:GetService("SoundService")
+
+const BIND = "XTCrossBetrayal"
+const STAND_IN_WAIT = 2
+-- The original's camera tween toward Campart2, linear
+const PAN_TIME = 5
+
+export function PlayBetrayal(Id: number, StartedAt: number, Caster: string, Target: string, CasterCharacter: Model | nil, TargetCharacter: Model | nil, HallAt: CFrame, FriendName: string, VictimLine: string, Phase: number) {
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("JudgementHall") as Model | nil
+    if(not Template) return
+    const Viewer = IsViewer(Caster, Target)
+    const Elapsed = () => workspace:GetServerTimeNow() - StartedAt
+
+    let Done = false
+    const Cleanups: (() => void)[] = []
+    const Stop = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        for(const Cleanup of Cleanups) Cleanup()
+    }
+    OnCancel(Id, Stop)
+    const At = (T: number, Run: () => void) => {
+        task.delay(math.max(T - Elapsed(), 0), () => {
+            if(not Done) Run()
+        })
+    }
+
+    const Hall = Template:Clone()
+    Hall:PivotTo(HallAt)
+    Hall.Parent = EffectsFolder
+    Cleanups:push(() => Hall:Destroy())
+    const PartAt = (Name: string): CFrame => {
+        const Found = Hall:FindFirstChild(Name)
+        return Found and Found:IsA("BasePart") ? Found.CFrame : HallAt
+    }
+
+    At(Times.Stab, () => {
+        const Bone = Hall:FindFirstChild(HallParts.Victim)
+        const Stab = Bone?:FindFirstChild("Stab")
+        if(Stab and Stab:IsA("Sound")) Stab:Play()
+        const Burst = Bone?:FindFirstChildWhichIsA("ParticleEmitter", true)
+        if(Burst) Burst:Emit(STAB_BURST)
+    })
+
+    let Friend: Model | nil = nil
+    Cleanups:push(() => Friend?:Destroy())
+    At(Times.Hit, () => {
+        task.spawn(() => {
+            const Model = CloneStandIn(FriendName, 1, PartAt(HallParts.Friend), STAND_IN_WAIT, () => Done or Elapsed() > Times.FriendGone)
+            if(not Model) return
+            if(Done or Elapsed() > Times.FriendGone) {
+                Model:Destroy()
+                return
+            }
+            Model.Parent = EffectsFolder
+            Friend = Model
+            const Anim = FindPath(FindClassFolder("Animations", "XTCross", Phase), "Overwrite/BetrayalFriend")
+            const Animator = AnimatorOf(Model)
+            if(Anim and Anim:IsA("Animation") and Animator) {
+                const Track = Animator:LoadAnimation(Anim)
+                Track.Priority = Enum.AnimationPriority.Action
+                Track.Looped = false
+                Track:Play(0)
+                Track.TimePosition = math.max(Elapsed() - Times.Hit, 0)
+            }
+        })
+    })
+    At(Times.FriendGone, () => {
+        Friend?:Destroy()
+        Friend = nil
+    })
+
+    At(Times.CasterLine, () => {
+        const Chat = GetConfig("XTCross", Phase)?.Chat
+        if(CasterCharacter and CasterCharacter.Parent ~= nil and Chat) SayOver(CasterCharacter, `${CASTER_LINE} ${Target}`, Chat.Color, Chat.Sound)
+    })
+    At(Times.VictimLine, () => {
+        const Blip = FindPath(FindClassFolder("Sounds", "XTCross", Phase), "Overwrite/BetrayalVictimSay")
+        if(TargetCharacter and TargetCharacter.Parent ~= nil) SayOver(TargetCharacter, VictimLine, VICTIM_COLOR, Blip and Blip:IsA("Sound") ? Blip : nil)
+    })
+
+    At(Times.End, Stop)
+    if(not Viewer) return
+
+    let Screen: CutsceneScreen | nil = nil
+    const Black = (On: boolean) => {
+        if(not Screen) {
+            Screen = OpenScreen(false)
+            if(not Screen) return
+            for(const Item of Screen.Bars) Item.Bar.Visible = false
+        }
+        SetBlack(Screen, On)
+    }
+    const Blink = (Time: number) => {
+        PlayEncounter()
+        Black(true)
+        task.delay(Time, () => {
+            if(not Done) Black(false)
+        })
+    }
+    Cleanups:push(() => CloseScreen(Screen))
+    for(const T of Times.Blinks) At(T, () => Blink(Times.BlinkTime))
+
+    let ReturnCamera: (() => void) | nil = nil
+    let Ambient: Color3 | nil = nil
+    let Correction: ColorCorrectionEffect | nil = nil
+    At(Times.Black, () => {
+        Blink(Times.BlackTime)
+        Ambient = Lighting.Ambient
+        Lighting.Ambient = HALL_AMBIENT
+        const Made = Instance.new("ColorCorrectionEffect")
+        Made.Name = BIND
+        Made.Brightness = HALL_COLOR.Brightness
+        Made.Contrast = HALL_COLOR.Contrast
+        Made.Saturation = HALL_COLOR.Saturation
+        Made.TintColor = HALL_COLOR.TintColor
+        Made.Parent = Lighting
+        Correction = Made
+
+        const Wide = PartAt(HallParts.Wide)
+        const WideTo = PartAt(HallParts.WideTo)
+        const Near = PartAt(HallParts.Near)
+        ReturnCamera = TakeCamera(BIND, () => {
+            const Camera = workspace.CurrentCamera
+            const T = Elapsed()
+            Camera.CameraType = Enum.CameraType.Scriptable
+            if(T < Times.Close) {
+                Camera.CFrame = Wide:Lerp(WideTo, math.clamp((T - Times.Pan) / PAN_TIME, 0, 1))
+                Camera.FieldOfView = WIDE_FOV
+            } else {
+                Camera.CFrame = Near
+                Camera.FieldOfView = NEAR_FOV
+            }
+        })
+    })
+    Cleanups:push(() => {
+        ReturnCamera?.()
+        if(Ambient) Lighting.Ambient = Ambient
+        Correction?:Destroy()
+    })
+
+    At(Times.Pan, () => {
+        const Template = FindPath(FindClassFolder("Sounds", "XTCross", Phase), "Overwrite/BetrayalMusic")
+        if(not Template or not Template:IsA("Sound")) return
+        const Music = Template:Clone()
+        Music.Parent = SoundService
+        Music.TimePosition = Times.MusicFrom + math.max(Elapsed() - Times.Pan, 0)
+        Music:Play()
+        Cleanups:push(() => Music:Destroy())
+    })
+
+    -- The end's blink, over the camera going back: its own screen, as Stop closes the cutscene's.
+    -- Not when called off
+    At(Times.End - 1e-3, () => {
+        PlayEncounter()
+        const Over = OpenScreen(true)
+        if(not Over) return
+        for(const Item of Over.Bars) Item.Bar.Visible = false
+        task.delay(Times.EndBlink, () => CloseScreen(Over))
+    })
+}

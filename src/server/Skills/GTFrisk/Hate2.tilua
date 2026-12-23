@@ -8,10 +8,11 @@ import { InCutscene } from "../../Core/Cutscene"
 import { PlayAnimation, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
 import { OpenTeleportGoal } from "../../Movement/Movement"
-import { LiveAim } from "../Sans/Aim"
+import { FollowAim } from "../Sans/Aim"
 import { ShowHeldWeapon, ThrowSpear } from "../Asgore/Spear"
 import type { SpearSettings } from "../Asgore/Spear"
 import { GTFriskAnimation, GTFriskSound } from "./Animations"
+import { Flat } from "../../../shared/Common/Math"
 
 -- GTFrisk's Hate2 (Hate, the second skill of phase 2), a thrown sword. The caster, held where it
 -- stands, raises the sword in the right hand and THROW_AT after the press throws it overhand at
@@ -112,8 +113,8 @@ export function Hate2(Context: SkillContext) {
         const TeleWatch = WatchInterrupt(Character)
         TeleWatch.OnInterrupt(ReleaseTele)
         const Look = VictimRoot.CFrame.LookVector
-        const Flat = Vector3.new(Look.X, 0, Look.Z)
-        const Way = Flat.Magnitude > 1e-3 ? Flat.Unit : Vector3.new(0, 0, -1)
+        const Level = Flat(Look)
+        const Way = Level.Magnitude > 1e-3 ? Level.Unit : Vector3.new(0, 0, -1)
         const Place = VictimRoot.Position - Way * BEHIND * Victim:GetScale()
         const Goal = OpenTeleportGoal(Character, Root, CFrame.lookAt(Place, Place + Way))
         Context.MoveTo(Goal)
@@ -129,7 +130,7 @@ export function Hate2(Context: SkillContext) {
 
     -- From the right hand, at the aim as it is now
     const From = (Root.CFrame * CFrame.new(1, 1.5, -1)).Position
-    const Toward = LiveAim(Context)
+    const Toward = FollowAim(Context)
     ThrowSpear(Character, From, Toward - From, SWORD, (Victim) => {
         if(Struck) return true
         const Result = Damage(Character, Victim, HIT)

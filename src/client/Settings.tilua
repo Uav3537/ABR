@@ -1,11 +1,13 @@
 import { bridge } from "bridge"
-import { FindPart, FindTemplate, GetHud, HasParts } from "./Hud"
+import { FindTemplate, GetHud, HasParts } from "./Hud"
 import { CopySettings, DefaultSettings, MAX_FRIEND_ID, SameSettings, SetMobileSettings } from "../shared/State/SettingsState"
 import type { PlayerSettings } from "../shared/State/SettingsState"
 import { OpenMobileLayoutEditor } from "./MobileLayoutEditor"
 import type { ServerSend } from "../shared/Network/ServerSend"
 import { SetFovEnabled } from "../shared/Camera/Fov"
 import { SetShakeEnabled } from "../shared/Camera/CameraShaker"
+import { FindPart } from "../shared/Common/Instances"
+import { Clamp01 } from "../shared/Common/Math"
 
 -- The settings: the Bar's Settings button (client/Hud) opens a see-through panel in the middle
 -- of the screen, with a slider for each of SLIDERS, from 0 to 1, shown as 0 to 100, then a
@@ -161,7 +163,7 @@ function MakeSlider(Parts: SettingsParts, Key: SliderKey, Label: string, Order: 
     const SetFrom = (X: number) => {
         const Width = Track.AbsoluteSize.X
         if(Width <= 0) return
-        Values[Key] = math.clamp((X - Track.AbsolutePosition.X) / Width, 0, 1)
+        Values[Key] = Clamp01((X - Track.AbsolutePosition.X) / Width)
         ApplyVolume()
         Draw()
     }

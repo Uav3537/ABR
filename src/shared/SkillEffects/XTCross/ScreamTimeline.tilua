@@ -1,0 +1,10 @@
+-- X-Event's Scream (phase 2, Normal page's fifth skill), what both sides go by: server/Skills/XTCross/
+-- Scream for its hit, ScreamEffect for its look. Seconds are from the line leaving him, lengths studs at
+-- his own size, from where he stands then, on the ground. The original's, seen live (observed/XTCross/Scream)
+
+-- The line on the ground: from this far before him, and how long
+export const LINE_FROM = 3
+export const LENGTH = 400
+-- What runs along it goes the whole of it in FRONT_TIME, and it goes up at BLAST_AT
+export const FRONT_TIME = 0.5
+export const BLAST_AT = 0.513

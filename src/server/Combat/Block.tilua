@@ -10,6 +10,7 @@ import { FireAll, FireClient } from "../Core/ClientSend"
 import { AssetModels } from "../../shared/Common/AssetFolders"
 import { IsKnockbackImmune } from "./KnockbackImmune"
 import { DismissHands } from "../Skills/GTGaster/Hands"
+import { Flat } from "../../shared/Common/Math"
 
 -- Who is blocking, on the server alone: a player's character while its block key is down
 -- (server/Handler's Input), never a dummy. Every hit asks here first (server/Combat/Damage): a
@@ -136,8 +137,8 @@ function WayBetween(Attacker: Model, Victim: Model): Vector3 | nil {
     const From = Attacker:FindFirstChild("HumanoidRootPart")
     const Root = Victim:FindFirstChild("HumanoidRootPart")
     if(not From or not From:IsA("BasePart") or not Root or not Root:IsA("BasePart")) return nil
-    let Way = Vector3.new(Root.Position.X - From.Position.X, 0, Root.Position.Z - From.Position.Z)
-    if(Way.Magnitude < 1e-3) Way = Vector3.new(From.CFrame.LookVector.X, 0, From.CFrame.LookVector.Z)
+    let Way = Flat(Root.Position - From.Position)
+    if(Way.Magnitude < 1e-3) Way = Flat(From.CFrame.LookVector)
     if(Way.Magnitude < 1e-3) return nil
     return Way.Unit
 }

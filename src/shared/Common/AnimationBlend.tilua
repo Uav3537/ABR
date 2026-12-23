@@ -9,12 +9,17 @@
 -- nothing over the same fade it comes in with, so the weights add up as the original's do. Those
 -- go on playing (their time runs on, they end by themselves), only unseen
 
+-- Tracks played beside the others (Effects/Animations' Beside flag), left alone by PlayOver. For a
+-- pose of a few joints (XTFrisk's hand held over its button): fading it out would drop it for
+-- good after the first swing, and it fading a swing out hid the whole swing for one hand
+export const Beside: { [AnimationTrack]: boolean } = setmetatable({}, { __mode: "k" }) as any
+
 -- Track, on Animator, played over everything else of its priority, fading in over Fade at
 -- Weight and Speed
 export function PlayOver(Animator: Animator, Track: AnimationTrack, Fade: number = 0.1, Weight: number = 1, Speed: number = 1) {
     const Priority = Track.Priority
     for(const [_, Other] of ipairs(Animator:GetPlayingAnimationTracks())) {
-        if(Other ~= Track and Other.Priority == Priority) Other:AdjustWeight(0, Fade)
+        if(Other ~= Track and Other.Priority == Priority and not Beside[Other]) Other:AdjustWeight(0, Fade)
     }
     Track:Play(Fade, Weight, Speed)
 }

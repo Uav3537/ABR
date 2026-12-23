@@ -11,19 +11,20 @@ import { CanHit, IsDead } from "../../Core/Entity"
 import { FireAll } from "../../Core/ClientSend"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { PlaySound } from "../../Core/Sound"
-import { FlatWay, MapParams, WaitForHands } from "./Normal"
+import { FlatWay, WaitForHands } from "./Normal"
 import { HAND_COUNT, HandRest } from "../../../shared/SkillEffects/GTGaster/Hands"
 import { BOLT_AHEAD } from "../../../shared/SkillEffects/GTGaster/JusticeEffect"
 import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
 import { SawAt } from "../../../shared/SkillEffects/GTGaster/SawPath"
-import { PushAlong } from "../../Combat/Block"
+import { PushAlong, CheckGuard } from "../../Combat/Block"
 import { HealBy } from "../../Combat/Heal"
-import { CheckGuard } from "../../Combat/Block"
 import { IsInvulnerable } from "../../Combat/Invulnerable"
 import { Warn } from "../../Combat/Warn"
 import { HoldBody } from "../../Core/Cutscene"
 import { OpenTeleportGoal } from "../../Movement/Movement"
 import { PERS_HIT_AT } from "../../../shared/SkillEffects/GTGaster/PerseveranceEffect"
+import { MapParams } from "../../../shared/Common/Folders"
+import { Clamp01 } from "../../../shared/Common/Math"
 
 const RunService = game:GetService("RunService")
 
@@ -327,7 +328,7 @@ function BoltSweep(Bolt: Bolt, From: number, To: number): Model | nil {
 
 -- Every bolt out, a step on: whoever it meets on its way struck, it gone once it stops in one
 -- or has flown all its way
-RunService.Heartbeat:Connect(function() {
+RunService.Heartbeat:Connect(() => {
     if(Bolts.length == 0) return
     const Now = workspace:GetServerTimeNow()
     for(i = Bolts.length, 1, -1) {
@@ -458,7 +459,7 @@ function SawStrike(Saw: Saw, Victim: Model, At: Vector3, Way: Vector3) {
 }
 
 -- Every saw out, a step on: whoever it is over now struck, it gone once its time is up
-RunService.Heartbeat:Connect(function() {
+RunService.Heartbeat:Connect(() => {
     if(Saws.length == 0) return
     const Now = workspace:GetServerTimeNow()
     for(i = Saws.length, 1, -1) {
@@ -580,7 +581,7 @@ const PATIENCE_GUARD: DamageInfo = { Damage: 0, KR: false, TrueDamage: false, Br
 
 -- Cubic, Out
 function CubicOut(Alpha: number): number {
-    return 1 - (1 - math.clamp(Alpha, 0, 1)) ^ 3
+    return 1 - (1 - Clamp01(Alpha)) ^ 3
 }
 
 -- Whether Patience lands on Target as the warning ends: not on one gone, dead, out of reach,

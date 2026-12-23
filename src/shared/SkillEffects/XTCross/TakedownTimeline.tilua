@@ -1,0 +1,88 @@
+import { Clamp01, EaseOut, FlatUnit, Flat } from "../../Common/Math"
+
+-- X-Event's Takedown (phase 2, Normal page's fourth skill, ABR's own, the user's, after reference/
+-- XTCross_Normal4.mp4), what both sides go by: server/Skills/XTCross/Takedown moves him along the path and
+-- hits, TakedownEffect draws the same path every frame. Seconds are from the press. At most 4 s in all, the
+-- user's word: 2.57 with the whole of the flight
+
+-- His greatsword meets the ground, and the floor spreads from it
+export const STAB_AT = 0.4
+-- The dash along the ground, DASH_TIME for the whole DASH_LENGTH, less when a wall cuts it short
+export const DASH_AT = 0.8
+export const DASH_LENGTH = 50
+const DASH_TIME = 0.35
+-- Up onto the platform, a moment on it, off it to where he hangs a moment, and off from there
+const HOP_TIME = 0.28
+const STEP_TIME = 0.1
+const LEAP_TIME = 0.42
+const HANG_TIME = 0.12
+const FLIGHT_SPEED = 200
+export const FLIGHT_LENGTH = 100
+
+-- The hop's arc over the straight line to the platform
+const HOP_ARC = 3
+-- He leans into the flight this share of its slope, and no further than these
+const LEAN = 0.8
+const LEAN_DOWN = -math.rad(50)
+const LEAN_UP = math.rad(30)
+
+-- Where his root goes, found by the server as he presses (server/Skills/XTCross/Takedown)
+export type TakedownPath = {
+    -- Where he was as he pressed
+    From: Vector3,
+    -- Along the ground, evenly apart, from where he stabs to where he hops
+    Dash: Vector3[],
+    -- How long the dash is, across the ground
+    Length: number,
+    Top: Vector3,
+    Apex: Vector3,
+    End: Vector3,
+    -- The way he dashes, and the way he faces in the flight, across the ground
+    Way: Vector3,
+    FlightWay: Vector3,
+}
+
+export type TakedownTimes = { DashEnd: number, Land: number, Leap: number, Apex: number, Launch: number, End: number }
+
+export function TimesOf(Path: TakedownPath): TakedownTimes {
+    const DashEnd = DASH_AT + DASH_TIME * Clamp01(Path.Length / DASH_LENGTH)
+    const Land = DashEnd + HOP_TIME
+    const Leap = Land + STEP_TIME
+    const Apex = Leap + LEAP_TIME
+    const Launch = Apex + HANG_TIME
+    return { DashEnd: DashEnd, Land: Land, Leap: Leap, Apex: Apex, Launch: Launch, End: Launch + (Path.End - Path.Apex).Magnitude / FLIGHT_SPEED }
+}
+
+function DashAt(Points: Vector3[], Share: number): Vector3 {
+    if(Points.length == 1) return Points[1]
+    const At = Clamp01(Share) * (Points.length - 1)
+    const Index = math.min(math.floor(At), Points.length - 2)
+    return Points[Index + 1]:Lerp(Points[Index + 2], At - Index)
+}
+
+-- His root Time seconds from the press
+export function TakedownAt(Path: TakedownPath, Times: TakedownTimes, Time: number): CFrame {
+    const Facing = CFrame.lookAt(Vector3.zero, Path.Way)
+    if(Time < DASH_AT) {
+        const Down = Clamp01(Time / STAB_AT) ^ 3
+        return Facing + Path.From:Lerp(Path.Dash[1], Down)
+    }
+    if(Time < Times.DashEnd) return Facing + DashAt(Path.Dash, ((Time - DASH_AT) / (Times.DashEnd - DASH_AT)) ^ 1.2)
+    if(Time < Times.Land) {
+        const Alpha = (Time - Times.DashEnd) / HOP_TIME
+        return Facing + (Path.Dash[Path.Dash.length]:Lerp(Path.Top, Alpha) + Vector3.new(0, HOP_ARC * 4 * Alpha * (1 - Alpha), 0))
+    }
+    if(Time < Times.Leap) return Facing + Path.Top
+    if(Time < Times.Apex) return Facing + Path.Top:Lerp(Path.Apex, EaseOut((Time - Times.Leap) / LEAP_TIME))
+    const Flight = Path.End - Path.Apex
+    const Slope = Flight.Magnitude > 1e-3 ? math.asin(math.clamp(Flight.Unit.Y, -1, 1)) : 0
+    const Dive = CFrame.lookAt(Vector3.zero, Path.FlightWay) * CFrame.Angles(math.clamp(Slope * LEAN, LEAN_DOWN, LEAN_UP), 0, 0)
+    if(Time < Times.Launch) return Facing:Lerp(Dive, (Time - Times.Apex) / HANG_TIME) + Path.Apex
+    const Left = Times.End - Times.Launch
+    return Dive + Path.Apex:Lerp(Path.End, Left > 0 ? Clamp01((Time - Times.Launch) / Left) : 1)
+}
+
+-- The way across the ground that Way goes, Fallback for one all but straight up or down
+export function MostlyFlat(Way: Vector3, Fallback: Vector3): Vector3 {
+    return Flat(Way).Magnitude > 0.3 ? FlatUnit(Way, Fallback) : Fallback
+}

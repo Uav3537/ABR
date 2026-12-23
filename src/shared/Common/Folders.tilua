@@ -17,3 +17,16 @@ export const EffectsFolder = GetFolder("Effects")
 export function RuntimeFolders(): Instance[] {
     return [SoundsFolder, MovesFolder, EffectsFolder]
 }
+
+-- For a ray at the map alone: the entities and what is made at run time are passed through, and
+-- so is what can't be collided with (invisible zones and the like)
+export function MapParams(): RaycastParams {
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Ignored: Instance[] = RuntimeFolders()
+    const Entities = workspace:FindFirstChild("Entities")
+    if(Entities) Ignored:push(Entities)
+    Params.FilterDescendantsInstances = Ignored
+    return Params
+}

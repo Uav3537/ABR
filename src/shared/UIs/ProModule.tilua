@@ -6,6 +6,7 @@ import { AssetUIs } from "../Common/AssetFolders"
 import { IsMobile } from "../Classes/MobileControls"
 import { GetMobileSettings, MobileSettingsChanged } from "../State/SettingsState"
 import { PlaceBars, PlaceSkills as PlaceSkillsLayout, ReadProDefaults } from "./MobileLayout"
+import { Clamp01 } from "../Common/Math"
 
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
 const RunService = game:GetService("RunService")
@@ -32,7 +33,6 @@ function StepBar(Bar: Bar, Alpha: number) {
 }
 
 type ProGui =typeof ReplicatedStorage.Assets.UIs.Pro
-type DisplayGui = typeof ReplicatedStorage.Assets.Models.Display
 type SkillGui = typeof ReplicatedStorage.Assets.UIs.SkillContainer
 type PageConfig = ClassConfig["Pages"][number]
 
@@ -44,7 +44,7 @@ function CooldownProgress(PageAt: number, Index: number): number {
     const Cooldown = Cooldowns?.[PageAt]?.Skills[Index]
     if(Cooldown == nil or Cooldown.Value <= Cooldown.Start) return 1
     const Elapsed = workspace:GetServerTimeNow() - Cooldown.Start
-    return math.clamp(Elapsed / (Cooldown.Value - Cooldown.Start), 0, 1)
+    return Clamp01(Elapsed / (Cooldown.Value - Cooldown.Start))
 }
 
 -- The card's Frame fills from the bottom as the cooldown runs out, as in the original game
@@ -57,7 +57,7 @@ function DrawCooldown(Card: SkillGui, Progress: number) {
 -- colour in place of the purple everywhere on its card
 const ULT_READY_COLOR = Color3.fromRGB(200, 0, 255)
 const ULT_READY_THICKNESS = 4.5
-const ULT_COLOR = Color3.fromRGB(0, 0, 0)
+const ULT_COLOR = Color3.new(0, 0, 0)
 const ULT_THICKNESS = 1
 -- A skill's own outline (its Config's Outline)
 const OUTLINE_THICKNESS = 3
@@ -176,7 +176,7 @@ export function Open(Pro: ProGui) {
             CardActions:push(Entry)
             if(Skill.Ult > 0) UltCards:push({ Card: Card, Need: Skill.Ult, Look: LookOf(Skill.Outline), Entry: Entry })
             let Down = false
-            Card.TextButton.MouseButton1Down:Connect(function() {
+            Card.TextButton.MouseButton1Down:Connect(() => {
                 Down = true
                 ActionPressed:Fire({ Action: Action, Down: true })
             })
@@ -286,13 +286,13 @@ export function Open(Pro: ProGui) {
     }
 
     const PageConnection = PageTurned:Connect(TurnPage)
-    const ArmedConnection = SkillArmed:Connect(function(Action: ActionType | nil) {
+    const ArmedConnection = SkillArmed:Connect((Action: ActionType | nil) => {
         ArmedAction = Action
         DrawArmed()
     })
 
     -- Every frame, so a cooldown and the bars run smoothly between the server's updates
-    const CooldownConnection = RunService.RenderStepped:Connect(function(Delta: number) {
+    const CooldownConnection = RunService.RenderStepped:Connect((Delta: number) => {
         if(Pro.Parent == nil) {
             CooldownConnection:Disconnect()
             return
@@ -311,7 +311,7 @@ export function Open(Pro: ProGui) {
 
     Draw()
     -- Open runs once per Pro, so the bars follow State from here
-    const Connection = StateChanged:Connect(function() {
+    const Connection = StateChanged:Connect(() => {
         if(Pro.Parent == nil) {
             Connection:Disconnect()
             PageConnection:Disconnect()

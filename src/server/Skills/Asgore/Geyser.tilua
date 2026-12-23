@@ -7,6 +7,7 @@ import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
 import { CanHit, IsDead } from "../../Core/Entity"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { FireAll } from "../../Core/ClientSend"
+import { Flat } from "../../../shared/Common/Math"
 
 -- Asgore's fire geysers (Fire's Geyser): each first shows as a warning on the ground, then a
 -- pillar of fire bursts up out of it, hitting whoever is in it there and then, once. Every client
@@ -33,7 +34,7 @@ export function GroundUnder(At: Vector3): Vector3 {
 -- BurstIn seconds from now. Returns its id, for BurstGeyser and CancelGeyser
 export function WarnGeyser(Floor: Vector3, Facing: Vector3, BurstIn: number): number {
     const Id = NewEffectId()
-    let Way = Vector3.new(Facing.X, 0, Facing.Z)
+    let Way = Flat(Facing)
     if(Way.Magnitude < 1e-3) Way = Vector3.new(0, 0, -1)
     FireAll("Geyser", Id, CFrame.lookAt(Floor, Floor + Way.Unit), workspace:GetServerTimeNow(), BurstIn)
     return Id

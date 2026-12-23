@@ -1,7 +1,138 @@
-import type { ClassInfo } from "../ClassConfig"
+import type { ClassAnims, ClassConfig, ClassInfo } from "../ClassConfig"
+import { ClassFolder, Assets } from "../../Common/AssetFolders"
+import { Dash as DashEffect } from "../../Effects/Effects"
+import { HoldBone } from "../../SkillEffects/XTCross/MeleeBone"
+import { PlayPhaseTransition, StopPhaseTransition } from "../../SkillEffects/XTCross/PhaseTransition"
+import { PhaseTransitionTimes } from "../../SkillEffects/XTCross/PhaseTransitionTimeline"
 
--- XTCross: shown in the menu, not made yet, so it has no Config: only what the menu says of it
--- (shared/Classes/ClassConfig's ClassInfos), from the original game's ReplicatedStorage.CharacterInfo
+-- X-Event's Config, as XTFrisk's (shared/Classes/Configs/XTFrisk): what the client plays and what
+-- the server checks. What the menu and the HUD say of him is XTCrossInfo below.
+--
+-- Only his basics (the swing, run, dash, block and teleport) and the Normal page's three skills
+-- (BoneBarrage, Blast1, and Ult, which is ABR's own) and the Knives page's five (KnifeSlam, KnifeSlash, KnifeBarrage, KnifeImpale, SneakAttack) so far. Values come from the original's
+-- Module and Controller (decompiled/ABL_dump/XTCrossControllerModule, XTCrossController: the
+-- Controller is XTFrisk's to the letter, only the Module differs). Marked Placeholder: XTFrisk's, not
+-- seen on him yet. His animations are the Normal page's (Cross2's swings, Cross.Block, his idle); the
+-- Knives page's (Cross.Slash1 to 5, KnifeBlock, Run and its idle and walk) are not set yet, as the
+-- original's page change swaps them
+--
+-- Phase 2 comes as phase 1's health runs out, in place of his death (its Cutscene, shared/SkillEffects/
+-- XTCross/PhaseTransition): its stats, music, purple greatsword and pages are its own. Only
+-- RapidHits, Impale, KnifeBarrage, Takedown (ABR's own), Scream, Heal, Corruption, Betrayal and XSlash (ABR's own take) are made of its skills, the original's being Normal (RapidHits, Impale, KnifeBarrage,
+-- Takedown, Scream) and Overwrite, shown while E is held (Heal, Corruption, Betrayal, XSlash)
+
+const Animations = ClassFolder("Animations", "XTCross", 1)
+const Sounds = ClassFolder("Sounds", "XTCross", 1)
+-- Placeholder: XTFrisk's, the original's sphere of 2.5 studs is the same (his Module's HitDistEquation)
+const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("XTFrisk")
+
+-- The original's: his model's scale, live
+const SIZE = 0.95
+
+const Anim = (Name: string) => Animations:WaitForChild<Animation>(Name)
+const Lmbs = Animations:WaitForChild("Lmbs")
+const Dashs = Animations:WaitForChild("Dashs")
+
+-- The swing is every class's (5835032207), pitched 1.511 here
+const PhaseSounds: ClassConfig["Sounds"] = {
+    Lmb: Sounds:WaitForChild<Sound>("Lmb"),
+    -- Seen live: every swing's hit is Punch (9117969892) on the Normal page; the Knives page's is its own
+    LmbHit: Sounds:WaitForChild<Sound>("PunchHit"),
+    Teleport: Sounds:WaitForChild<Sound>("Teleport")
+}
+
+-- The original's (its ChatModule): the same purple and chat sound as XTFrisk's
+const Chat: ClassConfig["Chat"] = {
+    Color: Color3.fromRGB(238, 0, 255),
+    Sound: Sounds:WaitForChild<Sound>("Chat")
+}
+
+-- Placeholder: XTFrisk's
+const Stamina: ClassConfig["Stamina"] = {
+    DashCost: 10,
+    RunDrain: 10,
+    Regen: 15,
+    RegenDelay: 1
+}
+
+-- The original's walkspeed and runspeed. Dash: as XTFrisk's, which has no dashspeed either
+const Speed: ClassConfig["Speed"] = {
+    Walk: 7,
+    Run: 63,
+    Dash: 90
+}
+
+-- The original's dashcd. Teleport: placeholder, XTFrisk's
+const DefaultCooldown: ClassConfig["DefaultCooldown"] = {
+    Dash: 0.7,
+    Teleport: 2
+}
+
+-- A hit's Damage that deals Seen on the 150DefenseDummy (seen live, 2026-12-22) at his Attack 65: what
+-- the formula (server/Combat/Damage's GetDamage) takes back
+const Dealt = (Seen: number) => Seen * 150 / 65
+
+const Combo: ClassConfig["Combo"] = {
+    -- The original's Comboamt, attackdebounce, combodebounce, and the Controller's 0.475 s swing
+    -- (the same as XTFrisk's). Reset: the unset 1.5
+    Amount: 5,
+    AttackDebounce: 0.35,
+    Debounce: 2,
+    Reset: 1.5,
+    SwingTime: 0.475,
+    -- His bone stays this long after a swing (the Module's 0.8)
+    BoneTime: 0.8,
+    Hitbox: {
+        Shape: Hitboxes:WaitForChild<Part>("Lmb"),
+        Offset: 2.5,
+        Delay: 0.2,
+        -- Placeholders: XTFrisk's, seen live on him, not on X-Event (its push, 7 studs a second, was the same)
+        Knockback: 6,
+        KnockbackTime: 0.8,
+        -- Seen live: the first swing deals 1.029 on the dummy, the rest half of it (0.5143)
+        Damage: {
+            Damage: Dealt(1.029),
+            KR: false,
+            TrueDamage: false,
+            BreakBlock: false,
+            Melee: true
+        },
+        Damages: {
+            [2]: { Damage: Dealt(0.5143), KR: false, TrueDamage: false, BreakBlock: false, Melee: true },
+            [3]: { Damage: Dealt(0.5143), KR: false, TrueDamage: false, BreakBlock: false, Melee: true },
+            [4]: { Damage: Dealt(0.5143), KR: false, TrueDamage: false, BreakBlock: false, Melee: true }
+        },
+        Stun: 0.9
+    },
+    Finisher: {
+        -- The original's Combodel
+        ExtraDelay: 0.08,
+        Up: 0,
+        Damage: {
+            Damage: Dealt(0.5143),
+            KR: false,
+            TrueDamage: false,
+            BreakBlock: true,
+            Melee: true
+        },
+        -- XTFrisk's, seen live on him: the same flight (observed here: about 31 studs in 0.5 s, then a slide)
+        Knockback: {
+            Strength: 60,
+            AirTime: 0.5,
+            SlideDivide: 1.03,
+            CentreLanding: true
+        }
+    }
+}
+
+const Death: ClassConfig["Death"] = {
+    -- Placeholder: no death effect yet
+    Time: 3,
+    Play: () => {}
+}
+
+-- What the menu and the HUD say of him (shared/Classes/ClassConfig's ClassInfos), from the
+-- original game's ReplicatedStorage.CharacterInfo: one stat per phase
 export const XTCrossInfo = {
     Name: "X-Event",
     Image: 18756330454,
@@ -13,3 +144,197 @@ export const XTCrossInfo = {
         { Attack: 80, Defense: 190, Health: 180, Mana: 150, Stamina: 150, Dodge: 0 },
     ],
 } as const satisfies ClassInfo
+
+const Anims: ClassConfig["Anims"] = {
+    Idle: Anim("Idle"),
+    Walk: Anim("Walk"),
+    Run: Anim("Run"),
+    Block: Anim("Block"),
+    BlockStart: Anim("Block"),
+    Dash: {
+        W: Dashs:WaitForChild<Animation>("Forward"),
+        A: Dashs:WaitForChild<Animation>("Left"),
+        S: Dashs:WaitForChild<Animation>("Backward"),
+        D: Dashs:WaitForChild<Animation>("Right")
+    },
+    Melee: [
+        Lmbs:WaitForChild<Animation>("1"),
+        Lmbs:WaitForChild<Animation>("2"),
+        Lmbs:WaitForChild<Animation>("3"),
+        Lmbs:WaitForChild<Animation>("4"),
+        Lmbs:WaitForChild<Animation>("5")
+    ]
+}
+
+-- The Knives page's stance, as the original's Module swaps it in (Cross.KnifeBlock, Cross.Run, the
+-- Slash1 to 5): its dashes and the rest are the same
+const KnivesFolder = Animations:WaitForChild("Knives")
+const KnivesFolderSounds = Sounds:WaitForChild("Knives")
+const KnivesLmbs = KnivesFolder:WaitForChild("Lmbs")
+const KnivesAnims: Partial<ClassAnims> = {
+    Idle: KnivesFolder:WaitForChild<Animation>("Idle"),
+    Walk: KnivesFolder:WaitForChild<Animation>("Walk"),
+    Run: KnivesFolder:WaitForChild<Animation>("Run"),
+    Block: KnivesFolder:WaitForChild<Animation>("Block"),
+    BlockStart: KnivesFolder:WaitForChild<Animation>("Block"),
+    Melee: [
+        KnivesLmbs:WaitForChild<Animation>("1"),
+        KnivesLmbs:WaitForChild<Animation>("2"),
+        KnivesLmbs:WaitForChild<Animation>("3"),
+        KnivesLmbs:WaitForChild<Animation>("4"),
+        KnivesLmbs:WaitForChild<Animation>("5")
+    ]
+}
+
+const Phase1 = {
+    Anims: Anims,
+    Stamina: Stamina,
+    -- The original's music (10385613080)
+    Music: Sounds:WaitForChild<Sound>("Theme"),
+    Chat: Chat,
+    Sounds: PhaseSounds,
+    Speed: Speed,
+    DashPush: true,
+    -- He teleports (his Module's teleevent). Range and Mana: placeholders, XTFrisk's
+    TeleportRange: 100,
+    TeleportMana: 5,
+    Size: SIZE,
+    DefaultCooldown: DefaultCooldown,
+    JumpCooldown: 0.15 + 10.69,
+    Combo: Combo,
+    Cooldown: {
+        DashTime: 0.2,
+        Callback: () => {}
+    },
+    -- The original's pages (Normal, then Knives), not all their skills made yet. Knives is turned to by Q or
+    -- E, a second apart (his Module's OnSwitchCondition), not while stunned or blocking: he is stunned
+    -- as he brings the greatsword out, and the stance changes (server/Skills/XTCross/Knives)
+    PageTurnGap: 1,
+    Pages: [
+        {
+            Name: "Normal",
+            Skills: [
+                -- BoneBarrage: bones to his left, thrown at his aim, followed as they go (server/Skills/
+                -- XTCross/BoneBarrage). 35 s and 10 Mana seen live; the aim is followed until the last is thrown
+                { Cooldown: 35, Ult: 0, Holdable: false, Mana: 10, AimTime: 1.4 },
+                -- Blast1: a Blaster over him, following his aim until it fires, its beam sending whoever it
+                -- last hit flying (server/Skills/XTCross/Blast1). 40 s and 18 Mana seen live
+                { Cooldown: 40, Ult: 0, Holdable: false, Mana: 18, AimTime: 2.4 },
+                -- Ult: ABR's own, in place of the original's Blast2. A dash ahead of up to 50 studs into one,
+                -- and a cutscene on them (server/Skills/XTCross/Ult). All of it the user's
+                { Cooldown: 200, Ult: 100, Holdable: false, Mana: 20, NoAim: true },
+            ],
+            OnChange: () => {},
+            -- The class's own swings, as Combo and LmbHitEffects have them
+            Melee: {
+                Damages: { [1]: Dealt(1.029), [2]: Dealt(0.5143), [3]: Dealt(0.5143), [4]: Dealt(0.5143), [5]: Dealt(0.5143) },
+                LmbHit: Sounds:WaitForChild<Sound>("PunchHit"),
+                LmbHitEffect: "Punch",
+                LmbHitEffects: { [1]: "Blunt" }
+            }
+        },
+        {
+            Name: "Knives",
+            Skills: [
+                -- KnifeSlam: cuts one before him up into the air, goes up after them and knocks them down
+                -- (server/Skills/XTCross/KnifeSlam). 25 s and 20 Mana seen live
+                { Cooldown: 25, Ult: 0, Holdable: false, Mana: 20 },
+                -- KnifeSlash: dashes ahead into one, and in a short cutscene cuts them and sends them flying
+                -- (server/Skills/XTCross/KnifeSlash). 35 s and 12 Mana seen live
+                { Cooldown: 35, Ult: 0, Holdable: false, Mana: 12 },
+                -- KnifeBarrage: seven knives over him, thrown one after another at where he aims by then
+                -- (server/Skills/XTCross/KnifeBarrage). 26 s and 5 Mana seen live
+                { Cooldown: 26, Ult: 0, Holdable: false, Mana: 5, AimTime: 1.1 },
+                -- KnifeImpale: runs one before him through, carries them over his head and slams them down, stunned
+                -- for 5 s (server/Skills/XTCross/KnifeImpale). 70 s and 16 Mana seen live
+                { Cooldown: 70, Ult: 0, Holdable: false, Mana: 16 },
+                -- SneakAttack: the locked one warned, then hit from behind and sent flying (server/Skills/
+                -- XTCross/SneakAttack). 30 s and 22.5 Mana seen live; the range is the user's word
+                { Cooldown: 30, Ult: 0, Holdable: false, Mana: 22.5, NeedsTarget: true, TargetRange: 300, NoAim: true },
+            ],
+            OnChange: () => {}, Anims: KnivesAnims, NoTurnToWhileBlocking: true,
+            -- Seen live: every swing deals 1.671 on the dummy, as a red Color hit with Hurt2 (vol 0.8)
+            Melee: { Damage: Dealt(1.671), LmbHit: KnivesFolderSounds:WaitForChild<Sound>("LmbHit"), LmbHitEffect: "ColorRed" }
+        }
+    ],
+    -- His bone, from the second swing on the Normal page (shared/SkillEffects/XTCross/MeleeBone)
+    OnMelee: HoldBone,
+    -- Seen live (Normal page): the first swing's hit is Blunt, the others Punch. He has no slash drawn
+    -- (his Module's MeleeSlashDirs is emptied)
+    LmbHitEffect: "Punch",
+    LmbHitEffects: { [1]: "Blunt" },
+    Death: Death,
+    -- Placeholder: Sans's fade and ghost
+    OnDash: DashEffect,
+    OnTeleport: () => {}
+} as const satisfies ClassConfig
+
+const Sounds2 = ClassFolder("Sounds", "XTCross", 2)
+const Knives2 = ClassFolder("Animations", "XTCross", 2):WaitForChild("Knives")
+-- The purple greatsword in hand on both pages: the original's phase 2 idle and walk, the rest the Knives page's
+const Phase2Anims: Partial<ClassAnims> = { ...KnivesAnims, Idle: Knives2:WaitForChild<Animation>("Idle"), Walk: Knives2:WaitForChild<Animation>("Walk") }
+const Phase2 = {
+    ...Phase1,
+    -- The original's music (13758695418)
+    Music: Sounds2:WaitForChild<Sound>("Theme"),
+    -- The original's gap in phase 2 (its Module): E held is quick to turn again
+    PageTurnGap: 0.05,
+    HeldPage: "Overwrite",
+    Pages: [
+        {
+            Name: "Normal",
+            Skills: [
+                -- RapidHits: one before him held through sixteen cuts, and sent flying by the last (server/
+                -- Skills/XTCross/RapidHits). 32 s and 10 Mana seen live
+                { Cooldown: 32, Ult: 0, Holdable: false, Mana: 10 },
+                -- Impale: phase 1's KnifeImpale, but stunned for 6 s (server/Skills/XTCross/KnifeImpale). 75 s
+                -- and 15 Mana seen live
+                { Cooldown: 75, Ult: 0, Holdable: false, Mana: 15 },
+                -- KnifeBarrage: phase 1's, its knives purple and in place at once (server/Skills/XTCross/
+                -- KnifeBarrage). 26 s and 5 Mana seen live
+                { Cooldown: 26, Ult: 0, Holdable: false, Mana: 5, AimTime: 1.1 },
+                -- Takedown: ABR's own, in place of the original's. A dash of 50 studs, up off a platform, and a
+                -- flight of up to 100 at where he aimed, cutting the first he meets (server/Skills/XTCross/
+                -- Takedown). All of it the user's
+                { Cooldown: 40, Ult: 0, Holdable: false, Mana: 15 },
+                -- Scream: a line of 400 studs straight ahead along the ground goes up under everyone on it
+                -- (server/Skills/XTCross/Scream). 40 s and 22.5 Mana seen live
+                { Cooldown: 40, Ult: 0, Holdable: false, Mana: 22.5, NoAim: true },
+            ],
+            OnChange: () => {}, Anims: Phase2Anims, Melee: Phase1.Pages[2].Melee
+        },
+        {
+            -- His button is out the while (server/Skills/XTCross/Overwrite)
+            Name: "Overwrite",
+            Skills: [
+                -- Heal: healed 25, a second in (server/Skills/XTCross/Heal). 210 s and 50 Mana seen live
+                { Cooldown: 210, Ult: 0, Holdable: false, Mana: 50, NoAim: true },
+                -- Corruption: his friend throwing bones on his right, then a Blaster on his left, both at where
+                -- he aimed at the press (server/Skills/XTCross/Corruption). 55 s and 15 Mana seen live
+                { Cooldown: 55, Ult: 0, Holdable: false, Mana: 15 },
+                -- Betrayal: the locked one warned, then taken with him to the Judgement Hall and run through
+                -- in a cutscene (server/Skills/XTCross/Betrayal). 120 s and 13 Mana seen live; the range is
+                -- the user's word
+                { Cooldown: 120, Ult: 0, Holdable: false, Mana: 13, NeedsTarget: true, TargetRange: 300, NoAim: true },
+                -- XSlash: ABR's own take on the original's. The locked one warned, then taken with him to a
+                -- stage of their own, hit by the knives and cut through in a cutscene (server/Skills/XTCross/
+                -- XSlash). All of it the user's
+                { Cooldown: 300, Ult: 100, Holdable: false, Mana: 20, NeedsTarget: true, TargetRange: 300, NoAim: true },
+            ],
+            OnChange: () => {}, Anims: Phase2Anims, NoTurnToWhileBlocking: true, Melee: Phase1.Pages[2].Melee
+        }
+    ],
+    Cutscene: {
+        Time: PhaseTransitionTimes.End,
+        Play: (Character: Model, StartedAt: number) => PlayPhaseTransition(Character, StartedAt),
+        Stop: StopPhaseTransition,
+        OnLethal: true,
+        -- Seen live: all of phase 2's health at once, a moment after the wave
+        HealthFill: { At: PhaseTransitionTimes.Health, Step: 180, Every: PhaseTransitionTimes.End },
+        -- Seen live: his IF, 2.25 s
+        Then: { Invulnerable: 2.25 },
+        SkipHold: PhaseTransitionTimes.SkipHold
+    }
+} as const satisfies ClassConfig
+
+export const XTCrossConfig = [Phase1, Phase2] as const satisfies readonly ClassConfig[]

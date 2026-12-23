@@ -12,7 +12,7 @@ import { GroundUnder } from "./Geyser"
 import { ThrowSpear } from "./Spear"
 import { ClearAhead, PlaceCaster } from "./UltDetermination"
 import { FireAll } from "../../Core/ClientSend"
-import { Smooth } from "../../../shared/Common/Math"
+import { Smooth, Clamp01, Flat } from "../../../shared/Common/Math"
 
 -- The Soul Ult's Justice (AsgoreUlt.txt, 3-3), on the server: the one pinned is kicked out of the
 -- ground and flies ahead, slowing, to hang in the air; the caster dashes after it, blinking left
@@ -94,7 +94,7 @@ export function PlayJustice(Scene: UltScene) {
     -- Standing at Spot (on the ground under it), facing Toward
     const StandAt = (Spot: Vector3, Toward: Vector3): CFrame => {
         const Feet = Vector3.new(Spot.X, GroundUnder(Vector3.new(Spot.X, Scene.Ground + 2, Spot.Z)).Y + CasterFoot, Spot.Z)
-        const Way = Vector3.new(Toward.X - Feet.X, 0, Toward.Z - Feet.Z)
+        const Way = Flat(Toward - Feet)
         return CFrame.lookAt(Feet, Feet + (Way.Magnitude > 1e-3 ? Way.Unit : Forward))
     }
     -- Facing the caster (toward where it came from)
@@ -124,7 +124,7 @@ export function PlayJustice(Scene: UltScene) {
     const Out = Pinned + Vector3.new(0, PIN_SINK, 0)
     const FlyTime = JUSTICE_TIMES.Hang - JUSTICE_TIMES.Kick
     Scene.Held.Path = (Now: number) => {
-        const Alpha = math.clamp((Now - At(JUSTICE_TIMES.Kick)) / FlyTime, 0, 1)
+        const Alpha = Clamp01((Now - At(JUSTICE_TIMES.Kick)) / FlyTime)
         const Eased = 1 - (1 - Alpha) ^ 3
         return Facing(Out:Lerp(Hang, Eased) + Vector3.new(0, KICK_ARC * math.sin(Eased * math.pi), 0))
     }
@@ -204,7 +204,7 @@ export function PlayJustice(Scene: UltScene) {
     const Fly = ClearAhead(Hang, Forward, BURST_FLY)
     const BurstFrom = Scene.Now()
     const Flown = (Now: number): Vector3 => {
-        const Alpha = math.clamp((Now - BurstFrom) / BURST_FLY_TIME, 0, 1)
+        const Alpha = Clamp01((Now - BurstFrom) / BURST_FLY_TIME)
         return Hang + Forward * Fly * (1 - (1 - Alpha) * (1 - Alpha)) - Vector3.new(0, BURST_DROP * Alpha * Alpha, 0)
     }
     Scene.Held.Path = (Now: number) => Facing(Flown(Now)) * CFrame.Angles(-0.5 * Smooth((Now - BurstFrom) / 0.2), 0, 0)

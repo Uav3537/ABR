@@ -1,0 +1,13 @@
+-- The knives of X-Event's KnifeBarrage, as both sides move them (server/Skills/XTCross/KnifeBarrage,
+-- KnifeBarrageEffect), as the original's, seen live 2026-12-23 (observed/XTCross/Knives3)
+
+-- From where it appears up to its spot, Back Out: a little past it, then back
+export const RISE_TIME = 0.5
+-- Studs a second once thrown (8 a step, seen), and how far (the user's word: the original's goes 480)
+export const SPEED = 480
+export const RANGE = 500
+
+-- Where a knife thrown from From, facing the way it goes, is Time after
+export function FlownTo(From: CFrame, Time: number): CFrame {
+    return From * CFrame.new(0, 0, -math.clamp(SPEED * Time, 0, RANGE))
+}

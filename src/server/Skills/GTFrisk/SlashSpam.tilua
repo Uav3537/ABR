@@ -9,6 +9,7 @@ import { PlaySound } from "../../Core/Sound"
 import { GTFriskAnimation, GTFriskSound } from "./Animations"
 import { SendSlash } from "./FlyingSlash"
 import type { FlyingSlashSettings } from "./FlyingSlash"
+import { Flat } from "../../../shared/Common/Math"
 
 -- GTFrisk's SlashSpam (Determination, the second skill of both phases): held still where it
 -- stands, the caster swings three times, each swing sending a slash (Assets.Models.GTFrisk.Slash)
@@ -48,7 +49,7 @@ export function SlashSpam(Context: SkillContext) {
 
     -- The way one goes: the way the caster faces as it leaves, across the ground (its Config's NoAim)
     const Facing = () => {
-        const Look = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+        const Look = Flat(Root.CFrame.LookVector)
         return Look.Magnitude > 1e-3 ? Look.Unit : Vector3.new(0, 0, -1)
     }
 

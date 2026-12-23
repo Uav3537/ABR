@@ -1,0 +1,8 @@
+-- What this client is played with
+
+const UserInputService = game:GetService("UserInputService")
+
+-- A touch screen with no keyboard: a phone or a tablet
+export function TouchOnly(): boolean {
+    return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+}

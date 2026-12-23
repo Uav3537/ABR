@@ -6,12 +6,14 @@ import { IgniteByAction } from "./Skills/Asgore/FireCharge"
 import { SetBlocking } from "./Combat/Block"
 import { DismissHands, SummonHands } from "./Skills/GTGaster/Hands"
 import { SetOverwritePage } from "./Skills/XTFrisk/Overwrite"
+import { SetKnivesPage } from "./Skills/XTCross/Knives"
+import { SetOverwritePage as SetXTCrossOverwritePage } from "./Skills/XTCross/Overwrite"
 import type { Guard } from "./Combat/Block"
 import { Clash } from "./Combat/Clash"
 import { InstanceMap } from "../shared/Common/InstanceMap"
 import { TryCounter } from "./Combat/Counter"
-import { CancelKeyWait, GetHoldAim, GetSkillHandler, IsHeld, PressKey, Release, ReleaseAll, SetHoldAim, StartAim, StartHold, WaitForKey } from "./Skills/Skills"
-import type { SkillHandler, SkillSnapshot, SkillSpot } from "./Skills/Skills"
+import { CancelKeyWait, CanUseSkill, GetHoldAim, GetSkillHandler, IsHeld, PressKey, Release, ReleaseAll, SetHoldAim, StartAim, StartHold, WaitForKey } from "./Skills/Skills"
+import type { HeldAim, SkillHandler, SkillSnapshot, SkillSpot } from "./Skills/Skills"
 import { DUMMY_CLASS, SkillCooldown } from "../shared/Classes/Stats"
 import { GetEntityOf } from "../shared/Common/Hitbox"
 import { StartMeshScale } from "../shared/Common/MeshScale"
@@ -19,7 +21,7 @@ import { SendChat } from "./Core/Chat"
 import { SaveSettings } from "./Core/Settings"
 import { PlayerSettingsSchema } from "../shared/State/SettingsState"
 import { MAX_CHAT_LENGTH } from "../shared/State/ChatState"
-import { CanHit, DummyClassOf, GetEntity, IsDead, MarkChanged } from "./Core/Entity"
+import { CanHit, DummyClassOf, GetEntity, IsDead, MarkChanged, SyncTo } from "./Core/Entity"
 import { Damage, SetLethalGuard } from "./Combat/Damage"
 import { Kill, OnDeathEnd } from "./Core/Death"
 import { Punish } from "./Movement/Punish"
@@ -32,14 +34,14 @@ import { IsKnockbackImmune } from "./Combat/KnockbackImmune"
 import { Face, Knockback as Push } from "../shared/Knockback/Knockback"
 import { AnswerDuel, RequestDuel, Spectate, StopSpectate } from "./Combat/Duel"
 import { PlayerSchema } from "../shared/State/CombatState"
-import { IsTethered } from "./Combat/Tether"
 import { AllowPush, CheckMovement, ClampTeleport, MoveByServer, OpenTeleportGoal, SampleSpeed, StartDash, StartSwing, StopDash } from "./Movement/Movement"
 import { FireClient } from "./Core/ClientSend"
-import { ActionsSchema, BLOCK_ATTACK_GAP, BLOCK_GAP, ClassesSchema, Configs, DashDirectionsSchema, LUNGE_DISTANCE, PageLocked, SkillKeysSchema, SwingDamage } from "../shared/Classes/ClassConfig"
+import { ActionsSchema, BLOCK_ATTACK_GAP, BLOCK_GAP, ClassesSchema, Configs, DashDirectionsSchema, LUNGE_DISTANCE, PageLocked, PageMeleeOf, SkillKeysSchema, SwingDamage } from "../shared/Classes/ClassConfig"
 import type { SkillKeyType } from "../shared/Classes/ClassConfig"
 import { PlayerState, ReturnToMenu, IsIngame, SpawnCharacter, ChangePhase, KeepAlive, DieIntoPhase, DummyChanging, DummyIntoPhase, ConfigOf, ClearCooldowns } from "./Core/Ingame"
 import type { IngameState } from "./Core/Ingame"
 import { CheckAccess, RunCommand } from "./Core/Admin"
+import { Flat } from "../shared/Common/Math"
 
 const Players = game:GetService("Players")
 const RunService = game:GetService("RunService")
@@ -107,7 +109,7 @@ function IsSwinging(Player: Player): boolean {
     const State = PlayerState[Player]
     if(not State or State.Type ~= "ingame" or State.Blocking) return false
     const Swing = State.Movement.LastSwing
-    if(tick() - Swing > ConfigOf(State).Combo.SwingTime) return false
+    if(os.clock() - Swing > ConfigOf(State).Combo.SwingTime) return false
     const Watched = SwingWatches[Player]
     return Watched ~= nil and Watched.Swing == Swing and not Watched.Watch.Interrupted()
 }
@@ -128,7 +130,7 @@ function WatchDevRefill(Player: Player) {
     })
 }
 
-Players.PlayerAdded:Connect(function(Player) {
+Players.PlayerAdded:Connect((Player) => {
     PlayerState[Player] = {
         Type: "menu",
     }
@@ -136,7 +138,7 @@ Players.PlayerAdded:Connect(function(Player) {
     WatchDevRefill(Player)
 })
 
-Players.PlayerRemoving:Connect(function(Player) {
+Players.PlayerRemoving:Connect((Player) => {
     PlayerState[Player] = nil
     SwingHits[Player] = nil
     SwingWatches[Player]?.Watch.Stop()
@@ -159,7 +161,7 @@ function BlockGuard(Player: Player, State: IngameState, Unbreakable: boolean): G
         OnBreak: () => {
             if(PlayerState[Player] ~= State) return
             State.Blocking = false
-            State.BlockEndedAt = tick()
+            State.BlockEndedAt = os.clock()
         },
         Unbreakable: Unbreakable,
     }
@@ -180,14 +182,14 @@ function ManaRegenShare(Step: number): number {
 
 -- Starts the wait for Mana over
 function SetActive(State: IngameState) {
-    State.ActiveAt = tick()
+    State.ActiveAt = os.clock()
     State.ManaSteps = 0
 }
 
 -- Every step due since ActiveAt, so a slow frame loses none. At MaxMana the steps still count
 -- as passed, without a step each: a long wait at full is not walked through one by one
 function RegenMana(State: IngameState) {
-    const Elapsed = tick() - State.ActiveAt
+    const Elapsed = os.clock() - State.ActiveAt
     if(Elapsed < MANA_REGEN_DELAY) return
     const Due = math.floor((Elapsed - MANA_REGEN_DELAY) / MANA_REGEN_STEP) + 1
     const Stats = State.Stats
@@ -256,6 +258,9 @@ export const ServerHandler = {
     -- Whether to show the command bar (server/Core/Admin): answered only for one who may use it
     AdminCheck: defineServer([], (Player) => {
         CheckAccess(Player)
+        -- Sent once every client handler is connected. What was sent before then ran in the order
+        -- they connected, so the join's EntitySync can have wiped newer updates
+        SyncTo(Player)
     }, { rateLimit: 1 }),
     -- A command line from the command bar (client/CommandBar), run only for one who may
     AdminCommand: defineServer([z.string()], (Player, Text) => {
@@ -294,8 +299,8 @@ export const ServerHandler = {
     Spawn: defineServer([ClassesSchema], (Player, Class) => {
         const Menu = PlayerState[Player]
         if(Menu.Type ~= "menu") return
-        if(Menu.ReturnedAt ~= nil and tick() - Menu.ReturnedAt < MENU_MIN_TIME) {
-            Punish(Player, "SpawnTooSoon", `${string.format("%.2f", tick() - Menu.ReturnedAt)} s after the menu`)
+        if(Menu.ReturnedAt ~= nil and os.clock() - Menu.ReturnedAt < MENU_MIN_TIME) {
+            Punish(Player, "SpawnTooSoon", `${string.format("%.2f", os.clock() - Menu.ReturnedAt)} s after the menu`)
             return
         }
         -- Classes with no Config yet can't be played
@@ -337,7 +342,7 @@ export const ServerHandler = {
         if(State.Type ~= "ingame") return
         const Config = ConfigOf(State)
         const Duration = Config.Cooldown.DashTime
-        const Now = tick()
+        const Now = os.clock()
         if(IsStunned(Player.Character) or State.Blocking) return
         -- Heavy (Asgore's Integrity): no dash at all
         if(IsHeavy(Player.Character)) return
@@ -372,9 +377,7 @@ export const ServerHandler = {
         if(math.abs(Wanted.X) > TELEPORT_LIMIT or math.abs(Wanted.Y) > TELEPORT_LIMIT or math.abs(Wanted.Z) > TELEPORT_LIMIT) return
         const Root = Player.Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
         if(IsDead(Player.Character) or IsStunned(Player.Character) or not Root) return
-        -- Tied to a ball (Asgore's Perseverance), it can't teleport at all
-        if(IsTethered(Player.Character)) return
-        -- Nor while heavy (Asgore's Integrity)
+        -- Heavy (Asgore's Integrity), it can't teleport at all
         if(IsHeavy(Player.Character)) return
 
         -- A class with no teleport (Asgore) has none to ask for
@@ -383,7 +386,7 @@ export const ServerHandler = {
         const TeleportRange = Optional.TeleportRange
         if(TeleportMana == nil or TeleportRange == nil) return
 
-        const Now = tick()
+        const Now = os.clock()
         -- The client keeps its own cooldown, which can run a little ahead
         if(State.DefaultCooldown.Teleport - Now > COOLDOWN_TOLERANCE) return
         if(State.Stats.Mana < TeleportMana) return
@@ -436,7 +439,7 @@ export const ServerHandler = {
         if(State.Type ~= "ingame") return
         const Combo = ConfigOf(State).Combo
         const Swing = State.Movement.LastSwing
-        if(tick() - Swing > Combo.SwingTime + HIT_PADDING) return
+        if(os.clock() - Swing > Combo.SwingTime + HIT_PADDING) return
         -- A swing is only let through unstunned (Swing). A stun from outside since (a hit) calls
         -- it off, as a Blaster's caster hit (SwingWatches); its own, from a skill used right
         -- after it, doesn't, as the original's
@@ -468,7 +471,7 @@ export const ServerHandler = {
         -- swinger saw it: by as far as that push goes, at its fastest, in a round trip and the
         -- swinger's view of it running behind
         const PushedAt = SwingPushedAt[Victim as Model]
-        if(PushedAt ~= nil and tick() - PushedAt < Settings.KnockbackTime) {
+        if(PushedAt ~= nil and os.clock() - PushedAt < Settings.KnockbackTime) {
             Slack += PushSpeed * math.min(Player:GetNetworkPing() * 2 + PUSH_LAG, MAX_PUSH_LAG)
         }
         -- The swing's point is Offset in front of the root wherever its lunge has got to: the hit
@@ -501,17 +504,17 @@ export const ServerHandler = {
             Clash(Character as Model, Victim as Model)
             return
         }
-        const Result = Damage(Character as Model, Victim as Model, SwingDamage(Combo, State.Movement.Swings as number))
+        const Result = Damage(Character as Model, Victim as Model, SwingDamage(Combo, State.Movement.Swings as number, PageMeleeOf(ConfigOf(State), State.Page)))
         -- Blocked, held or broken, it did nothing more than the block's own (server/Combat/Block)
         if(Result.Blocked) return
         const Dodged = Result.Dodged
         const Look = Own.CFrame.LookVector
-        const Flat = Vector3.new(Look.X, 0, Look.Z).Unit
+        const Level = Flat(Look).Unit
         if(Finishing) {
             -- The combo's last swing: sent flying the way the swinger faces, by the server. One
             -- that dodged it isn't, but is stunned as a plain swing's hit stuns
             const Finisher = Combo.Finisher
-            const Way = Flat + Vector3.new(0, Finisher.Up, 0)
+            const Way = Level + Vector3.new(0, Finisher.Up, 0)
             if(Dodged) Stun(Victim as Model, Settings.Stun)
             else Knockback(Victim as Model, Way.X, Way.Y, Way.Z, Finisher.Knockback)
         } else if(IsKnockbackImmune(Victim as Model)) {
@@ -521,8 +524,8 @@ export const ServerHandler = {
             -- Who is hit turns to the swinger, is pushed away and stunned. A player's character is
             -- simulated by its own client, so that client pushes it; a dummy is the server's
             Stun(Victim as Model, Settings.Stun)
-            SwingPushedAt[Victim as Model] = tick()
-            const Pushed = Flat * Settings.Knockback
+            SwingPushedAt[Victim as Model] = os.clock()
+            const Pushed = Level * Settings.Knockback
             const VictimPlayer = Players:GetPlayerFromCharacter(Victim as Model)
             if(VictimPlayer) {
                 AllowPush(VictimPlayer, Settings.Knockback, Settings.KnockbackTime)
@@ -538,7 +541,7 @@ export const ServerHandler = {
         } else {
             PlayHurtAnimation(Victim as Model)
             for(const [_, Other] of ipairs(Players:GetPlayers())) {
-                FireClient(Other, "LmbHit", Victim.Name, State.Class, State.Data.Phase, State.Movement.Swings as number)
+                FireClient(Other, "LmbHit", Victim.Name, State.Class, State.Data.Phase, State.Movement.Swings as number, State.Page)
             }
         }
         -- Asgore's spear lit (SpearFireCharge): sets them on fire, once each, dodged or not (its
@@ -562,7 +565,7 @@ export const ServerHandler = {
             if(State.SkillBlocking) return
             -- Letting go always counts
             if(not Pressed) {
-                if(State.Blocking) State.BlockEndedAt = tick()
+                if(State.Blocking) State.BlockEndedAt = os.clock()
                 State.Blocking = false
                 if(Character) SetBlocking(Character, nil)
                 return
@@ -571,7 +574,7 @@ export const ServerHandler = {
             if(State.Blocking or not Character) return
             -- No blocking while stunned, nor sooner after a block or a swing than Controller lets
             -- one start. Refused, the client is told to let go of the block it has put up
-            const Now = tick()
+            const Now = os.clock()
             if(IsStunned(Character)
                 or Now - State.BlockEndedAt < BLOCK_GAP - BLOCK_TOLERANCE
                 or Now - State.Movement.LastSwing < BLOCK_ATTACK_GAP - BLOCK_TOLERANCE) {
@@ -594,8 +597,8 @@ export const ServerHandler = {
         }
     }, { rateLimit: 30 }),
     -- The skill page the client shows now (client/Controller), as it turns: only for what is shown
-    -- of it, as skills go by the page they are sent with. XTFrisk's Overwrite page has his OVERWRITE
-    -- button out (server/Skills/XTFrisk/Overwrite)
+    -- of it, as skills go by the page they are sent with. XTFrisk's and XTCross's Overwrite pages have
+    -- their OVERWRITE buttons out (server/Skills/XTFrisk/Overwrite, server/Skills/XTCross/Overwrite)
     Page: defineServer([z.string()], (Player, PageName) => {
         const State = PlayerState[Player]
         if(State.Type ~= "ingame") return
@@ -606,7 +609,13 @@ export const ServerHandler = {
             if(Page.Name == PageName) Known = true
         }
         if(not Known) return
+        State.Page = PageName
         if(State.Class == "XTFrisk") SetOverwritePage(Character, State.Data.Phase, PageName == "Overwrite")
+        -- Phase 2 has the greatsword in hand on every page
+        if(State.Class == "XTCross") {
+            SetKnivesPage(Character, State.Data.Phase, State.Data.Phase >= 2 or PageName == "Knives")
+            SetXTCrossOverwritePage(Character, State.Data.Phase, PageName == "Overwrite")
+        }
     }, { rateLimit: 30 }),
     -- A skill key, sent whatever the client has: whether it can be used is checked here alone,
     -- so the two never disagree. PageName and Index are where the Config lists the skill; any
@@ -659,6 +668,8 @@ export const ServerHandler = {
         -- An Ult skill needs that much Ult, and takes it as it starts
         if(Cooldown.Value > Now or Stats.Mana < Skill.Mana or Stats.Ult < Skill.Ult) return
         if(Skill.Holdable and IsHeld(Player, Page.Name, Index)) return
+        const Handler = GetSkillHandler(State.Class, Phase, Page.Name, Index)
+        if(Handler and not CanUseSkill(Handler, Character, SkillAim)) return
 
         -- The Config's Mana and Cooldown are taken as it starts; the skill can take more, or
         -- set another cooldown, through its Context (a Holdable one by how long it was held)
@@ -718,13 +729,12 @@ export const ServerHandler = {
         if(Skill.Ult > 0) Stats.Ult = math.max(0, Stats.Ult - Skill.Ult)
         SetActive(State)
 
-        const Handler = GetSkillHandler(State.Class, Phase, Page.Name, Index)
         if(not Handler) return
         -- The last aim held to, so one let go (or past HoldMax, or its AimTime) keeps aiming
         -- where it last was
-        let LastAim = SkillAim
+        let LastAim: HeldAim = { Aim: SkillAim, Target: Target }
         if(Skill.AimTime ~= nil) StartAim(Player, Page.Name, Index, Skill.AimTime)
-        const GetAim = (): Vector3 => {
+        const GetLast = (): HeldAim => {
             if(Skill.Holdable or Skill.AimTime ~= nil) {
                 const Held = GetHoldAim(Player, Page.Name, Index)
                 if(Held) LastAim = Held
@@ -750,7 +760,8 @@ export const ServerHandler = {
             },
             Aim: SkillAim,
             Target: Target,
-            GetAim: GetAim,
+            GetAim: () => GetLast().Aim,
+            GetTarget: () => GetLast().Target,
             WaitForKey: (Keys: SkillKeyType[], Timeout: number) => WaitForKey(Player, Page.Name, Index, Keys, Timeout),
             CancelWaitForKey: () => CancelKeyWait(Player, Page.Name, Index),
             -- Its block goes up as the key's would, but unbreakable, and the block key leaves it
@@ -766,7 +777,7 @@ export const ServerHandler = {
                     if(PlayerState[Player] ~= State or not State.SkillBlocking) return
                     State.SkillBlocking = false
                     State.Blocking = false
-                    State.BlockEndedAt = tick()
+                    State.BlockEndedAt = os.clock()
                     SetBlocking(Character, nil)
                 }
             },
@@ -824,9 +835,12 @@ export const ServerHandler = {
         }
     }, { rateLimit: 10 }),
     -- Where a Holdable skill still held aims now, sent as the client's aim moves
-    SkillAim: defineServer([z.string(), z.number(), Vector3Schema], (Player, PageName, Index, Aim) => {
+    -- or its lock changes. Locked is who it has locked onto, taken as Skill's
+    SkillAim: defineServer([z.string(), z.number(), Vector3Schema, z.optional(ModelSchema)], (Player, PageName, Index, Aim, Locked) => {
         if(not IsFinite(Aim)) return
-        SetHoldAim(Player, PageName, Index, Aim)
+        const Character = Player.Character
+        const Target = Character and Locked and Locked ~= Character and GetEntity(Locked) ~= nil and CanHit(Character, Locked) ? Locked : nil
+        SetHoldAim(Player, PageName, Index, { Aim: Aim, Target: Target })
     }, { rateLimit: 40 }),
     -- A Holdable skill's key let go: what its handler's OnRelease waits for
     SkillRelease: defineServer([z.string(), z.number()], (Player, PageName, Index) => {
@@ -860,8 +874,8 @@ function DelayCooldowns(State: IngameState, Character: Model, Seconds: number) {
         }
     }
     for(const [_, Use] of pairs(State.SkillUses)) Use.LastAt += Seconds
-    -- The dash's and the teleport's, kept by tick() (client/Controller pauses its own the same way)
-    const Ticked = tick()
+    -- The dash's and the teleport's, kept by os.clock() (client/Controller pauses its own the same way)
+    const Ticked = os.clock()
     const Default = State.DefaultCooldown
     if(Default.Dash > Ticked) Default.Dash += Seconds
     if(Default.Teleport > Ticked) Default.Teleport += Seconds
@@ -874,7 +888,7 @@ function DelayCooldowns(State: IngameState, Character: Model, Seconds: number) {
 -- put back by the time it took
 const STAMINA_STEP = 0.1
 
-task.spawn(function() {
+task.spawn(() => {
     let Last = os.clock()
     while(true) {
         task.wait(STAMINA_STEP)
@@ -891,9 +905,9 @@ task.spawn(function() {
                 continue
             }
             if(State.Running) {
-                State.StaminaUsedAt = tick()
+                State.StaminaUsedAt = os.clock()
                 if(Stats.Stamina > 0) Stats.Stamina = math.max(0, Stats.Stamina - Settings.RunDrain * STAMINA_STEP)
-            } else if(Stats.Stamina < Stats.MaxStamina and tick() - State.StaminaUsedAt >= Settings.RegenDelay) {
+            } else if(Stats.Stamina < Stats.MaxStamina and os.clock() - State.StaminaUsedAt >= Settings.RegenDelay) {
                 Stats.Stamina = math.min(Stats.MaxStamina, Stats.Stamina + Settings.Regen * STAMINA_STEP)
             }
         }
@@ -907,7 +921,7 @@ let SinceCheck = 0
 
 -- The expected speed is looked at every frame, so a run shorter than a step still counts, and
 -- what it drops from is held from when it dropped
-RunService.Heartbeat:Connect(function(Delta: number) {
+RunService.Heartbeat:Connect((Delta: number) => {
     SinceCheck += Delta
     const Check = SinceCheck >= MOVE_STEP
     if(Check) SinceCheck = 0

@@ -24,7 +24,7 @@ import { PlayKindness } from "./UltKindness"
 import { PlayIntegrity } from "./UltIntegrity"
 import { PlayPerseverance } from "./UltPerseverance"
 import { FireAll } from "../../Core/ClientSend"
-import { Smooth } from "../../../shared/Common/Math"
+import { Smooth, Flat } from "../../../shared/Common/Math"
 
 -- Asgore's Soul Ults (AsgoreUlt.txt), on the server: the Souls page's seven skills, one a soul
 -- (SoulUlt(1) to SoulUlt(7), in SOULS' order). Each is the flip and the slam, whose spear in the
@@ -136,7 +136,7 @@ function PlaySoulUlt(Context: SkillContext, Soul: number) {
     if(SlamAnim) PlayAnimation(Character, SlamAnim, Enum.AnimationPriority.Action2, 0.05, "None", "Restart")
 
     const Look = Root.CFrame.LookVector
-    let Forward = Vector3.new(Look.X, 0, Look.Z)
+    let Forward = Flat(Look)
     Forward = Forward.Magnitude > 1e-3 ? Forward.Unit : Vector3.new(0, 0, -1)
     const Start = Root.CFrame
     const StartPosition = Start.Position
@@ -329,7 +329,7 @@ function PlaySoulUlt(Context: SkillContext, Soul: number) {
     Hold.Release()
     ReleaseHold()
     if(not Result.success) {
-        warn(`AsgoreUlt: ${Result.error}`)
+        warn("Asgore's Ult:", Result.error)
         return
     }
     const After = Scene.After

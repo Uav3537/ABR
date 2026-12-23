@@ -7,7 +7,7 @@ import { PlayHurtAnimation } from "../../Combat/Knockback"
 import { Stun } from "../../Combat/Stun"
 import { AsgoreAnimation, AsgoreSound } from "./Animations"
 import { ClearAhead, PlaceCaster } from "./UltDetermination"
-import { Smooth } from "../../../shared/Common/Math"
+import { Smooth, Clamp01 } from "../../../shared/Common/Math"
 
 -- The Soul Ult's Patience (AsgoreUlt.txt, 3-4), on the server: the one pinned is kicked out of
 -- the ground and flies ahead; the caster's rope (its clients') catches it on the way, and it is
@@ -43,7 +43,7 @@ const SAGGED = Vector3.new(0.7, 0.4, -3.6)
 const SAG_FROM = 0.08
 const SPIN_STEP = 0.7
 -- Kicked a little ahead: carried this fast that way until it is let go, stunned this long
-const POP_SPEED = 20
+const POP_SPEED = 8
 const END_STUN = 1.5
 -- How often the slowed animations are told how fast to go
 const SPEED_EVERY = 0.1
@@ -98,7 +98,7 @@ export function PlayPatience(Scene: UltScene) {
     const Fly = ClearAhead(Out, Forward, PATIENCE_FLY)
     const FlyTime = 2 * (PATIENCE_TIMES.Catch - PATIENCE_TIMES.Kick)
     const Flown = (Since: number): Vector3 => {
-        const Alpha = math.clamp(Since / FlyTime, 0, 1)
+        const Alpha = Clamp01(Since / FlyTime)
         return Out + Forward * Fly * (1 - (1 - Alpha) * (1 - Alpha)) + Vector3.new(0, PATIENCE_ARC * math.sin(Alpha * math.pi), 0)
     }
     -- Caught by the rope: carried on a little, stopping, then pulled in faster and faster onto
@@ -110,8 +110,8 @@ export function PlayPatience(Scene: UltScene) {
     Scene.Held.Path = (Now: number) => {
         const Time = PatienceStory(Now - From)
         if(Time < PATIENCE_TIMES.Catch) return Facing(Flown(Time - PATIENCE_TIMES.Kick))
-        if(Time < PATIENCE_TIMES.Pull) return Facing(Caught:Lerp(Stopped, 1 - (1 - math.clamp((Time - PATIENCE_TIMES.Catch) / CAUGHT_STOP, 0, 1)) ^ 2))
-        const Alpha = math.clamp((Time - PATIENCE_TIMES.Pull) / (PATIENCE_TIMES.Impale - PATIENCE_TIMES.Pull), 0, 1)
+        if(Time < PATIENCE_TIMES.Pull) return Facing(Caught:Lerp(Stopped, 1 - (1 - Clamp01((Time - PATIENCE_TIMES.Catch) / CAUGHT_STOP)) ^ 2))
+        const Alpha = Clamp01((Time - PATIENCE_TIMES.Pull) / (PATIENCE_TIMES.Impale - PATIENCE_TIMES.Pull))
         -- Faster and faster, along a curve ending on the spear's line
         const S = Alpha * Alpha
         return Facing(Stopped * ((1 - S) * (1 - S)) + Bend * (2 * (1 - S) * S) + OnTip * (S * S))

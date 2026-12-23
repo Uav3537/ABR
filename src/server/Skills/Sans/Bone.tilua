@@ -3,7 +3,8 @@ import type { DamageInfo } from "../../../shared/Classes/Stats"
 import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
 import { Damage } from "../../Combat/Damage"
 import { CanHit, IsDead } from "../../Core/Entity"
-import { PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { CancelKnockback, IsKnockedBack, PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
 import { Stun } from "../../Combat/Stun"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { PlaySound } from "../../Core/Sound"
@@ -41,11 +42,26 @@ export type BoneSettings = {
     -- Heard where it stops against the map (not in someone, nor at the end of its flight in
     -- the open), for everyone. Left out, it stops there silently
     HitSound?: Sound,
+    -- Drawn and hit as X-Event's long bone (Assets.Models.XTCross.LongBone) in place of Sans's
+    Long?: boolean,
+    -- It pulls whoever it hits out of any knockback they are in, and one who dodges is stunned
+    -- where they stand as well (X-Event's Corruption). Left out, it does neither
+    HoldsAll?: boolean,
+    -- Chips fly where it stops against the map (shared/SkillEffects/XTCross/CorruptionEffect)
+    Chips?: boolean,
 }
 
 const Template = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild<BasePart>("SingleBone")
 -- The template's root is the hitbox's shape, along the way it faces
 const BONE_SIZE = Template.Size
+
+-- The long bone's, looked up as it is needed (it is X-Event's, which Studio may not have yet): the
+-- root of Assets.Models.XTCross.LongBone, the same way
+function SizeOf(Settings: BoneSettings): Vector3 {
+    if(not Settings.Long) return BONE_SIZE
+    const Long = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("LongBone")
+    return Long and Long:IsA("BasePart") ? Long.Size : BONE_SIZE
+}
 -- How far into whoever it hits it is left stuck, past where it touched them
 const SINK = 1
 
@@ -90,7 +106,7 @@ export function FireBone(Attacker: Model, Appear: Vector3, From: Vector3, Toward
     const Reach = BeamLength(From, Way, Settings.Speed * Settings.Lifetime)
     const Id = NewEffectId()
     const StartedAt = workspace:GetServerTimeNow()
-    FireAll("Bone", Id, Start, Velocity, StartedAt, Settings.Lifetime, Appear, Settings.GrowTime, Settings.HoldTime, Settings.FadeTime, Reach)
+    FireAll("Bone", Id, Start, Velocity, StartedAt, Settings.Lifetime, Appear, Settings.GrowTime, Settings.HoldTime, Settings.FadeTime, Reach, Settings.Long ?? false)
     Active:push({
         Id: Id,
         Attacker: Attacker,
@@ -119,12 +135,15 @@ export function FadeBone(Id: number) {
 -- What the Bone does to Victim: true once it has stopped in them
 function Strike(Bone: Bone, Victim: Model): boolean {
     Bone.Hit[Victim] = true
+    const HoldsAll = Bone.Settings.HoldsAll == true
+    if(HoldsAll and IsKnockedBack(Victim) and not IsInvulnerable(Victim)) CancelKnockback(Victim)
     const Result = Damage(Bone.Attacker, Victim, Bone.Settings.Damage)
     -- Blocked, it stops in the block and does nothing more
     if(Result.Blocked) return true
     -- Dodged, it dodges, and the Bone flies on through
     if(Result.Dodged) {
         PlayDodge(Victim, Bone.Settings.ShoveDodger)
+        if(HoldsAll) Stun(Victim, Bone.Settings.Stun)
         return false
     }
     PlayHurtAnimation(Victim)
@@ -133,7 +152,7 @@ function Strike(Bone: Bone, Victim: Model): boolean {
     return true
 }
 
-RunService.Heartbeat:Connect(function() {
+RunService.Heartbeat:Connect(() => {
     if(Active.length == 0) return
     const Now = workspace:GetServerTimeNow()
 
@@ -169,7 +188,7 @@ RunService.Heartbeat:Connect(function() {
             let Struck: RaycastResult | nil = nil
             if(Targets.length > 0) {
                 EntityParams.FilterDescendantsInstances = Targets
-                Struck = workspace:Blockcast(From, BONE_SIZE, Path, EntityParams)
+                Struck = workspace:Blockcast(From, SizeOf(Bone.Settings), Path, EntityParams)
             }
 
             if(Struck) {
@@ -190,7 +209,10 @@ RunService.Heartbeat:Connect(function() {
         if(not Done and Flown >= Bone.Reach) {
             Done = true
             const Sound = Bone.Settings.HitSound
-            if(Sound and Bone.Reach < Bone.Settings.Speed * Bone.Settings.Lifetime - 1e-3) PlaySound(Sound, To)
+            if(Bone.Reach < Bone.Settings.Speed * Bone.Settings.Lifetime - 1e-3) {
+                if(Sound) PlaySound(Sound, To)
+                if(Bone.Settings.Chips) FireAll("BoneChips", To, Bone.Start.LookVector)
+            }
         }
         -- Run out, it is gone on every client by itself
         if(Done) table.remove(Active, i)

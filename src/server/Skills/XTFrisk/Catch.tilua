@@ -1,12 +1,18 @@
+import type { SkillContext } from "../Skills"
+import type { Interruption } from "../../Combat/Stun"
 import { CancelKnockback, IsKnockedBack } from "../../Combat/Knockback"
 import { IsInvulnerable } from "../../Combat/Invulnerable"
-import { HoldStun } from "../../Combat/Stun"
+import { HoldStun, WaitUnlessInterrupted } from "../../Combat/Stun"
 import { CanHit, IsDead } from "../../Core/Entity"
 import { HoldBody, InCutscene } from "../../Core/Cutscene"
-import { OpenTeleportGoal } from "../../Movement/Movement"
+import { FireClient } from "../../Core/ClientSend"
+import { AllowPush, OpenTeleportGoal } from "../../Movement/Movement"
 import { GetTargets, PickOne } from "../../../shared/Common/Hitbox"
+import { MapParams } from "../../../shared/Common/Folders"
+import { Flat } from "../../../shared/Common/Math"
 
--- Getting hold of one in front of XTFrisk, shared by his skills that do (DownSlam, Teleporto, Run)
+-- Getting hold of one in front of XTFrisk, shared by his skills that do (DownSlam, Teleporto,
+-- Run) and by X-Event's (server/Skills/XTCross: KnifeSlam, KnifeSlash)
 
 -- The original's lengths are those of a character at this scale (his own Size): a skill's
 -- lengths go times the caster's scale over it
@@ -26,8 +32,55 @@ export function FindInBall(Character: Model, From: CFrame, Forward: number, Radi
 
 -- The way Root faces, across the ground
 export function FlatFacing(Root: BasePart): Vector3 {
-    const Flat = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
-    return Flat.Magnitude > 1e-3 ? Flat.Unit : Vector3.new(0, 0, -1)
+    const Level = Flat(Root.CFrame.LookVector)
+    return Level.Magnitude > 1e-3 ? Level.Unit : Vector3.new(0, 0, -1)
+}
+
+-- The dash straight ahead until it reaches someone: a step of STEP studs every STEP_EVERY (150 a
+-- second), STEPS of them (135 studs). Each step, from where it has got to, the ball of radius RADIUS
+-- REACH ahead is looked through
+const STEP = 5
+const STEP_EVERY = 1 / 30
+const STEPS = 27
+const REACH = 5
+const RADIUS = 5
+
+-- The caster dashed along Way until he reaches one, a wall or the end of the steps: At, where that
+-- leaves him, and Reached, the one he reached. Steps: how many he takes at most. Yields; broken off early if he is interrupted, dead or gone
+export function DashToOne(Context: SkillContext, Root: BasePart, Way: Vector3, Size: number, Watch: Interruption, Steps: number = STEPS): { At: Vector3, Reached: Model | nil } {
+    const Player = Context.Player
+    const Character = Context.Character
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    -- His own client moves him (a player's character is simulated there), at one speed, as far as
+    -- the steps go; the steps here are where he is taken to be, at the height he is seen at
+    const Start = Root.Position
+    const Length = STEP * Size
+    AllowPush(Player, Length * Steps, STEP_EVERY * Steps)
+    FireClient(Player, "Knockback", Start + Way * 1000, Way * (Length * Steps), STEP_EVERY * Steps, false, true)
+
+    const Walls = MapParams()
+    const BodyRadius = math.max(Root.Size.X, Root.Size.Z) / 2
+
+    let At = Start
+    let Reached: Model | nil = nil
+    const RanFrom = os.clock()
+    for(i = 0, Steps) {
+        if(i > 0) {
+            if(not WaitUnlessInterrupted(math.max(RanFrom + i * STEP_EVERY - os.clock(), 0), Watch) or Gone()) break
+            -- A wall ends it, as it does the client's push
+            const Along = Start + Way * (Length * i)
+            const From = Vector3.new(At.X, Root.Position.Y, At.Z)
+            const Next = Vector3.new(Along.X, From.Y, Along.Z)
+            if(workspace:Raycast(From, Next - From + Way * BodyRadius, Walls)) break
+            At = Next
+        }
+        -- The last step only brings him to his end
+        if(i == Steps) break
+        Reached = FindInBall(Character, CFrame.lookAt(At, At + Way), REACH * Size, RADIUS * Size, Context.Target)
+        if(Reached) break
+    }
+    FireClient(Player, "PushStop")
+    return { At: At, Reached: Reached }
 }
 
 -- Victim stunned and held still Distance before Root along Way, facing it, taken out of any

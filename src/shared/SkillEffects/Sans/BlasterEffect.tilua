@@ -3,6 +3,7 @@ import { PlaySound } from "../../Common/Sound"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { BeamAxis, ResizeBeam, StretchAttachment } from "./BlasterBeam"
 import { ClassFolder, AssetModels } from "../../Common/AssetFolders"
+import { Clamp01 } from "../../Common/Math"
 
 -- Sans's Blaster as each client sees it. The server only says where it is and when: the model
 -- is cloned and moved here, every frame, so it moves smoothly. Its hits are the server's alone
@@ -36,6 +37,10 @@ const GLOW_FADE_TIME = 0.2
 const GLOW_SPIKE_EVERY = 0.1
 const GLOW_SPIKE_TIME = 0.75
 const GLOW_SPIKE_LIFE = 1
+-- One of a crowd (BlasterOptions.Crowd): how often its spikes come, and the share of its particles
+-- it gives off. Dozens firing at once at the full of both froze the game as they fired
+const CROWD_SPIKE_EVERY = 0.5
+const CROWD_PARTICLES = 0.15
 
 const Template = AssetModels:WaitForChild("Sans"):WaitForChild<Model>("Blaster")
 -- The beam's glow (as ABL's): long spheres and balls from Ball, the spikes at the mouth from Spike
@@ -60,14 +65,14 @@ function ChargePitch(ChargeTime: number): number {
 -- 0 to 1 as Time goes from Start over Length, eased out
 function Progress(Time: number, Start: number, Length: number): number {
     if(Length <= 0) return Time >= Start ? 1 : 0
-    const Alpha = math.clamp((Time - Start) / Length, 0, 1)
+    const Alpha = Clamp01((Time - Start) / Length)
     return 1 - (1 - Alpha) ^ 3
 }
 
 -- 0 to 1 as Time goes from Start over Length, eased as a default TweenInfo (Quad, Out)
 function Progress2(Time: number, Start: number, Length: number): number {
     if(Length <= 0) return Time >= Start ? 1 : 0
-    const Alpha = math.clamp((Time - Start) / Length, 0, 1)
+    const Alpha = Clamp01((Time - Start) / Length)
     return 1 - (1 - Alpha) ^ 2
 }
 
@@ -103,6 +108,10 @@ export type BlasterOptions = {
     -- The charge and fire sounds' PlaybackSpeed, as each skill says (server/Skills/Sans/Blaster).
     -- Left out, the charge's goes by its length (ChargePitch) and the fire's is the template's
     Pitch?: number,
+    -- One of dozens on screen at once: no SpotLight (the template's casts shadows) and no shadow
+    -- of its own, fewer spikes and particles, and its glow made as it appears, so that a crowd
+    -- firing together doesn't make all of theirs in one frame
+    Crowd?: boolean,
 }
 
 -- Face is where it stops, looking where it fires, and Size its scale. StartedAt is when the server started it, in
@@ -116,6 +125,8 @@ export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: n
     const OnStep = Options?.OnStep
     const Travel = Options?.Travel
     const Pitch = Options?.Pitch
+    const Crowd = Options?.Crowd ?? false
+    const SpikeEvery = Crowd ? CROWD_SPIKE_EVERY : GLOW_SPIKE_EVERY
     const ChargeFrom = math.max(Options?.ChargeAt ?? 0, 0)
     -- Its glow, shake and jaws wait for it to be in place as well
     const ChargeShown = math.max(ChargeFrom, APPEAR_TIME)
@@ -131,7 +142,9 @@ export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: n
     const Head = Model:FindFirstChild("Head")
     const HeadMotor = Root:FindFirstChild("Motor") as Motor6D | nil
     const Jaws = [Head?:FindFirstChild("Jaws1"), Head?:FindFirstChild("Jaws2")]
-    const Light = Root:FindFirstChildOfClass("SpotLight")
+    const Spot = Root:FindFirstChildOfClass("SpotLight")
+    if(Crowd) Spot?:Destroy()
+    const Light = Crowd ? nil : Spot
     const HeadStart = GetHeadStartPose(Model)
     -- The beam made as long as the server says, its mouth where it was, and what is in it
     -- (where the Beams run between, where the particles come from) as far along it as before
@@ -158,7 +171,7 @@ export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: n
 
     -- The beam's glow, as the original draws it (seen in the live ABL game): a white core in a
     -- half clear shell of the Orb2's colour, both long spheres from the mouth to where the beam
-    -- ends; a white ball in a coloured one at the mouth; and every GLOW_SPIKE_EVERY a whitened
+    -- ends; a white ball in a coloured one at the mouth; and every SpikeEvery a whitened
     -- Spike at the mouth, stretching forward as it fades. All of it follows the root and is
     -- sized by the beam's width (Width): ABL's Blast1 is Width 10, the mouth 6.4 from the root
     const AlongMask = Vector3.new(math.abs(Along.Axis.X), math.abs(Along.Axis.Y), math.abs(Along.Axis.Z))
@@ -191,17 +204,17 @@ export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: n
     let Glows: Glow | nil = nil
     type Spike = { Part: BasePart, Born: number, Roll: CFrame }
     let Spikes: Spike[] = []
-    let NextSpike = 0
+    let NextSpike: number | nil = nil
+    -- Unseen until ShowGlow gives them their looks
+    const MakeGlows = (): Glow => ({
+        Shell: MakeGlow(GlowBall, GlowColor, 1),
+        Core: MakeGlow(GlowBall, Color3.new(1, 1, 1), 1),
+        MouthShell: MakeGlow(GlowBall, GlowColor, 1),
+        MouthCore: MakeGlow(GlowBall, Color3.new(1, 1, 1), 1),
+    })
+    if(Crowd) Glows = MakeGlows()
     const ShowGlow = (At: CFrame, Time: number, Firing: boolean, Fade: number) => {
-        if(not Glows) {
-            Glows = {
-                Shell: MakeGlow(GlowBall, GlowColor, 0.5),
-                Core: MakeGlow(GlowBall, Color3.new(1, 1, 1), 0),
-                MouthShell: MakeGlow(GlowBall, GlowColor, 0.5),
-                MouthCore: MakeGlow(GlowBall, Color3.new(1, 1, 1), 0),
-            }
-            NextSpike = Time
-        }
+        if(not Glows) Glows = MakeGlows()
         const G = Glows as Glow
         const Wave = Time * 25
         -- From the mouth to the beam's far end
@@ -224,10 +237,12 @@ export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: n
         G.MouthCore.CFrame = Mouth
         G.MouthCore.Transparency = Fade
 
-        while(Firing and Time >= NextSpike) {
-            Spikes:push({ Part: MakeGlow(GlowSpike, SpikeColor, 0.01), Born: NextSpike, Roll: CFrame.Angles(0, 0, math.rad(math.random(-180, 180))) })
-            NextSpike = math.max(NextSpike + GLOW_SPIKE_EVERY, Time - GLOW_SPIKE_EVERY)
+        let Due = NextSpike ?? Time
+        while(Firing and Time >= Due) {
+            Spikes:push({ Part: MakeGlow(GlowSpike, SpikeColor, 0.01), Born: Due, Roll: CFrame.Angles(0, 0, math.rad(math.random(-180, 180))) })
+            Due = math.max(Due + SpikeEvery, Time - SpikeEvery)
         }
+        NextSpike = Due
         const Kept: Spike[] = []
         for(const Spike of Spikes) {
             if(Time - Spike.Born >= GLOW_SPIKE_LIFE) {
@@ -263,6 +278,7 @@ export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: n
         Part.CanCollide = false
         Part.CanQuery = false
         Part.CanTouch = false
+        if(Crowd) Part.CastShadow = false
         if(Part ~= Beam) Looks:push({ Part: Part, Transparency: Part.Transparency })
     }
     -- The beam's own look, kept out until it fires
@@ -283,6 +299,10 @@ export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: n
         }
     }
     if(Light) Light.Enabled = false
+    if(Crowd) {
+        for(const Particles of BeamParticles) Particles.Rate *= CROWD_PARTICLES
+        for(const Particles of ChargeParticles) Particles.Rate *= CROWD_PARTICLES
+    }
 
     Root.Anchored = true
     Model:PivotTo((Path ? Path(math.max(Clock(), 0)) : Face) * Root.CFrame:ToObjectSpace(Model:GetPivot()))
@@ -342,7 +362,7 @@ export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: n
         const In = Progress(Time, 0, APPEAR_TIME)
         let Offset = CFrame.new(0, APPEAR_UP * Size * (1 - In), APPEAR_BACK * Size * (1 - In)) * CFrame.Angles(0, 0, APPEAR_ROLL * (1 - In))
         if(Time >= ChargeShown and Time < FireAt) {
-            const Shake = CHARGE_SHAKE * Size * math.clamp((Time - ChargeShown) / math.max(FireAt - ChargeShown, 1e-3), 0, 1)
+            const Shake = CHARGE_SHAKE * Size * Clamp01((Time - ChargeShown) / math.max(FireAt - ChargeShown, 1e-3))
             Offset = Offset * CFrame.new(math.lerp(-Shake, Shake, math.random()), math.lerp(-Shake, Shake, math.random()), 0)
         }
         if(Time >= FireAt and Time < FadeAt) {
@@ -386,7 +406,7 @@ export function PlayBlaster(Id: number, Face: CFrame, StartedAt: number, Size: n
     }
 
     Step()
-    const Connection = RunService.RenderStepped:Connect(function() {
+    const Connection = RunService.RenderStepped:Connect(() => {
         if(Model.Parent == nil or Clock() >= EndAt) {
             Connection:Disconnect()
             ClearCancel(Id)

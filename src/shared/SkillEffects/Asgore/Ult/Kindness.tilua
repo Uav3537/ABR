@@ -1,8 +1,9 @@
 import { KINDNESS_HEAL, KINDNESS_TIMES, KindnessReach, SOULS } from "../UltTimeline"
 import { EffectsFolder } from "../../../Common/Folders"
-import { Smooth } from "../../../Common/Math"
-import { Over, Now, RootOf, PartOf, DustRing, LightBall, Shake } from "./Common"
+import { Smooth, Clamp01 } from "../../../Common/Math"
+import { Over, Now, PartOf, DustRing, LightBall, Impact } from "./Common"
 import type { KindnessState, Playing } from "./Common"
+import { RootOf } from "../../../Common/Instances"
 
 -- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Kindness's part
 
@@ -148,12 +149,12 @@ function KindnessWave(Center: Vector3, Late: number) {
             return
         }
         -- The ball: out fast, then fading
-        const Grow = 1 - (1 - math.clamp(Since / WAVE_BALL_TIME, 0, 1)) ^ 3
+        const Grow = 1 - (1 - Clamp01(Since / WAVE_BALL_TIME)) ^ 3
         Ball.Size = Vector3.one * (2 + (WAVE_BALL - 2) * Grow)
         Ball.Transparency = 0.5 + 0.5 * Smooth(Since / WAVE_BALL_FADE)
         -- The ring and the disc under it
         const Radius = math.max(KindnessReach(Since), 0.5)
-        const Fade = math.clamp(Since / Over, 0, 1)
+        const Fade = Clamp01(Since / Over)
         const Length = 2 * math.pi * Radius / WAVE_SEGMENTS * 1.1
         for(const [Index, Piece] of ipairs(Pieces)) {
             const Angle = (Index / WAVE_SEGMENTS) * math.pi * 2
@@ -229,8 +230,8 @@ export function StepKindnessView(Play: Playing) {
         Play.Done[Name] = true
         return true
     }
-    if(Once("ViewHeal", KINDNESS_TIMES.Heal)) Shake(1.5, 0.3)
-    if(Once("ViewWave", KINDNESS_TIMES.Wave)) Shake(5, 0.6)
+    if(Once("ViewHeal", KINDNESS_TIMES.Heal)) Impact(Play, 1.5, 0.3, 6)
+    if(Once("ViewWave", KINDNESS_TIMES.Wave)) Impact(Play, 6, 0.7, 10, SOULS[5].Color)
 }
 
 -- Everything of Kindness taken away, however it ended (the wave plays out by itself)

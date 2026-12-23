@@ -1,3 +1,5 @@
+import { Clamp01 } from "../../Common/Math"
+
 -- GTGaster's counter (Normal's fifth skill, after Glitchtale's Gaster against Betty Noire), shared
 -- by the server (server/Skills/GTGaster/Counter), which holds both and hits, and every client
 -- (shared/SkillEffects/GTGaster/CounterEffect), which shows it. Places are in studs at scale 1,
@@ -122,7 +124,7 @@ export const FLY_POSE: BodyPose = {
 -- the shield. Scale: the caster's; TargetScale: its own
 export function SwingerCFrame(Origin: CFrame, Scale: number, TargetScale: number, Cut: number): CFrame {
     const Times = GTGasterCounterTimes
-    const Left = 1 - math.clamp((Cut - Times.FlyFrom) / (Times.Strike - Times.FlyFrom), 0, 1)
+    const Left = 1 - Clamp01((Cut - Times.FlyFrom) / (Times.Strike - Times.FlyFrom))
     const Ahead = -SHIELD_AT.Z * Scale - FLY_HAND.Z * TargetScale + FLY_DISTANCE * Left
     const Height = SHIELD_AT.Y * Scale - FLY_HAND.Y * TargetScale
     return Origin * CFrame.new(STRIKE_X * TargetScale, Height + Left * 3, -Ahead) * CFrame.Angles(0, math.pi, 0)

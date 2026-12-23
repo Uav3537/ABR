@@ -10,9 +10,9 @@ import { PlayAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Ani
 import { PlaySound } from "../../Core/Sound"
 import { FireAll } from "../../Core/ClientSend"
 import { OpenTeleportGoal } from "../../Movement/Movement"
-import { MapParams } from "../GTGaster/Normal"
 import { XTFriskAnimation, XTFriskSound } from "./Animations"
 import { FindInBall, FlatFacing, HoldBefore, OWN_SCALE } from "./Catch"
+import { MapParams } from "../../../shared/Common/Folders"
 
 -- XTFrisk's DownSlam (Normal, his first skill): a grab. He reaches out where he stands, and
 -- GRAB_AT after the press takes hold of one in the ball before him:
@@ -59,7 +59,8 @@ const SLASH: DamageInfo = { Damage: 2, KR: false, BreakBlock: false, IgnoreBlock
 const THROW_BEHIND = 3
 const THROW_LIFT = 0.5
 const THROW_UP = 0.35
-const THROW: KnockbackInfo = { Strength: 60, AirTime: 0.28, SlideDivide: 1.03 }
+-- The original's Vel is about a stud a frame across the ground and 0.35 up besides
+const THROW: KnockbackInfo = { Strength: 63, AirTime: 0.3, SlideDivide: 1.03, CentreLanding: true }
 
 -- Whether the grab gets hold of Victim: not through its block, which is paid for and shown as a
 -- hit's (server/Combat/Damage)

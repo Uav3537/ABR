@@ -1,14 +1,14 @@
 import type { Hate3Catch, Hate3Layout } from "./Hate3Timeline"
 import { CaughtAt, CasterAt, Hate3Cut as Cut, Hate3Times as Times, KickWay, LayoutApex, RadiusAt, RISE_TIME, SLASH_COUNT, SLASH_LEAVE, SLASH_TRAVEL, SlashAt, SlashAway, SlashGoal, STAB_EVERY, TargetAt, VORTEX_AHEAD, VORTEX_FADE, VORTEX_FOOT, VORTEX_HEIGHT, VORTEX_LIFE, VORTEX_TOP, VortexCenter } from "./Hate3Timeline"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
-import { EffectsFolder } from "../../Common/Folders"
+import { EffectsFolder, MapParams } from "../../Common/Folders"
 import { GetTemplate, InRange, ShakeNear, Spawn, Tween } from "../../Effects/EffectParts"
 import { Chunks, ChunkLine, Rubble } from "../../Effects/ImpactEffect"
 import { PlayKnockbackEffect } from "../../Effects/KnockbackEffect"
 import { CloseScreen, FlashScreen, IsViewer, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
 import { StartShake, StopShake } from "../../Camera/CameraShaker"
 import type { Shake as CameraShake } from "../../Camera/CameraShaker"
-import { Smooth, Lerp, FlatUnit } from "../../Common/Math"
+import { Smooth, Lerp, FlatUnit, Clamp01 } from "../../Common/Math"
 import { AssetModels } from "../../Common/AssetFolders"
 
 -- GTFrisk's Hate3 (Hate's third skill, phase 2) as each client sees it, on the server's clock
@@ -204,20 +204,6 @@ function Smoke(Part: BasePart, Rate: number, Size: number, Speed: number, Life: 
     })
 }
 
--- What the rocks and cracks are put on: the map, not the entities or what is made at run time
-function MapParams(): RaycastParams {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    Params.RespectCanCollide = true
-    const Ignored: Instance[] = []
-    for(const Name of ["Entities", "Sounds", "Moves", "Effects"]) {
-        const Folder = workspace:FindFirstChild(Name)
-        if(Folder) Ignored:push(Folder)
-    }
-    Params.FilterDescendantsInstances = Ignored
-    return Params
-}
-
 -- The ground under At (looked for from a little above it), if any
 function GroundUnder(At: Vector3, Params: RaycastParams): RaycastResult | nil {
     return workspace:Raycast(At + UP * 6, UP * -20, Params)
@@ -387,7 +373,7 @@ export function PlayHate3Cast(Id: number, Caster: Model, StartedAt: number) {
         const Ahead = Root.Position + Look * VORTEX_AHEAD
         const Hit = GroundUnder(Ahead, Params)
         const Spot = Hit ? Hit.Position : Ahead - UP * 3
-        const U = math.clamp(Time / Times.Release, 0, 1)
+        const U = Clamp01(Time / Times.Release)
         const Spin = Time * math.pi * 2
         if(Funnel) {
             const Height = 2 + 12 * Smooth(U)
@@ -574,7 +560,7 @@ export function PlayHate3Vortex(Id: number, ReleasedAt: number, Start: CFrame, D
         }
         -- Grown up out of the ground; opened out and faded at the end
         const Grown = Smooth(Time / GROW_TIME)
-        const Fade = math.clamp((Time - (VORTEX_LIFE - VORTEX_FADE)) / VORTEX_FADE, 0, 1)
+        const Fade = Clamp01((Time - (VORTEX_LIFE - VORTEX_FADE)) / VORTEX_FADE)
         const Open = 1 + 0.35 * Fade
         const Shown = Grown * VORTEX_HEIGHT
         const Turn = Start.Rotation

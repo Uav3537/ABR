@@ -29,7 +29,7 @@ const RunService = game:GetService("RunService")
 
 const CAMERA_BIND = "XTFriskRallyCamera"
 const PURPLE = Color3.fromRGB(183, 0, 255)
-const WHITE = Color3.fromRGB(255, 255, 255)
+const WHITE = Color3.new(1, 1, 1)
 -- With no stand-in of his, his root is taken to stand this high (at scale 1)
 const STAND_HEIGHT = 3
 -- A moment this late as the kick's news comes is not played: longer than the news takes, as the kick

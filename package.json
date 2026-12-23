@@ -6,20 +6,24 @@
   "dependencies": {
     "luau-parser": "^1.1.0"
   },
-  "devDependencies": {
-    "@tilua-types/bridge": "^3.0.1",
-    "@tilua-types/crypto": "^2.0.0",
-    "@tilua-types/guard": "^1.0.9",
-    "@tilua-types/roblox": "^13.2.2",
-    "@tilua-types/zod": "^11.0.0",
-    "@tilua/compiler": "^14.0.1"
-  },
   "scripts": {
     "dev": "tilua-sync connect",
-    "build": "tilua --out out"
+    "build": "tilua --out out",
+    "production": "tilua-sync connect --type production",
+    "publish": "tsc -p scripts && node scripts/dist/publish.js"
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
-  "type": "commonjs"
+  "license": "MITNC-1.0",
+  "type": "commonjs",
+  "devDependencies": {
+    "@tilua-types/bridge": "^4.1.0",
+    "@tilua-types/crypto": "^3.1.0",
+    "@tilua-types/guard": "^2.1.0",
+    "@tilua-types/roblox": "^14.1.0",
+    "@tilua-types/zod": "^12.1.0",
+    "@tilua/compiler": "^15.3.0",
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
+  }
 }

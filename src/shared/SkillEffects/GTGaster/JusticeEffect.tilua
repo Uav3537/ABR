@@ -3,6 +3,7 @@ import { InRange, Tween } from "../../Effects/EffectParts"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { FindSpots } from "./BigBlastEffect"
 import { HAND_COUNT, HandRest, PoseHand, UnposeHand } from "./Hands"
+import { Clamp01 } from "../../Common/Math"
 
 -- GTGaster's Justice (his Justice page's, the original's Justice Shoot) as each client sees
 -- it (server/Skills/GTGaster/Souls). His hands stay where they rest over his back; one by one,
@@ -33,7 +34,7 @@ const BOLT_LENGTH = 4.81
 -- Back, Out
 function BackOut(Alpha: number): number {
     const C1 = 1.70158
-    const X = math.clamp(Alpha, 0, 1) - 1
+    const X = Clamp01(Alpha) - 1
     return 1 + (C1 + 1) * X ^ 3 + C1 * X ^ 2
 }
 

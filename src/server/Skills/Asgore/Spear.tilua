@@ -96,7 +96,7 @@ export function ShowHeldWeapon(Attacker: Model, ShowTime: number) {
     FireAll("HeldWeaponShow", Attacker, ShowTime)
 }
 
-RunService.Heartbeat:Connect(function() {
+RunService.Heartbeat:Connect(() => {
     if(Active.length == 0) return
     const Now = workspace:GetServerTimeNow()
     const Params = RaycastParams.new()

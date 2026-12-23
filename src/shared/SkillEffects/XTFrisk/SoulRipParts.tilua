@@ -8,8 +8,8 @@ import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 -- painted (both black on red as his hand goes in: the critical hit), what sprays out of the
 -- target's back, the strands its soul is torn off, and the motes hanging in the black
 
-export const WHITE = Color3.fromRGB(255, 255, 255)
-const BLACK = Color3.fromRGB(0, 0, 0)
+export const WHITE = Color3.new(1, 1, 1)
+const BLACK = Color3.new(0, 0, 0)
 export const SOUL_RED = Color3.fromRGB(255, 0, 0)
 export const CRIT_RED = Color3.fromRGB(205, 0, 16)
 const CRIT_DEEP = Color3.fromRGB(140, 0, 12)

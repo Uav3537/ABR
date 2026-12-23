@@ -14,7 +14,6 @@ import { PlayFist } from "./FistEffect"
 import { PERS_APPEAR_AT, PERS_HAND_DISTANCE, PERS_IN_TIME, PERS_SPIKE_AT, PERS_SPIKE_GAP, PERS_START_DISTANCE, PERS_VANISH_AT, PerseveranceHand, SetSpike } from "./PerseveranceEffect"
 import { HAND_COUNT } from "./Hands"
 import { SetLocalHidden } from "../Sans/TeleCounterEffect"
-import { MapParams } from "../Asgore/Ult/Common"
 import { CancelEffect, ClearCancel, OnCancel } from "../Common/Cancels"
 import { SpawnBurst, Tween } from "../../Effects/EffectParts"
 import { PlayImpactEffect } from "../../Effects/ImpactEffect"
@@ -22,8 +21,8 @@ import { SayOver } from "../../Effects/Speech"
 import { IsViewer } from "../../Effects/Cutscene"
 import { GTGasterConfig } from "../../Classes/Configs/GTGaster"
 import { FindClassFolder, FindPath } from "../../Common/AssetFolders"
-import { EffectsFolder } from "../../Common/Folders"
-import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { EffectsFolder, MapParams } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth, Flat } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
 
 -- GTGaster's Ult (Normal's sixth skill, after Glitchtale's Gaster against Betty Noire) as each
@@ -217,7 +216,7 @@ export function PlayGTGasterUlt(Id: number, StartedAt: number, CasterName: strin
             DropGiantHand(CyanHand)
         }
         if(Blaster) {
-            if(not Quiet) LightPillar(At(Vector3.new(BLASTER_AT.X, 0, BLASTER_AT.Z)), 34, RED)
+            if(not Quiet) LightPillar(At(Flat(BLASTER_AT)), 34, RED)
             Blaster.Model:Destroy()
         }
         RedHand = nil
@@ -363,7 +362,7 @@ export function PlayGTGasterUlt(Id: number, StartedAt: number, CasterName: strin
             const Since = Cut - Times.ShotFrom - (Index - 1) * Times.ShotEvery
             const Kick = Since >= 0 ? math.max(1 - (Since % Every) / 0.3, 0) : 0
             const [Off] = RunAt(Cut)
-            return CFrame.lookAt(At(JusticeHand(Index) + Bob), There * (Off + Vector3.new(0, 1, 0))) * CFrame.new(0, 0, 1.6 * Kick)
+            return CFrame.lookAt(At(JusticeHand(Index) + Bob), There * (Off + Vector3.yAxis)) * CFrame.new(0, 0, 1.6 * Kick)
         }
         const Pers = Cut - Times.Pers
         if(Pers >= PERS_VANISH_AT and Cut < Times.PersBack) {
@@ -534,7 +533,7 @@ export function PlayGTGasterUlt(Id: number, StartedAt: number, CasterName: strin
 
     -- The giants, each out of a pillar of light as the colours turn over
     const Arrive = (Local: Vector3, Width: number, Color: Color3, Strength: number) => {
-        const Under = At(Vector3.new(Local.X, 0, Local.Z))
+        const Under = At(Flat(Local))
         LightPillar(Under, Width, Color)
         Debris.Crater(Under, [{ Radius: Width * 0.36, Size: Width * 0.15 }])
         Debris.Fissures(Under, Width * 0.3, Width * 0.8, 6, Width * 0.022, Color)
@@ -690,7 +689,7 @@ export function PlayGTGasterUlt(Id: number, StartedAt: number, CasterName: strin
         Debris.Rocks(Spot, { Count: 5, Small: 0.2, Big: 1.1, Out: 26, Up: 44, Wide: 2.5, Life: 1.5, Hot: RED })
         for(_ = 1, 2) {
             const Angle = math.random() * math.pi * 2
-            Sparks(Spot + Vector3.new(0, 1, 0), Vector3.new(math.cos(Angle), 0.5, math.sin(Angle)).Unit, RED)
+            Sparks(Spot + Vector3.yAxis, Vector3.new(math.cos(Angle), 0.5, math.sin(Angle)).Unit, RED)
         }
     })
     On(Times.Giant + 0.06, () => {

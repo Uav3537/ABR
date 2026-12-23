@@ -21,7 +21,7 @@ export function CloseMenu(Player: Player) {
 -- character first (shared/UIs/MenuModule, Select); the client drops its own copy then too
 export function CloseMenuAfter(Player: Player, Delay: number) {
     const Menu = Player:FindFirstChild("PlayerGui")?:FindFirstChild("Menu")
-    task.delay(Delay, function() {
+    task.delay(Delay, () => {
         Menu?:Destroy()
     })
 }

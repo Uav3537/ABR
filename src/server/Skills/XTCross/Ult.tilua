@@ -1,0 +1,232 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { XTCrossInfo } from "../../../shared/Classes/Configs/XTCross"
+import { RealStat } from "../../../shared/Classes/ClassConfig"
+import { FALLEN, ROOM, SEAT, XTCrossUltCast as Cast, XTCrossUltTimes as Times } from "../../../shared/SkillEffects/XTCross/UltTimeline"
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
+import { FlatUnit } from "../../../shared/Common/Math"
+import { BlockUnbreakable } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { HoldInvulnerable } from "../../Combat/Invulnerable"
+import { CancelKnockback, FootDepth, IsKnockedBack, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GroundHeight, HoldBody, HoldScene } from "../../Core/Cutscene"
+import { HideCharacter, RootHeight, SnapshotStandIn } from "../../Core/StandIn"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { DashToOne, FlatFacing } from "../XTFrisk/Catch"
+import { DropKnife, KnifeGlitch, KnifeRed, PutKnife } from "./Knives"
+import { XTCrossSound } from "./Animations"
+import { OWN_SCALE } from "./Scale"
+
+-- X-Event's Ult (Normal page's third skill, ABR's own, the user's, 2026-12-23), on the server, on
+-- SkillEffects/XTCross/UltTimeline's clocks; every client shows it (UltEffect). He brings his
+-- greatsword out where he stands, then dashes the way he faces:
+--   hit before the dash, it is all called off (the Ult, the Mana and the cooldown taken); from the dash
+--   on he is invulnerable;
+--   reached no one, or someone behind an unbreakable block, he is let go there and then;
+--   the first one reached, past a block, out of any knockback and with Dodge left or not, is held with
+--   him in a cutscene (skippable): cut in passing, struck down from above, cut in two, HITS as each lands.
+--   Then both are stunned END_STUN. Skipped, what is left of the hits is dealt at once.
+
+const RunService = game:GetService("RunService")
+
+-- DashToOne's steps of 5 studs: 40 of them, and the 10 it reaches ahead make the user's 50
+const DASH_STEPS = 8
+-- The user's, before the victim's Defense: 35 in all. Only the last one can kill
+const HITS = [
+    { At: Times.Slash, Deals: 8, Last: false },
+    { At: Times.Slam, Deals: 10, Last: false },
+    { At: Times.Split, Deals: 17, Last: true },
+]
+const END_STUN = 2
+-- They are themselves again this long after the black shuts, before each client drops its copies
+const SHOW_AFTER = 0.1
+-- How high over the ground the room ahead is looked for
+const ROOM_HEIGHT = 2.5
+
+type Waited = "On" | "Skipped" | "Gone"
+
+function HitInfo(Attack: number, Deals: number, Last: boolean): DamageInfo {
+    return { Damage: Deals * 100 / Attack, KR: false, TrueDamage: false, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true, NoUlt: true, NonLethal: not Last }
+}
+
+-- Plays it out on Target, reached from At: returns once it is over, or once either is gone
+function PlayScene(Player: Player, Character: Model, CasterRoot: BasePart, Target: Model, TargetRoot: BasePart, At: Vector3, Way: Vector3, Phase: number, OnStart: () => void) {
+    if(IsKnockedBack(Character)) CancelKnockback(Character)
+    const Hold = HoldScene(Character, Target, true)
+    const Held = HoldBody(Target, TargetRoot)
+    const Attack = RealStat(XTCrossInfo, Phase).Attack
+    let ShowCharacter: (() => void) | nil = nil
+    let ShowTarget: (() => void) | nil = nil
+    const Copies: Model[] = []
+    let Id: number | nil = nil
+    let Finished = false
+    let Dealt = 0
+
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or IsDead(Character) or Hold.Scene.Left()
+    const TargetGone = () => Target.Parent == nil or TargetRoot.Parent == nil or IsDead(Target)
+    const Hit = (Index: number) => {
+        Dealt = Index
+        if(not Damage(Character, Target, HitInfo(Attack, HITS[Index].Deals, HITS[Index].Last)).Dodged) PlayHurtSound(Target)
+    }
+    const Result = pcall(() => {
+        const Forward = FlatUnit(TargetRoot.Position - At, Way)
+        const Scale = Character:GetScale()
+        const TargetScale = Target:GetScale()
+        const Lift = FootDepth(Character, CasterRoot)
+        const FloorHere = GroundHeight(At) ?? At.Y - Lift
+        -- Short of room before a wall, it is all played further back, the way he came
+        const Chest = Vector3.new(At.X, FloorHere + ROOM_HEIGHT * Scale, At.Z)
+        const Short = ROOM * Scale - BeamLength(Chest, Forward, ROOM * Scale)
+        const Back = Short > 0 ? math.min(Short, BeamLength(Chest, -Forward, ROOM * Scale)) : 0
+        const Stand = At - Forward * Back
+        const Floor = GroundHeight(Stand) ?? FloorHere
+        const Ground = Vector3.new(Stand.X, Floor, Stand.Z)
+        const Origin = CFrame.lookAt(Ground, Ground + Forward)
+
+        const Stamp = `${Player.UserId}_${math.floor(workspace:GetServerTimeNow() * 1000)}`
+        const CasterCopy = SnapshotStandIn(Character, `XTCrossUlt_${Stamp}_Caster`)
+        const TargetCopy = SnapshotStandIn(Target, `XTCrossUlt_${Stamp}_Target`)
+        if(CasterCopy) Copies:push(CasterCopy)
+        if(TargetCopy) Copies:push(TargetCopy)
+        if(CasterGone() or TargetGone()) return
+
+        const StartedAt = workspace:GetServerTimeNow()
+        Id = NewEffectId()
+        FireAll("XTCrossUlt", Id, StartedAt, Player.Name, Target.Name,
+            CasterCopy ? CasterCopy.Name : "", CasterCopy ? RootHeight(CasterCopy) : 0, Scale,
+            TargetCopy ? TargetCopy.Name : "", TargetCopy ? RootHeight(TargetCopy) : 0, TargetScale,
+            Origin, Phase)
+        OnStart()
+        if(CasterCopy) ShowCharacter = HideCharacter(Character)
+        if(TargetCopy) ShowTarget = HideCharacter(Target)
+
+        -- Both where they are once it is over, facing each other
+        const Put = (Model: Model, Root: BasePart, Spot: Vector3, Look: Vector3) => {
+            const Place = Origin * (Spot * Scale)
+            const Under = GroundHeight(Place) ?? Floor
+            const Goal = Vector3.new(Place.X, Under + FootDepth(Model, Root), Place.Z)
+            Root.CFrame = OpenTeleportGoal(Model, Root, CFrame.lookAt(Goal, Goal + Look))
+        }
+        -- Each looked for back toward where he stood, which is clear
+        CasterRoot.CFrame = CFrame.lookAt(At, At + Forward)
+        TargetRoot.CFrame = CFrame.lookAt(At, At - Forward)
+        Put(Character, CasterRoot, SEAT, -Forward)
+        Put(Target, TargetRoot, FALLEN, Forward)
+
+        -- Waits until time When. Killed by the last hit, they are no longer waited on
+        const WaitFor = (When: number): Waited => {
+            const Over = () => CasterGone() or (Dealt < HITS.length and TargetGone())
+            while(workspace:GetServerTimeNow() - StartedAt < When) {
+                if(Over()) return "Gone"
+                if(Hold.Scene.Skipped()) return "Skipped"
+                RunService.Heartbeat:Wait()
+            }
+            return Over() ? "Gone" : "On"
+        }
+
+        let State: Waited = "On"
+        for(i = 1, HITS.length) {
+            State = WaitFor(HITS[i].At)
+            if(State ~= "On") break
+            Hit(i)
+        }
+        if(State == "On") State = WaitFor(Times.Shut + SHOW_AFTER)
+        if(State == "Gone") return
+        if(State == "Skipped") {
+            if(Id ~= nil) CancelEffect(Id)
+            for(i = Dealt + 1, HITS.length) {
+                if(TargetGone()) return
+                Hit(i)
+            }
+            return
+        }
+        ShowTarget?.()
+        ShowTarget = nil
+        ShowCharacter?.()
+        ShowCharacter = nil
+        Finished = WaitFor(Times.End) == "On"
+    })
+    if(not Result.success) warn("XTCross's Ult:", Result.error)
+
+    if(not Finished and Id ~= nil) CancelEffect(Id)
+    ShowCharacter?.()
+    ShowTarget?.()
+    -- Before they are let go, so neither is free in between
+    if(not TargetGone()) Stun(Target, END_STUN)
+    if(Character.Parent ~= nil and not IsDead(Character)) Stun(Character, END_STUN, true)
+    Hold.Release()
+    Held.Release()
+    for(const Copy of Copies) Copy:Destroy()
+}
+
+export function Ult(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Spawn = XTCrossSound(Phase, "Knives", "Spawn")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he brings it out, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const CastId = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    let Knife: Model | nil = nil
+    let ReleaseInvulnerable: (() => void) | nil = nil
+    const Finish = (Seen: boolean) => {
+        CancelEffect(CastId)
+        if(Knife) {
+            if(Seen) {
+                if(Spawn and Root.Parent ~= nil) PlaySound(Spawn, Root)
+                DropKnife(Knife)
+            } else Knife:Destroy()
+        }
+        ReleaseInvulnerable?.()
+        ReleaseCaster()
+        Watch.Stop()
+    }
+    const WaitTo = (At: number): boolean =>
+        WaitUnlessInterrupted(StartedAt + At - workspace:GetServerTimeNow(), Watch) and not Gone()
+
+    FireAll("XTCrossUltCast", CastId, StartedAt, Character)
+    if(not WaitTo(Cast.Sword)) {
+        Finish(true)
+        return
+    }
+    -- The red one in either phase: the cutscene is made of it
+    Knife = PutKnife(Character, 1)
+    if(Knife) KnifeRed(Knife, true)
+    if(Spawn) PlaySound(Spawn, Root)
+    const Real = WaitTo(Cast.Real)
+    if(Knife) {
+        KnifeRed(Knife, false)
+        KnifeGlitch(Knife, false)
+    }
+    if(not Real or not WaitTo(Cast.Dash)) {
+        Finish(true)
+        return
+    }
+
+    ReleaseInvulnerable = HoldInvulnerable(Character)
+    const Way = FlatFacing(Root)
+    const Dash = DashToOne(Context, Root, Way, Size, Watch, DASH_STEPS)
+    const Victim = Dash.Reached
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    if(Watch.Interrupted() or Gone() or not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or BlockUnbreakable(Victim)) {
+        Finish(true)
+        return
+    }
+
+    -- His own pose is let go of only once the copies have taken over
+    const Result = pcall(() => PlayScene(Context.Player, Character, Root, Victim, VictimRoot, Dash.At, Way, Phase, () => CancelEffect(CastId)))
+    if(not Result.success) warn("XTCross's Ult:", Result.error)
+    Finish(false)
+}

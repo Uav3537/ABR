@@ -1,4 +1,4 @@
-import { Clamp01 } from "../../Common/Math"
+import { Clamp01, Smooth } from "../../Common/Math"
 
 -- Sans's Telekinesis counter (Telekinesis2), shared by the server (server/Skills/Sans/
 -- TeleCounter), which moves and hits the one caught, and every client (shared/SkillEffects/
@@ -45,26 +45,32 @@ const HIGH_AHEAD = 1
 const BOUNCES = [16, 32, 48, 64, 80]
 -- Off the last bounce it is driven on in a straight line, without a stop, PUSH_HEIGHT up (the
 -- cage's middle), its back first, facing the caster, for PUSH_TIME, and is run through at
--- PIN_AHEAD by a sharp bone (TeleCounterEffect's spike, flat, pointing at the caster) there at
--- once, under a white flash, its tip STAB_THROUGH out of its front, SPIKE_LENGTH long in all.
--- PUSH_RISE: the share of the push it takes to come off the floor's bounce onto that line. Run
--- through, it stays a little tipped back, STAB_LEAN radians, as its arms and legs are flung
--- forward over POSE_TIME (TeleCounterEffect's joints, by StabPose), while the bone goes on out
--- of its front SPIKE_GROW more over GROW_TIME. It is left there, as far off, once it is over
+-- PIN_AHEAD by a sharp bone (TeleCounterEffect's spike, flat, pointing at the caster).
+-- PUSH_RISE: the share of the push it takes to come off the floor's bounce onto that line.
+-- The bone's tip bursts from STAB_BEHIND behind it to STAB_THROUGH out of its front over
+-- THRUST_TIME, SPIKE_LENGTH long in all, and STAB_DEEPER more as its soul cracks (CrackAt)
 export const PIN_AHEAD = 160
 const PUSH_HEIGHT = 12
 const PUSH_TIME = 1.3
 const PUSH_RISE = 0.2
-const STAB_THROUGH = 4
-const SPIKE_LENGTH = 50
-const SPIKE_GROW = 5
-const GROW_TIME = 1.6
-const STAB_LEAN = 0.35
-const POSE_TIME = 0.22
--- Run through, slowed: for SLOW_TIME (real) it all moves at SLOW_RATE (StabClock), on red, it
--- and the bone black (TeleCounterEffect), then on at its own speed, closer
-const SLOW_TIME = 0.9
-const SLOW_RATE = 0.25
+const STAB_BEHIND = 2
+const STAB_THROUGH = 7
+const STAB_DEEPER = 2.5
+const THRUST_TIME = 0.07
+const SPIKE_LENGTH = 60
+-- How it leans (radians, + forward): driven on, folded over the bone as it is struck, then hung on
+-- it; and blown back by the beam
+const PUSH_LEAN = -0.6
+const FOLD_LEAN = 0.3
+const HANG_LEAN = -0.12
+const BLOWN_LEAN = -0.75
+-- Run through, held: for HIT_STOP (real) its body moves at HIT_RATE (StabClock), on red, it and the
+-- bone black (TeleCounterEffect), then at SLOW_RATE until the closer shot, then at its own speed
+const HIT_STOP = 0.16
+const HIT_RATE = 0.12
+const SLOW_RATE = 0.55
+-- How far the beam shoves it along itself (at its scale)
+const BEAM_SHOVE = 3
 -- Where its Blaster2 comes, off the one pinned: BLASTER_BACK back toward where it came from,
 -- BLASTER_SIDE to the right (negative: the left, away from the side the camera watches from),
 -- BLASTER_UP up, looking at it (at its scale)
@@ -90,10 +96,12 @@ for(I = 1, BOUNCES.length) Hits:push(BounceStart + I * BOUNCE_TIME)
 const LastHit = Hits[Hits.length]
 -- Driven on from the last bounce, run through at Stab
 const Stab = LastHit + PUSH_TIME
--- Seen whole from the side, slowed, on red; then closer from CloseAt
-const CloseAt = Stab + SLOW_TIME
-const PointAt = CloseAt + 1.1
-const BlasterAt = PointAt + 0.1
+-- Seen whole from the side; then closer from CloseAt, its soul cracking at CrackAt; then the caster,
+-- pointing
+const CloseAt = Stab + 1
+const CrackAt = CloseAt + 0.5
+const PointAt = CrackAt + 0.8
+const BlasterAt = PointAt + 0.55
 -- Blaster2's own: charging, then its beam
 const BlasterCharge = 1
 const BlasterFire = 1.5
@@ -109,9 +117,8 @@ export const TeleCounterTimes = {
     RiseStart: RiseStart,
     RiseEnd: RiseEnd,
     -- The world blacked out round the cage for the viewers, as the original's black: from the
-    -- snap until the caster points
+    -- snap until it is let go
     BlackStart: SnapCue + 0.05,
-    BlackEnd: PointAt,
     -- The bones of the cage thrusting out
     CageAt: CageAt,
     CageTime: CageTime,
@@ -119,14 +126,18 @@ export const TeleCounterTimes = {
     BounceStart: BounceStart,
     Hits: Hits,
     PushStart: LastHit,
-    -- Driven on in a straight line, then run through on the sharp bone there at once (the cage
-    -- gone under the flash), a hit
+    -- Driven on in a straight line, then run through on the sharp bone (the cage gone at once), a
+    -- hit
     Stab: Stab,
-    -- Slowed, on red, until CloseAt
+    -- Held on red until then
+    RedEnd: Stab + HIT_STOP,
     CloseAt: CloseAt,
-    -- The caster points, and its Blaster2 is summoned
+    -- The bone driven deeper, its soul cracking
+    CrackAt: CrackAt,
+    -- The caster points, and its Blaster2 is summoned, and fires
     PointAt: PointAt,
     BlasterAt: BlasterAt,
+    FireAt: BlasterAt + BlasterCharge,
     BlasterCharge: BlasterCharge,
     BlasterFire: BlasterFire,
     -- Its beam over: let go, and the bones fade
@@ -214,24 +225,46 @@ export function CaughtCFrame(Path: CaughtPath, Cut: number): CFrame {
         const Ahead = Hit:Lerp(Path.Pinned, Alpha)
         const Height = Hit.Y + (Path.Pinned.Y - Hit.Y) * Rise
         const At = Vector3.new(Ahead.X, Height, Ahead.Z)
-        return HeadFirst(Path, At, Forward):Lerp(Upright(Path, At, -0.5, math.pi), Rise)
+        return HeadFirst(Path, At, Forward):Lerp(Upright(Path, At, PUSH_LEAN, math.pi), Rise)
     }
-    -- Run through from behind: jolted by it, then left a little tipped back on it, trembling
-    -- less and less (slowed at first)
+    const Forward = Path.Origin.LookVector
+    const Scale = Path.Scale
+    -- Run through from behind: carried a little further onto the bone and back, folded over it,
+    -- then hung on it
     const Since = StabClock(Cut)
-    const Jerk = math.sin(math.pi * Clamp01(Since / 0.14)) * 0.2
-    const Settle = 1 - (1 - Clamp01(Since / POSE_TIME)) ^ 3
-    const Tremble = math.max(1 - Since / 0.8, 0)
-    const Lean = -0.5 + (0.5 - STAB_LEAN) * Settle + Jerk
-    return Upright(Path, Path.Pinned + Right * math.sin(Since * 90) * 0.1 * Tremble, Lean, math.pi)
+    const Fold = 1 - (1 - Clamp01(Since / 0.09)) ^ 3
+    const Hang = Smooth((Since - 0.09) / 0.5)
+    let Lean = PUSH_LEAN + (FOLD_LEAN - PUSH_LEAN) * Fold + (HANG_LEAN - FOLD_LEAN) * Hang
+    let At = Path.Pinned + Forward * math.sin(math.pi * Clamp01(Since / 0.3)) * 1.3 * Scale
+    -- The bone driven deeper: jerked along with it
+    const Crack = CrackJolt(Cut)
+    Lean += 0.22 * Crack
+    At -= Forward * 0.7 * Crack * Scale
+    -- In the beam: shoved along it, blown back, shaking all through
+    const Beam = Cut - Times.FireAt
+    if(Beam > 0) {
+        const Shoved = 1 - math.exp(-Beam * 7)
+        const Way = BlasterFace(Path).LookVector
+        const Shake = (Right * math.sin(Beam * 97) + Vector3.yAxis * math.sin(Beam * 83 + 1)) * 0.16
+        At += (Way * BEAM_SHOVE * Shoved + Shake) * Scale
+        Lean += (BLOWN_LEAN - Lean) * Shoved + math.sin(Beam * 61) * 0.06
+    }
+    return Upright(Path, At, Lean, math.pi)
 }
 
--- How long it has been run through at time Cut, as it is seen: slowed to SLOW_RATE for
--- SLOW_TIME, then at its own speed; 0 before
+-- How long it has been run through at time Cut, as its body moves: all but still for HIT_STOP,
+-- slowed until CloseAt, then at its own speed; 0 before
 export function StabClock(Cut: number): number {
     const Since = math.max(Cut - TeleCounterTimes.Stab, 0)
-    if(Since < SLOW_TIME) return Since * SLOW_RATE
-    return SLOW_TIME * SLOW_RATE + (Since - SLOW_TIME)
+    const Slow = TeleCounterTimes.CloseAt - TeleCounterTimes.Stab - HIT_STOP
+    return math.min(Since, HIT_STOP) * HIT_RATE + math.clamp(Since - HIT_STOP, 0, Slow) * SLOW_RATE + math.max(Since - HIT_STOP - Slow, 0)
+}
+
+-- The jolt as the bone is driven deeper: 0 to 1 at once, dying away
+export function CrackJolt(Cut: number): number {
+    const Since = Cut - TeleCounterTimes.CrackAt
+    if(Since <= 0) return 0
+    return Clamp01(Since / 0.04) * math.exp(-math.max(Since - 0.04, 0) * 9)
 }
 
 -- Where its Blaster2 stands, looking at the one pinned
@@ -243,23 +276,14 @@ export function BlasterFace(Path: CaughtPath): CFrame {
     return CFrame.lookAt(At, Path.Pinned)
 }
 
--- How far its arms and legs are flung forward at time Cut, run through: 0 before, 1 once
--- there, overshooting a little on the way
-export function StabPose(Cut: number): number {
-    if(Cut < TeleCounterTimes.Stab) return 0
-    const Alpha = Clamp01(StabClock(Cut) / POSE_TIME)
-    -- Back out: past 1 and back
-    const Over = 1.7
-    return 1 + (Over + 1) * (Alpha - 1) ^ 3 + Over * (Alpha - 1) ^ 2
-}
-
 -- The sharp bone it is run through on: its tip (out of its front, toward the caster) at time Cut,
--- going on out a little more and more, the way it points, and how long it is
+-- the way it points, and how long it is
 export function StabBone(Path: CaughtPath, Cut: number): [Vector3, Vector3, number] {
     const Forward = Path.Origin.LookVector
-    const Grow = SPIKE_GROW * (1 - (1 - Clamp01(StabClock(Cut) / GROW_TIME)) ^ 2)
-    const Tip = Path.Pinned - Forward * (STAB_THROUGH + Grow) * Path.Scale
-    return [Tip, -Forward, SPIKE_LENGTH * Path.Scale]
+    const Thrust = 1 - (1 - Clamp01((Cut - TeleCounterTimes.Stab) / THRUST_TIME)) ^ 2
+    const Deeper = 1 - (1 - Clamp01((Cut - TeleCounterTimes.CrackAt) / THRUST_TIME)) ^ 2
+    const Out = -STAB_BEHIND + (STAB_BEHIND + STAB_THROUGH) * Thrust + STAB_DEEPER * Deeper
+    return [Path.Pinned - Forward * Out * Path.Scale, -Forward, SPIKE_LENGTH * Path.Scale]
 }
 
 -- Where the cage's rows run along it, from and to (studs ahead of where it was caught, scaled)

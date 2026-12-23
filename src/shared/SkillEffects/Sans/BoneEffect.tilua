@@ -1,6 +1,7 @@
 import { MovesFolder } from "../../Common/Folders"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { AssetModels } from "../../Common/AssetFolders"
+import { Clamp01 } from "../../Common/Math"
 
 -- Sans's Bones as each client sees them. The server only says where each starts, how fast it
 -- flies and when (server/Skills/Sans/Bone): the model is cloned and moved here, every frame, so it moves
@@ -101,7 +102,7 @@ function SetFade(Bone: Flying, Alpha: number) {
 
 -- 0 to 1, as the original's rise: Back, Out (it overshoots, then settles)
 function Ease(Alpha: number): number {
-    return TweenService:GetValue(math.clamp(Alpha, 0, 1), Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    return TweenService:GetValue(Clamp01(Alpha), Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 }
 
 function Step() {
@@ -161,14 +162,16 @@ function Step() {
         }
         const Flown = math.min(Speed * Time, Bone.Reach)
         Bone.Part.CFrame = CFrame.new(Bone.Start.LookVector * Flown) * Bone.Start
-        if(Time >= FadeAt) SetFade(Bone, Bone.FadeTime > 0 ? math.clamp((Time - FadeAt) / Bone.FadeTime, 0, 1) : 1)
+        if(Time >= FadeAt) SetFade(Bone, Bone.FadeTime > 0 ? Clamp01((Time - FadeAt) / Bone.FadeTime) : 1)
     }
 }
 
 -- A Bone the server fired: Id is what its stop is sent with
-export function PlayBone(Id: number, Start: CFrame, Velocity: Vector3, StartedAt: number, Lifetime: number, Appear: Vector3, GrowTime: number, HoldTime: number, FadeTime: number, Reach: number) {
+export function PlayBone(Id: number, Start: CFrame, Velocity: Vector3, StartedAt: number, Lifetime: number, Appear: Vector3, GrowTime: number, HoldTime: number, FadeTime: number, Reach: number, Long: boolean) {
     Remove(Id)
-    const Part = Template:Clone()
+    -- Long: X-Event's bone, which Studio may not have yet: Sans's stands in
+    const Own = Long ? AssetModels:FindFirstChild("XTCross")?:FindFirstChild("LongBone") : nil
+    const Part = (Own and Own:IsA("BasePart") ? Own : Template):Clone()
     -- The root is the hitbox's shape, unseen; the mesh welded to it is what shows
     Part.Anchored = true
     Part.CanCollide = false

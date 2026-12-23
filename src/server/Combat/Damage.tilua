@@ -166,7 +166,7 @@ function DrainKR(Stats: BaseStats): number {
 const SLOW_EVERY = math.round(KR_DRAIN_INTERVAL / KR_FAST_INTERVAL)
 let SinceDrain = 0
 let Tick = 0
-RunService.Heartbeat:Connect(function(Delta: number) {
+RunService.Heartbeat:Connect((Delta: number) => {
     SinceDrain += Delta
     if(SinceDrain < KR_FAST_INTERVAL) return
     SinceDrain -= KR_FAST_INTERVAL

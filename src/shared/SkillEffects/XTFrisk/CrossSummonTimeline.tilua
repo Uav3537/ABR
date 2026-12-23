@@ -1,3 +1,5 @@
+import { Flat } from "../../Common/Math"
+
 -- XTFrisk's CrossSummon (phase 2's Overwrite2): times and places both sides need, and the
 -- friend's flight, stepped the same way by the server (which judges the strike) and every client
 -- (which draws it). All from the original's CrossSumon (live ABL, 2026-12-19). Times are in
@@ -35,7 +37,7 @@ export function StepFriend(At: CFrame, Goal: Vector3, Delta: number, Size: numbe
     const Distance = Offset.Magnitude
     const Move = math.min(SPEED * Size * Delta, math.max(Distance - STOP_DISTANCE * Size, 0))
     const Position = Move > 0 ? At.Position + Offset.Unit * Move : At.Position
-    const Flat = Vector3.new(Offset.X, 0, Offset.Z)
-    const Way = Flat.Magnitude > 1e-3 ? Flat.Unit : At.LookVector
+    const Level = Flat(Offset)
+    const Way = Level.Magnitude > 1e-3 ? Level.Unit : At.LookVector
     return CFrame.lookAt(Position, Position + Way)
 }

@@ -1,7 +1,7 @@
 import { EffectsFolder } from "../../Common/Folders"
 import { InRange, Overlay, ShakeNear, Tween } from "../../Effects/EffectParts"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
-import { Lerp } from "../../Common/Math"
+import { Lerp, Clamp01 } from "../../Common/Math"
 
 -- GTFrisk's Hate1 as each client sees it (server/Skills/GTFrisk/Hate1): once the blade is
 -- in, a red light charging where it went in, swelling and brightening, red sparks drawn into it
@@ -100,7 +100,7 @@ export function PlayHate1Charge(Id: number, Victim: Model, At: Vector3, StartedA
     }
     OnCancel(Id, Stop)
     Step = RunService.Heartbeat:Connect((Delta) => {
-        const Alpha = math.clamp(1 - (ChargeTime - (workspace:GetServerTimeNow() - StartedAt)) / ChargeTime, 0, 1)
+        const Alpha = Clamp01(1 - (ChargeTime - (workspace:GetServerTimeNow() - StartedAt)) / ChargeTime)
         if(Alpha >= 1) {
             Stop()
             return

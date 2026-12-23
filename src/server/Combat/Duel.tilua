@@ -1,7 +1,7 @@
 import type { DuelResult } from "../../shared/State/DuelState"
 import type { ConfiguredClass } from "../../shared/Classes/Stats"
 import { DUEL_ID_ATTRIBUTE, DUEL_PLAYERS_ATTRIBUTE, DUEL_TAG, INVITE_TIME, SPECTATING_ATTRIBUTE } from "../../shared/State/DuelState"
-import { GetEntity, IsDead, MarkChanged, OnDied } from "../Core/Entity"
+import { GetEntity, IsDead, MarkChanged, OnDied, SyncTo } from "../Core/Entity"
 import { InCutscene } from "../Core/Cutscene"
 import { Judge } from "./PvP"
 import { DropCharacter, IsIngame, PlayerState, ReturnToMenu, SpawnCharacter } from "../Core/Ingame"
@@ -102,19 +102,12 @@ function ArenaOf(Box: Model): [CFrame, Vector3] {
         Max = Max:Max(Part.Position + Half)
     }
     if(Min.X > Max.X) {
-        const [Centre, Size] = Box:GetBoundingBox()
+        const { CFrame: Centre, Size } = Box:GetBoundingBox()
         return [Centre, Size]
     }
     Min = Min + Vector3.new(AREA_WALL_INSET, AREA_FLOOR_INSET, AREA_WALL_INSET)
     Max = Max - Vector3.new(AREA_WALL_INSET, AREA_CEILING_INSET, AREA_WALL_INSET)
     return [CFrame.new((Min + Max) / 2), (Max - Min):Max(Vector3.zero)]
-}
-
--- Player's 1v1 as a spectator (their state's), if any
-function SpectatedBy(Player: Player): DuelData | nil {
-    const State = PlayerState[Player]
-    if(not State or State.Type ~= "spectate") return nil
-    return Duels[State.DuelId]
 }
 
 export function IsSpectating(Player: Player): boolean {
@@ -151,7 +144,7 @@ export function Spectate(Player: Player, Target: Player) {
         Judge(Player)
         DropCharacter(Player)
         -- As back from a character: the menu's checks after go from now
-        ReturnedAt = tick()
+        ReturnedAt = os.clock()
     } else if(State.Type == "spectate") {
         if(State.DuelId == Duel.Id) return
         Detach(Player, Duels[State.DuelId])
@@ -165,6 +158,9 @@ export function Spectate(Player: Player, Target: Player) {
     Player:SetAttribute(SPECTATING_ATTRIBUTE, Duel.Id)
     Player.ReplicationFocus = Duel.Focus
     CloseMenu(Player)
+    -- One whose stats this client missed would show the tag's template (1/1, every bar full)
+    -- until something changed them
+    SyncTo(Player)
     FireClient(Player, "SpectateStart", Duel.Area, Duel.AreaSize, Duel.Duelists[1], Duel.Duelists[2])
 }
 
@@ -246,7 +242,7 @@ function Respawn(Challenger: Player, Opponent: Player): [Model, Model] | nil {
     const Characters: { [number]: Model | nil } = {}
     let Waiting = Pair.length
     for(const [i, Player] of Pair:entries()) {
-        task.spawn(function() {
+        task.spawn(() => {
             Characters[i] = SpawnCharacter(Player, Classes[i])
             Waiting--
         })
@@ -343,7 +339,7 @@ const LOSER_GONE_WAIT = 30
 -- Loser was in none
 function EndDuel(Loser: Player, Died: boolean = false) {
     let Winner: Player | nil = nil
-    for(const Other of Players:GetPlayers()) {
+    for(const [_, Other] of ipairs(Players:GetPlayers())) {
         if(GetEntity(Other.Character)?.Stats.DuelWith == Loser) {
             Winner = Other
             break
@@ -378,7 +374,7 @@ function EndDuel(Loser: Player, Died: boolean = false) {
         Back()
         return
     }
-    task.spawn(function() {
+    task.spawn(() => {
         const From = os.clock()
         while(Loser.Parent == Players and Loser.Character == LoserCharacter and LoserCharacter.Parent ~= nil
             and os.clock() - From < LOSER_GONE_WAIT) task.wait()
@@ -405,7 +401,7 @@ export function RequestDuel(From: Player, To: Player, Ready: (Player: Player) =>
         return
     }
     const Invite: Invite = { Until: workspace:GetServerTimeNow() + INVITE_TIME, Expire: nil }
-    Invite.Expire = task.delay(INVITE_TIME, function() {
+    Invite.Expire = task.delay(INVITE_TIME, () => {
         -- Running now: nothing to cancel
         Invite.Expire = nil
         Drop(To, From, "Expired")

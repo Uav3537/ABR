@@ -1,0 +1,3 @@
+-- The scale X-Event's skills' lengths were seen at in the original (his own Size, shared/Classes/
+-- Configs/XTCross): a skill's lengths go times the caster's scale over it
+export const OWN_SCALE = 0.95

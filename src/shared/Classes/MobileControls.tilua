@@ -31,7 +31,7 @@ export const BUTTON_FRAME_HEIGHT = 370
 const LOCK_TAP_WINDOW = 0.18
 -- A button waiting on a tap in the world (Lock, Teleport) is tinted this
 const ARMED_COLOR = Color3.fromRGB(255, 213, 0)
-const IDLE_COLOR = Color3.fromRGB(255, 255, 255)
+const IDLE_COLOR = Color3.new(1, 1, 1)
 -- How long a wait for ContextActionService's own Gui goes on before the frame is left as it is
 const GUI_WAIT = 10
 -- Roblox's jump button is put this far off, as the original puts it, with the game's own on
@@ -146,7 +146,7 @@ export function StartMobileControls(Pro: Instance, Actions: MobileActions): Mobi
     const PressLock = () => {
         -- As Controller's ToggleLock: the lock stays as it is while a cutscene has the camera
         if(IsCameraSuspended()) return
-        const Now = tick()
+        const Now = os.clock()
         const Last = GetLastTarget()
         -- Twice quickly: back to the last target (or off the current one), as the L key
         if(Now - LastLockPress <= LOCK_TAP_WINDOW and Last) {
@@ -268,7 +268,7 @@ export function StartMobileControls(Pro: Instance, Actions: MobileActions): Mobi
     }))
 
     -- The buttons' positions are in a frame along the bottom of the screen, as the original's
-    task.spawn(function() {
+    task.spawn(() => {
         const Gui = Players.LocalPlayer:WaitForChild("PlayerGui"):WaitForChild("ContextActionGui", GUI_WAIT)
         const Frame = Gui?:WaitForChild("ContextButtonFrame", GUI_WAIT)
         if(not Frame or not Frame:IsA("Frame")) {
@@ -281,7 +281,7 @@ export function StartMobileControls(Pro: Instance, Actions: MobileActions): Mobi
 
     -- A swipe answers a skill waiting on a key first, whatever took it (the original's
     -- Telekinesis); else, with swipe dashing, it dashes that way
-    Connections:Add(UserInputService.TouchSwipe:Connect(function(Direction: Enum.SwipeDirection, _Touches: number, Processed: boolean) {
+    Connections:Add(UserInputService.TouchSwipe:Connect((Direction: Enum.SwipeDirection, _Touches: number, Processed: boolean) => {
         const Key = SwipeKeys[Direction]
         if(Key ~= nil and Actions.AnswerKey(Key)) return
         if(not GetMobileSettings().SwipeDash or Processed or not Actions.CanAct()) return
@@ -290,7 +290,7 @@ export function StartMobileControls(Pro: Instance, Actions: MobileActions): Mobi
     }))
 
     -- A skill's card picked: Lock and Teleport stop waiting, as only one thing takes the next touch
-    Connections:Add(SkillArmed:Connect(function(Action: ActionType | nil) {
+    Connections:Add(SkillArmed:Connect((Action: ActionType | nil) => {
         if(Action == nil) return
         LockArmed = false
         TeleportArmed = false
@@ -299,7 +299,7 @@ export function StartMobileControls(Pro: Instance, Actions: MobileActions): Mobi
     -- A swipe along the page's name turns the page, as in the original
     const Page = Pro:FindFirstChild("Frame")?:FindFirstChild("Page")
     if(Page and Page:IsA("GuiObject")) {
-        Connections:Add(Page.TouchSwipe:Connect(function(Direction: Enum.SwipeDirection) {
+        Connections:Add(Page.TouchSwipe:Connect((Direction: Enum.SwipeDirection) => {
             const Action: ActionType | nil = Direction == Enum.SwipeDirection.Left ? "PageLeft"
                 : Direction == Enum.SwipeDirection.Right ? "PageRight" : nil
             if(not Action or not Actions.CanAct()) return

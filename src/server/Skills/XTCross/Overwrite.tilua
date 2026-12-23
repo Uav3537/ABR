@@ -1,0 +1,43 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { InstanceMap } from "../../../shared/Common/InstanceMap"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { AttachModel, DropKnife, GLITCH_TIME, KnifeGlitch } from "./Knives"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+
+-- X-Event's OVERWRITE button (phase 2), out beside him all the while his Overwrite page is shown, as the
+-- original's (its Module's OnSwitch and the server's "Overwrite" message, seen live 2026-12-23): his hand
+-- held over it (Overwrite/Button, the original's Cross.Button), and it comes with a burst of glitch and a
+-- sound (Overwrite/Open) and goes with a burst alone, as his greatsword does. Not XTFrisk's button
+-- (server/Skills/XTFrisk/Overwrite), whose size, burst and joint differ
+
+const HAND_FADE = 0.2
+
+-- What takes the button and the pose away, by character, while the page is shown
+const Shown: { [Model]: () => void } = InstanceMap()
+
+-- Character's Overwrite page shown (On) or not, in its Phase: nothing if it already is as asked
+export function SetOverwritePage(Character: Model, Phase: number, On: boolean) {
+    const Hide = Shown[Character]
+    if(not On) {
+        if(Hide) {
+            Shown[Character] = nil
+            Hide()
+        }
+        return
+    }
+    if(Hide) return
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+
+    const Anim = XTCrossAnimation(Phase, "Overwrite", "Button")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, HAND_FADE, "None", "Restart", 1, true)
+    const Button = AttachModel(Character, AssetModels:FindFirstChild("XTCross")?:FindFirstChild("Overwrite"), "Root", Root, "Overwrite")
+    if(Button) task.delay(GLITCH_TIME, KnifeGlitch, Button, false)
+    const Sound = XTCrossSound(Phase, "Overwrite", "Open")
+    if(Sound) PlaySound(Sound, Root)
+    Shown[Character] = () => {
+        if(Anim) StopAnimations(Character, [Anim], HAND_FADE)
+        if(Button) DropKnife(Button)
+    }
+}

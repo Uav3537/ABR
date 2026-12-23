@@ -46,7 +46,7 @@ export function PlayFist(Id: number, From: CFrame, StartedAt: number, Times: Fis
     let Gone = false
     let Fell = false
     let NextGhost = Times.Punch
-    const Connection = RunService.RenderStepped:Connect(function() {
+    const Connection = RunService.RenderStepped:Connect(() => {
         const Time = workspace:GetServerTimeNow() - StartedAt
         const Up = Down ? DrawUp(Time / Times.Punch, Scale) : 0
         Model:PivotTo(From * CFrame.new(0, 0, Up - FistReach(Time, Times)))

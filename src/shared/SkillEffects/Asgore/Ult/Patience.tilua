@@ -1,9 +1,10 @@
 import { PATIENCE_TIMES, PatienceSlowness, PatienceStory, SOULS } from "../UltTimeline"
 import { EffectsFolder } from "../../../Common/Folders"
 import { PlaySound } from "../../../Common/Sound"
-import { Smooth } from "../../../Common/Math"
-import { SLOW_SATURATION, SLOW_CONTRAST, FindSound, Now, RootOf, PartOf, RopePart, ImpaleBurst, Shake } from "./Common"
+import { Smooth, Clamp01 } from "../../../Common/Math"
+import { SLOW_SATURATION, SLOW_CONTRAST, FindSound, Now, PartOf, RopePart, ImpaleBurst, Impact } from "./Common"
 import type { PatienceState, Playing } from "./Common"
+import { RootOf } from "../../../Common/Instances"
 
 -- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Patience's part
 
@@ -105,7 +106,7 @@ function DropRope(Patience: PatienceState, Fade: number) {
     for(const Ring of Rings) TweenService:Create(Ring, TweenInfo.new(Fade), { Transparency: 1 }):Play()
     const Started = os.clock()
     const Fading = RunService.RenderStepped:Connect(() => {
-        const Alpha = math.clamp((os.clock() - Started) / math.max(Fade, 1e-3), 0, 1)
+        const Alpha = Clamp01((os.clock() - Started) / math.max(Fade, 1e-3))
         if(Rope) Rope.Transparency = NumberSequence.new(Alpha)
     })
     task.delay(Fade, () => {
@@ -137,7 +138,7 @@ export function StepPatience(Play: Playing) {
     const Hand = Patience.Hand
     const Rope = Patience.Rope
     if(Tip and Hand and Torso) {
-        const Alpha = math.clamp((Time - PATIENCE_TIMES.RopeOut) / (PATIENCE_TIMES.Catch - PATIENCE_TIMES.RopeOut), 0, 1)
+        const Alpha = Clamp01((Time - PATIENCE_TIMES.RopeOut) / (PATIENCE_TIMES.Catch - PATIENCE_TIMES.RopeOut))
         Tip.CFrame = CFrame.new(Hand.WorldPosition:Lerp(Torso.Position, 1 - (1 - Alpha) * (1 - Alpha)))
         if(Rope) {
             const Wave = ROPE_WAVE * (1 - Alpha) * math.sin(Time * 40)
@@ -176,10 +177,10 @@ export function StepPatienceView(Play: Playing) {
         Play.Done[Name] = true
         return true
     }
-    if(Once("ViewKick", PATIENCE_TIMES.Kick)) Shake(2, 0.3)
-    if(Once("ViewCatch", PATIENCE_TIMES.Catch)) Shake(1.5, 0.25)
-    if(Once("ViewImpale", PATIENCE_TIMES.Impale)) Shake(6, 0.7)
-    if(Once("ViewSpin", PATIENCE_TIMES.SpinHit)) Shake(4, 0.5)
+    if(Once("ViewKick", PATIENCE_TIMES.Kick)) Impact(Play, 2.5, 0.3, 6)
+    if(Once("ViewCatch", PATIENCE_TIMES.Catch)) Impact(Play, 2, 0.25, 6)
+    if(Once("ViewImpale", PATIENCE_TIMES.Impale)) Impact(Play, 7, 0.7, 12, SOULS[4].Color)
+    if(Once("ViewSpin", PATIENCE_TIMES.SpinHit)) Impact(Play, 5, 0.5, 10)
     const Slow = PatienceSlowness(Real)
     if(Slow > 0) {
         let Grade = Patience.Grade

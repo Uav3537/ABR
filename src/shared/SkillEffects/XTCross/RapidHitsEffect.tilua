@@ -1,0 +1,51 @@
+import { AssetModels } from "../../Common/AssetFolders"
+import { Spawn, Tween } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+
+-- X-Event's RapidHits on every client: the wind whirling round the one he cuts, as the original's
+-- WindEffect (Effects.Combat.KnifeBarrage). The hits are the server's (server/Skills/XTCross/RapidHits)
+
+const RunService = game:GetService("RunService")
+
+export const RAPID_HITS_COLOR = Color3.fromRGB(246, 0, 255)
+const WIND_TIME = 1
+const FADE_TIME = 0.05
+-- What is left of its particles goes by itself after it
+const LINGER = 2
+-- Radians a 1/60 s, about each of its own axes
+const SPIN = Vector3.new(2, 1, 3)
+-- Not drawn further than this from the camera
+const EFFECT_RANGE = 650
+
+export function PlayRapidHitsWind(Id: number, At: CFrame) {
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("RapidHitsWind")
+    if(not Template or not Template:IsA("BasePart")) return
+    if((workspace.CurrentCamera.CFrame.Position - At.Position).Magnitude > EFFECT_RANGE) return
+    const Part = Spawn(Template, WIND_TIME + FADE_TIME + LINGER)
+    Part.CFrame = At
+    Part.Color = RAPID_HITS_COLOR
+    const Emitters: ParticleEmitter[] = []
+    for(const [_, Each] of ipairs(Part:GetDescendants())) {
+        if(not Each:IsA("ParticleEmitter")) continue
+        Each.Color = ColorSequence.new(RAPID_HITS_COLOR)
+        Each.Enabled = true
+        Emitters:push(Each)
+    }
+    const StartedAt = os.clock()
+    let Connection: RBXScriptConnection | nil = nil
+    const Stop = () => {
+        Connection?:Disconnect()
+        ClearCancel(Id)
+        for(const Each of Emitters) Each.Enabled = false
+        Tween(Part, FADE_TIME, { Transparency: 1 })
+    }
+    OnCancel(Id, Stop)
+    Connection = RunService.RenderStepped:Connect((Delta) => {
+        if(Part.Parent == nil or os.clock() - StartedAt >= WIND_TIME) {
+            Stop()
+            return
+        }
+        const Turn = SPIN * Delta * 60
+        Part.CFrame *= CFrame.Angles(Turn.X, Turn.Y, Turn.Z)
+    })
+}

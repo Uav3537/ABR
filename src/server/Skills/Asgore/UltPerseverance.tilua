@@ -1,10 +1,9 @@
 import type { UltScene } from "./Ult"
-import { BIND_TIME, HammerHit, NAIL_DRIVEN, NAIL_SPOTS, NAIL_STUCK, PERSEVERANCE_TIMES } from "../../../shared/SkillEffects/Asgore/UltTimeline"
-import { BOUND_CHAIN, BOUND_FROM, BOUND_NAME, BOUND_NAILED } from "../../../shared/SkillEffects/Asgore/PerseveranceTether"
+import { BIND_TIME, HAMMER_POSES, HammerHit, NAIL_DRIVEN, NAIL_SPOTS, NAIL_STUCK, PERSEVERANCE_TIMES, NAIL_LENGTH, NAIL_WIDTH, NAIL_HEAD, NAIL_HEAD_THICK, NAIL_COLOR } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { BOUND_CHAIN, BOUND_FROM, BOUND_NAME, BOUND_NAILED } from "../../../shared/SkillEffects/Asgore/PerseveranceChains"
 import { CommonFolder } from "../../../shared/Common/AssetFolders"
 import { MovesFolder } from "../../../shared/Common/Folders"
-import { Smooth } from "../../../shared/Common/Math"
-import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlayAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
 import { IsDead } from "../../Core/Entity"
 import { HoldStun, Stun } from "../../Combat/Stun"
@@ -15,6 +14,9 @@ import { HoldByServer } from "../../Movement/Movement"
 import { AsgoreAnimation, AsgoreSound } from "./Animations"
 import { GroundUnder } from "./Geyser"
 import { PlaceCaster } from "./UltDetermination"
+import { Clamp01 } from "../../../shared/Common/Math"
+
+const RunService = game:GetService("RunService")
 
 -- The Soul Ult's Perseverance, on the server: chains whirled and thrown with the left hand bind
 -- both wrists and both ankles of the one pinned, pull it out of the ground and lay it on its back.
@@ -26,7 +28,7 @@ import { PlaceCaster } from "./UltDetermination"
 -- damage but none moves it, outlined in pink (OUTLINE_COLOR) all the while. Only its look is lying
 -- down: it is hit as one standing. Then the chains and nails go and it gets up, still stunned for
 -- AFTER_STUN as a hit stuns: a knockback meanwhile sends it flying as ever
--- The chains are Perseverance's own (the ball tether's, shared/SkillEffects/Asgore/PerseveranceTether),
+-- The chains are Perseverance's own (shared/SkillEffects/Asgore/PerseveranceChains),
 -- drawn by every client between attachments made here: in its limbs, and in the caster's hand or
 -- the nails (a BOUND_NAME model in Workspace.Moves), during the cutscene and after
 
@@ -47,12 +49,6 @@ const LIMB_END = Vector3.new(0, -1, 0)
 const APEX_BACK = 3
 const APEX_UP = 12
 const LAND_BACK = 7
--- A nail: this long and wide, its head this wide and thick
-const NAIL_LENGTH = 2.6
-const NAIL_WIDTH = 0.3
-const NAIL_HEAD = 0.75
-const NAIL_HEAD_THICK = 0.18
-const NAIL_COLOR = Color3.fromRGB(70, 66, 74)
 -- What every chain's attachment is called, in the limbs and the caster's hand
 const ATTACHMENT_NAME = "PerseveranceChain"
 
@@ -68,7 +64,7 @@ function Attach(Part: BasePart, At: Vector3): Attachment {
     return Made
 }
 
--- A chain from From to To, for every client to draw (PerseveranceTether's bound chains): From
+-- A chain from From to To, for every client to draw (PerseveranceChains' bound chains): From
 -- is changed as the chain is nailed
 function MakeChain(From: Attachment, To: Attachment, Parent: Instance): ObjectValue {
     const Chain = Instance.new("ObjectValue")
@@ -179,7 +175,10 @@ export function PlayPerseverance(Scene: UltScene) {
     Model.Parent = MovesFolder
     const Attachments: Attachment[] = []
     let Finished = false
+    -- The cutscene over: nothing sets TossAnim's speed after it
+    let TossOver = false
     Scene.Cleanup = () => {
+        TossOver = true
         for(const Anim of [ChainAnim, ThrowAnim, TossAnim]) {
             if(Anim) StopAnimations(Character, [Anim], 0.2)
         }
@@ -261,14 +260,32 @@ export function PlayPerseverance(Scene: UltScene) {
         if(Since < Times.Jump) return Start
         if(Since < Times.Apex) {
             const Alpha = (Since - Times.Jump) / (Times.Apex - Times.Jump)
-            const Flat = Start.Position:Lerp(Apex, Alpha)
+            const Level = Start.Position:Lerp(Apex, Alpha)
             const Up = 1 - (1 - Alpha) * (1 - Alpha)
-            return Facing(Vector3.new(Flat.X, Start.Y + (Apex.Y - Start.Y) * Up, Flat.Z))
+            return Facing(Vector3.new(Level.X, Start.Y + (Apex.Y - Start.Y) * Up, Level.Z))
         }
         if(Since < FallFrom) return Facing(Apex)
-        const Alpha = math.clamp((Since - FallFrom) / (Times.Land - FallFrom), 0, 1)
-        const Flat = Apex:Lerp(Landed, Alpha)
-        return Facing(Vector3.new(Flat.X, Apex.Y + (Landed.Y - Apex.Y) * Alpha * Alpha, Flat.Z))
+        const Alpha = Clamp01((Since - FallFrom) / (Times.Land - FallFrom))
+        const Level = Apex:Lerp(Landed, Alpha)
+        return Facing(Vector3.new(Level.X, Apex.Y + (Landed.Y - Apex.Y) * Alpha * Alpha, Level.Z))
+    }
+
+    -- The throws slowed to when each hammer goes (HAMMER_POSES at Hammers), then on as it was
+    if(TossAnim and not Scene.Skipped()) {
+        task.spawn(() => {
+            for(const [Index, Pose] of ipairs(HAMMER_POSES)) {
+                const Out = Times.Hammers[Index]
+                while(Scene.Now() < At(Out)) {
+                    if(TossOver or Scene.Skipped()) return
+                    RunService.Heartbeat:Wait()
+                }
+                if(TossOver) return
+                const NextOut = Times.Hammers[Index + 1] as number | nil
+                const NextPose = HAMMER_POSES[Index + 1] as number | nil
+                const Rate = NextOut ~= nil and NextPose ~= nil ? (NextPose - Pose) / (NextOut - Out) : 1
+                SetAnimationSpeed(Character, TossAnim, Rate, Pose)
+            }
+        })
     }
 
     -- Each hammer drives its nail in as it lands

@@ -66,7 +66,7 @@ export function SetOverwritePage(Character: Model, Phase: number, On: boolean) {
     const Root = Character:FindFirstChild("HumanoidRootPart")
     if(not Root or not Root:IsA("BasePart")) return
     const Anim = XTFriskAnimation(Phase, "Normal", "OverwriteButton")
-    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, HAND_FADE, "None", "Restart")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, HAND_FADE, "None", "Restart", 1, true)
     const TakeButton = PutButton(Character, Root)
     FireAll("XTFriskButton", Character)
     const Sound = XTFriskSound(Phase, "Overwrite", "Open")

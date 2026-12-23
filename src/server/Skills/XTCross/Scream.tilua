@@ -1,0 +1,94 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { BLAST_AT, LENGTH, LINE_FROM } from "../../../shared/SkillEffects/XTCross/ScreamTimeline"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { MapUnder } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FlatFacing } from "../XTFrisk/Catch"
+import { FindAlongLine, Strike } from "../XTFrisk/Trescuchillos"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+import { OWN_SCALE } from "./Scale"
+
+-- X-Event's Scream (phase 2, Normal page's fifth skill), as the original's, seen live 2026-12-23
+-- (observed/XTCross/Scream): at LAUNCH_AT a line runs off along the ground the way he faces then (the
+-- aim plays no part), and as it is through, the whole of it goes up, hitting everyone round it at once
+-- and throwing them on ahead of him. A block is broken with no hit, and they are thrown all the same;
+-- one with Dodge left, or in a knockback already, is thrown too.
+-- The user's word on it: hit before the line goes up, it is called off and hits no one;
+-- and it runs along the map under him, not used with none there (Skills' SkillChecks)
+
+-- From the press, in seconds: the line leaves him, and he is let go
+const LAUNCH_AT = 0.504
+const END = 1.108
+-- The hit comes this long after the line starts going up
+const HIT_AFTER = 0.058
+const ANIM_SPEED = 1.7
+-- The hitbox, a cylinder lying along the line
+const RADIUS = 11
+
+-- Seen: 9 on the 150 Defense dummy at his Attack 80
+const HIT: DamageInfo = { Damage: 9 * 150 / 80, KR: false, BreakBlock: false }
+-- The original's Vel, a stud ahead and one up a frame, "Linear" for the 14.8 studs each way
+const AWAY: KnockbackInfo = { Strength: math.sqrt(2) * 60, AirTime: 0.247, SlideDivide: 1.03, CentreLanding: true }
+
+export function Scream(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = XTCrossAnimation(Phase, "Normal", "Scream")
+
+    const StartedAt = os.clock()
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const WaitFor = (At: number): boolean => WaitUnlessInterrupted(StartedAt + At - os.clock(), Watch) and not Gone()
+    const Finish = () => {
+        if(Anim and Watch.Interrupted()) StopAnimations(Character, [Anim], 0.1)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart", ANIM_SPEED)
+    if(not WaitFor(LAUNCH_AT)) {
+        Finish()
+        return
+    }
+
+    const Way = FlatFacing(Root)
+    const Under = MapUnder(Root.Position)
+    -- Moved off the map since the press
+    if(not Under) {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        Finish()
+        return
+    }
+    const Floor = CFrame.lookAt(Under, Under + Way)
+    const Id = NewEffectId()
+    const StartSound = XTCrossSound(Phase, "Normal", "ScreamStart")
+    if(StartSound) PlaySound(StartSound, Root)
+    FireAll("ScreamFront", Id, Floor, workspace:GetServerTimeNow(), Size)
+    if(not WaitFor(LAUNCH_AT + BLAST_AT)) {
+        CancelEffect(Id)
+        Finish()
+        return
+    }
+
+    FireAll("ScreamBlast", Floor, Size, Phase)
+    -- Gone up, it hits whatever comes of him
+    task.delay(HIT_AFTER, () => {
+        if(Gone()) return
+        for(const Victim of FindAlongLine(Character, Floor, LINE_FROM * Size, LENGTH * Size, RADIUS * Size)) {
+            Strike(Character, Victim, HIT, Way + Vector3.yAxis, AWAY)
+        }
+    })
+    WaitFor(END)
+    Finish()
+}

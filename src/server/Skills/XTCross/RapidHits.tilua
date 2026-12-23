@@ -1,0 +1,150 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, IsKnockedBack, Knockback, PlayDodge, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { HoldBody, InCutscene } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FindInBall, FlatFacing } from "../XTFrisk/Catch"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+import { OWN_SCALE } from "./Scale"
+
+-- X-Event's RapidHits (phase 2, Normal page's first skill), as the original's, seen live 2026-12-23
+-- (observed/XTCross/RapidHits, and its _Miss, _Block, _Dodge and _Knockbacked). At HIT_AT he cuts one in
+-- the ball before him:
+--   missed, or taken by a block (which it breaks), he is left open until MISS_END;
+--   landed, they are held where they are, out of any knockback they were in, through FLURRY hits in all,
+--   and the last one, at LAST_AT, sends them flying the way he faces by then.
+-- One with Dodge left is held and sent flying all the same, dodging each hit in place.
+-- The user's word on it: one only, and hit meanwhile, it is called off and the one held is let go
+
+-- From the press, in seconds
+const HIT_AT = 0.46
+const MISS_END = 0.97
+const FINISH_AT = 1.452
+const LAST_AT = 2.037
+const END = 2.551
+-- The hits before the last one, the first among them, and when each of the others comes
+const FLURRY = 16
+const SECOND_AT = 0.49
+const THIRD_AT = 0.52
+const EVERY = 0.0665
+const HitTime = (Index: number): number => Index == 2 ? SECOND_AT : THIRD_AT + (Index - 3) * EVERY
+-- The ball it hits in: its radius, centred this far before his root
+const RADIUS = 4
+const FORWARD = 4
+
+-- Seen: each hit, the last too, deals 0.6 on the 150 Defense dummy at his Attack 80
+const HIT: DamageInfo = { Damage: 0.6 * 150 / 80, KR: false, BreakBlock: true }
+-- Seen: a stud a frame straight ahead, "Linear" for 0.5 s, then the 1.03 slide
+const AWAY: KnockbackInfo = { Strength: 60, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true }
+
+export function RapidHits(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const StartAnim = XTCrossAnimation(Phase, "Normal", "RapidHitsStart")
+    const FlurryAnim = XTCrossAnimation(Phase, "Normal", "RapidHits")
+    const EndAnim = XTCrossAnimation(Phase, "Normal", "RapidHitsEnd")
+
+    const StartedAt = os.clock()
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const WaitFor = (At: number): boolean => WaitUnlessInterrupted(StartedAt + At - os.clock(), Watch) and not Gone()
+    const Finish = () => {
+        -- Whole, the last one played goes on to its own end
+        if(Watch.Interrupted()) {
+            for(const Anim of [StartAnim, FlurryAnim, EndAnim]) {
+                if(Anim) StopAnimations(Character, [Anim], 0.1)
+            }
+        }
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(StartAnim) PlayAnimation(Character, StartAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    if(not WaitFor(HIT_AT)) {
+        Finish()
+        return
+    }
+
+    const Victim = FindInBall(Character, Root.CFrame, FORWARD * Size, RADIUS * Size, Context.Target)
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    const First = Victim and VictimRoot and VictimRoot:IsA("BasePart") ? Damage(Character, Victim, HIT) : nil
+    if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or not First or First.Blocked) {
+        WaitFor(MISS_END)
+        Finish()
+        return
+    }
+
+    const HitSound = XTCrossSound(Phase, "Knives", "LmbHit")
+    const ShowHit = (Dodged: boolean) => {
+        if(Dodged) PlayDodge(Victim, false)
+        else PlayHurtSound(Victim)
+        if(HitSound) PlaySound(HitSound, VictimRoot)
+    }
+    ShowHit(First.Dodged)
+    FireAll("RapidHitsColor", Victim)
+    if(IsKnockedBack(Victim)) CancelKnockback(Victim)
+    const ReleaseStun = HoldStun(Victim)
+    const HeldVictim = HoldBody(Victim, VictimRoot)
+    const WindId = NewEffectId()
+    FireAll("RapidHitsWind", WindId, VictimRoot.CFrame)
+    const LetGo = () => {
+        HeldVictim.Release()
+        ReleaseStun()
+    }
+    -- Called off partway, or with no one left to hit
+    const Stop = () => {
+        CancelEffect(WindId)
+        LetGo()
+        if(FlurryAnim) StopAnimations(Character, [FlurryAnim], 0.1)
+        Finish()
+    }
+    -- Someone else's knockback or cutscene takes them out of his hands
+    const Lost = () => Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim) or IsKnockedBack(Victim) or InCutscene(Victim)
+
+    if(StartAnim) StopAnimations(Character, [StartAnim], 0.1)
+    if(FlurryAnim) PlayAnimation(Character, FlurryAnim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    for(Index = 2, FLURRY) {
+        if(not WaitFor(HitTime(Index)) or Lost()) {
+            Stop()
+            return
+        }
+        const Result = Damage(Character, Victim, HIT)
+        if(not Result.Blocked) ShowHit(Result.Dodged)
+    }
+
+    if(not WaitFor(FINISH_AT) or Lost()) {
+        Stop()
+        return
+    }
+    if(FlurryAnim) StopAnimations(Character, [FlurryAnim], 0.1)
+    if(EndAnim) PlayAnimation(Character, EndAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    if(not WaitFor(LAST_AT) or Lost()) {
+        if(EndAnim) StopAnimations(Character, [EndAnim], 0.1)
+        Stop()
+        return
+    }
+
+    const Last = Damage(Character, Victim, HIT)
+    if(not Last.Blocked) {
+        ShowHit(Last.Dodged)
+        FireAll("RapidHitsColor", Victim)
+        const Way = FlatFacing(Root)
+        Knockback(Victim, Way.X, 0, Way.Z, AWAY)
+    }
+    -- After the knockback has its own hold on them, so they are not let go in between
+    LetGo()
+    WaitFor(END)
+    Finish()
+}

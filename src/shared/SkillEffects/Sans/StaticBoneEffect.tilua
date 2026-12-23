@@ -1,6 +1,6 @@
 import { MovesFolder } from "../../Common/Folders"
 import { PlayBoneSound } from "./BoneSounds"
-import { AssetModels } from "../../Common/AssetFolders"
+import { StaticBoneTemplate } from "./BoneTemplates"
 
 -- Sans's Static Bones as each client sees them (server/Skills/Sans/StaticBone): each shoots up out of the
 -- ground to where the server put it, overshooting a little, and as soon as it is up sinks
@@ -13,17 +13,11 @@ const Debris = game:GetService("Debris")
 const SHOW_TIME = 0.15
 const FADE_TIME = 0.5
 
-function GetTemplate(): BasePart | nil {
-    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("Staticbone")
-    if(Found and Found:IsA("BasePart")) return Found
-    return nil
-}
-
 -- Top is where it stands once up, facing the way the trail runs; Depth how far under the
 -- ground it starts. StartedAt in GetServerTimeNow: a packet too late to see it rise is dropped
 export function PlayStaticBone(Top: CFrame, StartedAt: number, RiseTime: number, Depth: number) {
     if(workspace:GetServerTimeNow() - StartedAt > RiseTime) return
-    const Template = GetTemplate()
+    const Template = StaticBoneTemplate()
     if(not Template) return
     const Part = Template:Clone()
     const Below = CFrame.new(0, -Depth, 0) * Top
@@ -48,7 +42,7 @@ export function PlayStaticBone(Top: CFrame, StartedAt: number, RiseTime: number,
 
     TweenService:Create(Part, TweenInfo.new(SHOW_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Transparency: 0 }):Play()
     const Rise = TweenService:Create(Part, TweenInfo.new(RiseTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { CFrame: Top })
-    Rise.Completed:Connect(function() {
+    Rise.Completed:Connect(() => {
         if(Part.Parent == nil) return
         TweenService:Create(Part, TweenInfo.new(RiseTime, Enum.EasingStyle.Back, Enum.EasingDirection.In), { CFrame: Below }):Play()
         TweenService:Create(Part, TweenInfo.new(FADE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Transparency: 1 }):Play()

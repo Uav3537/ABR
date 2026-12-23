@@ -1,6 +1,8 @@
 import type { ServerSend } from "../Network/ServerSend"
 import { DuelChanged, DuelNotice, INVITE_TIME, Invites, RemoveInvite } from "../State/DuelState"
 import type { DuelInvite, DuelResult } from "../State/DuelState"
+import { FindPart } from "../Common/Instances"
+import { Clamp01 } from "../Common/Math"
 
 -- 1v1 challenges in Pro (shared/State/DuelState, from server/Combat/Duel): the oldest standing
 -- challenge to this player, with Accept and Decline and the time it has left, and a line for
@@ -36,25 +38,18 @@ type Parts = {
     Notice: TextLabel,
 }
 
-function Find<T extends Instance>(Parent: Instance, Path: string[], ClassName: string): T | nil {
-    let Found: Instance | nil = Parent
-    for(const Name of Path) Found = Found?:FindFirstChild(Name)
-    if(Found and Found:IsA(ClassName as any)) return Found as T
-    return nil
-}
-
 const PART_NAMES = ["Invite", "Avatar", "Message", "Count", "Accept", "Decline", "Fill", "Notice"]
 
 function FindParts(Pro: Instance): Parts | nil {
     const Parts = {
-        Invite: Find<GuiObject>(Pro, ["Duel", "Invite"], "GuiObject"),
-        Avatar: Find<ImageLabel>(Pro, ["Duel", "Invite", "Avatar"], "ImageLabel"),
-        Message: Find<TextLabel>(Pro, ["Duel", "Invite", "Message"], "TextLabel"),
-        Count: Find<TextLabel>(Pro, ["Duel", "Invite", "Count"], "TextLabel"),
-        Accept: Find<GuiButton>(Pro, ["Duel", "Invite", "Accept"], "GuiButton"),
-        Decline: Find<GuiButton>(Pro, ["Duel", "Invite", "Decline"], "GuiButton"),
-        Fill: Find<GuiObject>(Pro, ["Duel", "Invite", "Bar", "Fill"], "GuiObject"),
-        Notice: Find<TextLabel>(Pro, ["Duel", "Notice"], "TextLabel"),
+        Invite: FindPart<GuiObject>(Pro, ["Duel", "Invite"], "GuiObject"),
+        Avatar: FindPart<ImageLabel>(Pro, ["Duel", "Invite", "Avatar"], "ImageLabel"),
+        Message: FindPart<TextLabel>(Pro, ["Duel", "Invite", "Message"], "TextLabel"),
+        Count: FindPart<TextLabel>(Pro, ["Duel", "Invite", "Count"], "TextLabel"),
+        Accept: FindPart<GuiButton>(Pro, ["Duel", "Invite", "Accept"], "GuiButton"),
+        Decline: FindPart<GuiButton>(Pro, ["Duel", "Invite", "Decline"], "GuiButton"),
+        Fill: FindPart<GuiObject>(Pro, ["Duel", "Invite", "Bar", "Fill"], "GuiObject"),
+        Notice: FindPart<TextLabel>(Pro, ["Duel", "Notice"], "TextLabel"),
     }
     -- By name: pairs never reaches a field that is nil
     for(const Name of PART_NAMES) {
@@ -105,7 +100,7 @@ export function OpenDuel(Pro: Instance, Send: ServerSend) {
         const Shown = NoticeShown
         Parts.Notice.Text = NOTICE_TEXT[Result](Target.DisplayName)
         Parts.Notice.Visible = true
-        task.delay(NOTICE_TIME, function() {
+        task.delay(NOTICE_TIME, () => {
             if(Shown == NoticeShown) Parts.Notice.Visible = false
         })
     }
@@ -118,7 +113,7 @@ export function OpenDuel(Pro: Instance, Send: ServerSend) {
     -- The time bar runs between the server's messages; a challenge that lapses here goes before
     -- the server says so
     let Drawn: Player | nil = nil
-    const Stepped = RunService.RenderStepped:Connect(function() {
+    const Stepped = RunService.RenderStepped:Connect(() => {
         if(Pro.Parent == nil) {
             Connections:Clean()
             Stepped:Disconnect()
@@ -132,7 +127,7 @@ export function OpenDuel(Pro: Instance, Send: ServerSend) {
         }
         if(not Invite) return
         const Left = Invite.Until - workspace:GetServerTimeNow()
-        Parts.Fill.Size = UDim2.fromScale(math.clamp(Left / INVITE_TIME, 0, 1), 1)
+        Parts.Fill.Size = UDim2.fromScale(Clamp01(Left / INVITE_TIME), 1)
     })
     Draw()
 }

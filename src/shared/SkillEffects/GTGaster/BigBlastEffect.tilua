@@ -1,7 +1,8 @@
 import { Tween } from "../../Effects/EffectParts"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
-import { HAND_COUNT, PoseHand, QuadOut, UnposeHand } from "./Hands"
+import { HAND_COUNT, PoseHand, UnposeHand } from "./Hands"
 import { DrawBeam } from "./SmallBlastEffect"
+import { QuadOut } from "../../Common/Math"
 
 -- GTGaster's BigBlast as each client sees it (server/Skills/GTGaster/Normal). All seven
 -- hands are brought out in a ring in front of him (by his own client, whose physics the hands

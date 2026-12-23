@@ -1,4 +1,5 @@
 import type { BodyPose, JointPose } from "./CounterTimeline"
+import { Clamp01 } from "../../Common/Math"
 
 -- GTGaster's Ult (Normal's sixth skill, after Glitchtale's Gaster against Betty Noire), shared by
 -- the server (server/Skills/GTGaster/Ult), which holds both and hits, and every client
@@ -200,10 +201,10 @@ export const SHOTS = math.floor((UltTimes.ShotTo - UltTimes.ShotFrom) / UltTimes
 -- Where the target is at Time of the run, from its own spot (X, Z), and the way it goes (a unit)
 export function RunAt(Time: number): [Vector3, Vector3] {
     if(Time <= UltTimes.RunOut) {
-        const Alpha = math.clamp((Time - UltTimes.RunFrom) / (UltTimes.RunOut - UltTimes.RunFrom), 0, 1)
+        const Alpha = Clamp01((Time - UltTimes.RunFrom) / (UltTimes.RunOut - UltTimes.RunFrom))
         return [Vector3.new(0, 0, -RUN_FAR * Alpha ^ 1.4), Vector3.new(0, 0, -1)]
     }
-    const Back = math.clamp((Time - UltTimes.RunOut - 0.4) / (UltTimes.RunBack - UltTimes.RunOut - 0.4), 0, 1)
+    const Back = Clamp01((Time - UltTimes.RunOut - 0.4) / (UltTimes.RunBack - UltTimes.RunOut - 0.4))
     return [Vector3.new(0, 0, -RUN_FAR * (1 - Back)), Vector3.new(0, 0, 1)]
 }
 -- Where a bolt that lands at Time does, from the target's spot: on the ground behind it, as it runs,

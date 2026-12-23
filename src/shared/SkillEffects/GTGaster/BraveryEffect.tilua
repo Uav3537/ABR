@@ -3,7 +3,8 @@ import { MovesFolder } from "../../Common/Folders"
 import { GetTemplate, InRange, Spawn, Tween } from "../../Effects/EffectParts"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { FindSpots } from "./BigBlastEffect"
-import { HAND_COUNT, PoseHand, QuadOut, UnposeHand } from "./Hands"
+import { HAND_COUNT, PoseHand, UnposeHand } from "./Hands"
+import { QuadOut } from "../../Common/Math"
 
 -- GTGaster's Bravery (his Bravery page's, the original's Bravery ExplosiveBurst) as each
 -- client sees it (server/Skills/GTGaster/Souls). As it is pressed his seven hands come out in

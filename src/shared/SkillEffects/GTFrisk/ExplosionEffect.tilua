@@ -1,14 +1,13 @@
 import { CRACK_SPREAD, ExplosionRootAt, GTFriskExplosionTimes as Times, HANG_RISE, HIT_INTERVAL, RADIUS, TICKS } from "./ExplosionTimeline"
-import { EffectsFolder } from "../../Common/Folders"
+import { EffectsFolder, MapParams } from "../../Common/Folders"
 import { InRange, ShakeNear, Tween } from "../../Effects/EffectParts"
-import { Chunks, Rubble } from "../../Effects/ImpactEffect"
-import { PlayImpactEffect } from "../../Effects/ImpactEffect"
+import { Chunks, Rubble, PlayImpactEffect } from "../../Effects/ImpactEffect"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { CloseScreen, FlashScreen, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
 import { BASE_FOV } from "../../Camera/Fov"
 import { StartShake, StopShake } from "../../Camera/CameraShaker"
 import type { Shake as CameraShake } from "../../Camera/CameraShaker"
-import { EaseOut, Smooth, Lerp } from "../../Common/Math"
+import { EaseOut, Smooth, Lerp, Clamp01 } from "../../Common/Math"
 import { AssetModels } from "../../Common/AssetFolders"
 
 -- GTFrisk's Explosion (Determination's sixth skill, phase 2) as each client sees it, on the
@@ -126,20 +125,6 @@ function Mesh(Name: string, Color: Color3, Transparency: number): BasePart | nil
     }
     Part.Parent = EffectsFolder
     return Part
-}
-
--- What the cracks and the spouts are put on: the map, not the entities or what is made at run time
-function MapParams(): RaycastParams {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    Params.RespectCanCollide = true
-    const Ignored: Instance[] = []
-    for(const Name of ["Entities", "Sounds", "Moves", "Effects"]) {
-        const Folder = workspace:FindFirstChild(Name)
-        if(Folder) Ignored:push(Folder)
-    }
-    Params.FilterDescendantsInstances = Ignored
-    return Params
 }
 
 -- Particles ------------------------------------------------------------------------------------
@@ -265,7 +250,7 @@ function MakeCracks(Center: Vector3, Rng: Random): Crack[] {
 -- Each crack drawn out as far as the front has come (studs along its vein from the blade)
 function GrowCracks(Cracks: Crack[], Front: number) {
     for(const Crack of Cracks) {
-        const Share = math.clamp((Front - Crack.From) / (Crack.To - Crack.From), 0, 1)
+        const Share = Clamp01((Front - Crack.From) / (Crack.To - Crack.From))
         if(Share <= 0) continue
         const Way = Crack.B - Crack.A
         const Tip = Crack.A + Way * Share
@@ -519,7 +504,7 @@ function PlayWorld(Id: number, Now: () => number, Caster: Model | nil, Start: CF
         const Kept: Wave[] = []
         const Params = MapParams()
         for(const Wave of Waves) {
-            const Share = math.clamp((Now() - Wave.At) / Wave.Time, 0, 1)
+            const Share = Clamp01((Now() - Wave.At) / Wave.Time)
             const Out = Lerp(Wave.From, Wave.To, EaseOut(Share))
             while(Wave.Done + WAVE_STEP <= Out) {
                 Wave.Done += WAVE_STEP
@@ -695,7 +680,7 @@ function PlayWorld(Id: number, Now: () => number, Caster: Model | nil, Start: CF
             const Since = Cut - Times.Impact
             const Front = FrontEnd * EaseOut(Since / CRACK_SPREAD)
             GrowCracks(Cracks, Front)
-            const Heat = math.clamp((Since - CRACK_SPREAD * 0.5) / (Times.Explode - Times.Impact - CRACK_SPREAD * 0.5), 0, 1)
+            const Heat = Clamp01((Since - CRACK_SPREAD * 0.5) / (Times.Explode - Times.Impact - CRACK_SPREAD * 0.5))
             const Throb = 0.5 + 0.5 * math.sin(Cut * (14 + 30 * Heat))
             PaintCracks(Cracks, Front, RED:Lerp(HOT, Heat * Heat * 0.75 + Throb * 0.12), 0.05, Lerp(0.82, 0.4, Heat) - Throb * 0.08)
             Scorch.Size = Vector3.new(1, 1, 0) * (4 + (ScorchSize - 4) * EaseOut(Since / CRACK_SPREAD)) + Vector3.new(0, 0, 0.01)
@@ -789,7 +774,7 @@ function PlayWorld(Id: number, Now: () => number, Caster: Model | nil, Start: CF
                 const Part = Swirls[i]
                 Part.CFrame = CFrame.new(Center + UP * (3 + 11 * (i - 1) + 2 * math.sin(Cut * 3 + i))) * CFrame.Angles(0, Cut * (4 + i) * (i % 2 == 0 ? -1 : 1) * (1 + 2 * Squeeze), 0)
             }
-            PaintCracks(Cracks, math.huge, HOT:Lerp(RED, math.clamp(Since / 0.6, 0, 1) * (1 - Squeeze) * (1 - 0.3 * Bump)), 0, 0.35 - 0.15 * Bump)
+            PaintCracks(Cracks, math.huge, HOT:Lerp(RED, Clamp01(Since / 0.6) * (1 - Squeeze) * (1 - 0.3 * Bump)), 0, 0.35 - 0.15 * Bump)
             Light.Brightness = 8 + 4 * Throb + 6 * Bump + 10 * Squeeze
             Light.Range = 55 + 10 * Bump
             SinceSpout += Delta
@@ -841,11 +826,11 @@ function PlayWorld(Id: number, Now: () => number, Caster: Model | nil, Start: CF
         -- Cooling: the cracks dark red, then black, then gone, the scorch last
         if(Cut >= Times.Final) {
             const Since = Cut - Times.Final
-            const Color = Since < 0.6 ? HOT:Lerp(RED, Since / 0.6) : RED:Lerp(DEEP_RED, math.clamp((Since - 0.6) / 1.2, 0, 1)):Lerp(CHAR, math.clamp((Since - 1.8) / 2.5, 0, 1))
-            const Fade = math.clamp((Since - 4.5) / 1.5, 0, 1)
-            PaintCracks(Cracks, math.huge, Color, Fade, math.clamp(0.35 + Since / 2.5, 0, 1))
-            if(Decals[2]) Decals[2].Transparency = math.clamp(0.15 + Since / 2, 0, 1)
-            if(Decals[1]) Decals[1].Transparency = Lerp(0.1, 1, math.clamp((Since - 7) / 2, 0, 1))
+            const Color = Since < 0.6 ? HOT:Lerp(RED, Since / 0.6) : RED:Lerp(DEEP_RED, Clamp01((Since - 0.6) / 1.2)):Lerp(CHAR, Clamp01((Since - 1.8) / 2.5))
+            const Fade = Clamp01((Since - 4.5) / 1.5)
+            PaintCracks(Cracks, math.huge, Color, Fade, Clamp01(0.35 + Since / 2.5))
+            if(Decals[2]) Decals[2].Transparency = Clamp01(0.15 + Since / 2)
+            if(Decals[1]) Decals[1].Transparency = Lerp(0.1, 1, Clamp01((Since - 7) / 2))
             if(Since > 2.5) {
                 for(const Emitter of Rising) Emitter.Enabled = false
             }
@@ -924,7 +909,7 @@ function PlayViewer(Now: () => number, Start: CFrame, Apex: Vector3, Land: Vecto
             return { Shot: 6, Eye: Eye, Look: Center + UP * 1.5 }
         }
         -- Thrown back by it, wide, slowly round and up the pillar
-        const Share = math.clamp((Cut - Times.Explode) / (Times.End - Times.Explode), 0, 1)
+        const Share = Clamp01((Cut - Times.Explode) / (Times.End - Times.Explode))
         const Back = Cut < Times.Final ? 1.55 : 1.8
         const Eye = Center + Around(math.rad(80 + 45 * Share)) * RADIUS * Back + UP * RADIUS * Lerp(0.4, 0.6, Share)
         return { Shot: Cut < Times.Final ? 7 : 8, Eye: Eye, Look: Center + UP * PILLAR_SIZE * Lerp(0.5, 0.75, Share) }

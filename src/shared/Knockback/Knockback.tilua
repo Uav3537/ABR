@@ -91,14 +91,14 @@ export function Face(Character: Model, Point: Vector3, Force: boolean = false) {
 
     const Id = (FaceIds[Character] ?? 0) + 1
     FaceIds[Character] = Id
-    const Began = tick()
-    const Connection = RunService.Heartbeat:Connect(function() {
+    const Began = os.clock()
+    const Connection = RunService.Heartbeat:Connect(() => {
         if(FaceIds[Character] ~= Id or Character.Parent == nil or Root.Parent ~= Character) {
             Connection:Disconnect()
             if(FaceIds[Character] == Id) FaceIds[Character] = nil
             return
         }
-        const U = math.min((tick() - Began) / FACE_TIME, 1)
+        const U = math.min((os.clock() - Began) / FACE_TIME, 1)
         -- Eased out, quick at first and settling in
         const Eased = 1 - (1 - U) * (1 - U)
         -- The root itself, not the model's pivot: turned about a pivot off the root, it would
@@ -128,15 +128,15 @@ function ByMove(Character: Model, Id: number, Offset: Vector3, Time: number, Ste
     Params.FilterDescendantsInstances = Entities and [Entities] or [Character]
     const Unit = Offset.Unit
 
-    const Began = tick()
+    const Began = os.clock()
     let Done = Vector3.zero
-    const Connection = RunService.Heartbeat:Connect(function() {
+    const Connection = RunService.Heartbeat:Connect(() => {
         if(Ids[Character] ~= Id or Character.Parent == nil) {
             Connection:Disconnect()
             if(Ids[Character] == Id) Ids[Character] = nil
             return
         }
-        const U = math.min((tick() - Began) / Time, 1)
+        const U = math.min((os.clock() - Began) / Time, 1)
         const Step = Offset * (Steady ? U : Travelled(U)) - Done
         const Pivot = Character:GetPivot()
         if(workspace:Raycast(Pivot.Position, Step + Unit, Params)) {
@@ -163,4 +163,67 @@ export function Knockback(Character: Model, Offset: Vector3, Time: number, Slide
     const Id = Begin(Character)
 
     ByMove(Character, Id, Offset, Time, Steady)
+}
+
+-- X-Event's leap back (server/Skills/XTCross/Blast1), as the original's BodyPosition moves him, seen
+-- live every frame 2026-12-23 (observed/XTCross/Blast1_PushBack): up to about 280 studs a second within
+-- BURST_RISE, then what is left of the way shrinks by BURST_DECAY a second
+const BURST_RISE = 0.04
+const BURST_DECAY = 16.3
+const BURST_TIME = 0.59
+-- How far along it is as the rise ends, where the two halves have the same speed
+const BURST_RISEN = BURST_DECAY * BURST_RISE / (2 + BURST_DECAY * BURST_RISE)
+-- It stops this far from a wall, as ByMove does
+const BURST_WALL_GAP = 1
+
+function BurstTravelled(Elapsed: number): number {
+    if(Elapsed >= BURST_TIME) return 1
+    if(Elapsed <= BURST_RISE) return BURST_RISEN * (Elapsed / BURST_RISE) ^ 2
+    return 1 - (1 - BURST_RISEN) * math.exp(-BURST_DECAY * (Elapsed - BURST_RISE))
+}
+
+-- How fast a burst moves each character now. Moved by its CFrame, its root has no velocity of its own,
+-- which the camera's field of view goes by (Camera/Fov)
+const BurstSpeeds: { [Model]: number } = {}
+
+export function GetBurstSpeed(Character: Model): number {
+    return BurstSpeeds[Character] ?? 0
+}
+
+-- Character thrown Offset across the ground at once, falling freely meanwhile, up to a wall. Called
+-- where it is simulated, as Knockback is
+export function Burst(Character: Model, Offset: Vector3) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart") or not Valid(Offset)) return
+    const Id = Begin(Character)
+    const Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.RespectCanCollide = true
+    const Entities = workspace:FindFirstChild("Entities")
+    Params.FilterDescendantsInstances = Entities and [Entities] or [Character]
+    const Unit = Offset.Unit
+    const Length = Offset.Magnitude
+
+    const Began = os.clock()
+    let Done = 0
+    const Connection = RunService.Heartbeat:Connect((DeltaTime: number) => {
+        const End = () => {
+            Connection:Disconnect()
+            BurstSpeeds[Character] = nil
+            if(Ids[Character] == Id) Ids[Character] = nil
+        }
+        if(Ids[Character] ~= Id or Character.Parent == nil) {
+            End()
+            return
+        }
+        const Elapsed = os.clock() - Began
+        let Step = Length * BurstTravelled(Elapsed) - Done
+        -- Several studs a frame at its fastest, so it is moved up to the wall rather than stopped short
+        const Hit = workspace:Raycast(Root.Position, Unit * (Step + BURST_WALL_GAP), Params)
+        if(Hit) Step = math.max(Hit.Distance - BURST_WALL_GAP, 0)
+        Character:PivotTo(Character:GetPivot() + Unit * Step)
+        Done += Step
+        BurstSpeeds[Character] = Step / math.max(DeltaTime, 1e-3)
+        if(Hit or Elapsed >= BURST_TIME) End()
+    })
 }

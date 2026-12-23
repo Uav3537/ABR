@@ -80,7 +80,7 @@ export function Disc(At: CFrame, Color?: Color3) {
         Part.CFrame = At * Spin()
         Tween(Part, 0.2, { Size: Vector3.new(0.5, i * 25, i * 25), Transparency: 1 })
         const Until = os.clock() + 0.2
-        const Connection = RunService.RenderStepped:Connect(function() {
+        const Connection = RunService.RenderStepped:Connect(() => {
             if(os.clock() >= Until or Part.Parent == nil) {
                 Connection:Disconnect()
                 return
@@ -254,7 +254,7 @@ export function SpawnBurst(Model: Model, Time: number = 0.5, Single: boolean = f
         if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Root)
     }
     const Extents = Model:GetExtentsSize()
-    const Black = Color3.fromRGB(0, 0, 0)
+    const Black = Color3.new(0, 0, 0)
     const Rng = Random.new()
     ShakeNear(Root.Position, Extents.Magnitude * 10, 8, 18, 0.2, 0.2, Vector3.new(0.1, 0.25, 0.1), Vector3.new(0.25, 0.25, 1))
 

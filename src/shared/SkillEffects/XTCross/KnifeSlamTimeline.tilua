@@ -1,0 +1,15 @@
+-- X-Event's KnifeSlam (Knives page's first skill): his rise after the one he sent up, as the original's
+-- (observed/XTCross/Knives1). The server puts him along it (server/Skills/XTCross/KnifeSlam) and every
+-- client draws it the same (KnifeSlamEffect)
+
+-- He is there after this long
+export const RISE_TIME = 0.5
+-- Seen: a tenth of the way 0.04 s in, two thirds at 0.12, 0.91 at 0.19, 0.97 at 0.26
+const RISE_RATE = 15
+
+-- Where he is Time seconds into the rise from From to To
+export function RiseAt(From: Vector3, To: Vector3, Time: number): Vector3 {
+    if(Time <= 0) return From
+    if(Time >= RISE_TIME) return To
+    return From:Lerp(To, 1 - math.exp(-RISE_RATE * Time))
+}

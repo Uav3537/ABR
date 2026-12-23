@@ -11,7 +11,7 @@ import { CloseScreen, FlashScreen, IsViewer, OpenScreen, TakeCamera } from "../.
 import type { CutsceneScreen } from "../../Effects/Cutscene"
 import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
 import { EffectsFolder, MovesFolder } from "../../Common/Folders"
-import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { Clamp01, EaseOut, Lerp, Smooth, Flat } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
 import { KeepMeshScale } from "../../Common/MeshScale"
 import { GetTarget } from "../../Camera/Camera"
@@ -41,7 +41,7 @@ const TweenService = game:GetService("TweenService")
 
 const CAMERA_BIND = "XTFriskRewriteCamera"
 const RED = Color3.fromRGB(255, 0, 0)
-const WHITE = Color3.fromRGB(255, 255, 255)
+const WHITE = Color3.new(1, 1, 1)
 -- Reset's (Normal7) orange, what he says as he loads in
 const ORANGE = Color3.new(1, 0.502, 0)
 -- A moment this late (a client that came in late) is not played
@@ -219,14 +219,14 @@ function MakeMark(At: Vector3, Way: Vector3, Roll: number, Scale: number): BaseP
 
 -- One of the copies: its stand-in, whether its scaled meshes are kept at their size (shared/Common/
 -- MeshScale), and, for an afterimage, what it was made into
-type Actor = { Item: StandIn, Kept: boolean, Ghost: Ghostly | nil }
+export type Actor = { Item: StandIn, Kept: boolean, Ghost: Ghostly | nil }
 
-function NewActor(Name: string, Scale: number, At: CFrame, Of?: Model): Actor {
+export function NewActor(Name: string, Scale: number, At: CFrame, Of?: Model): Actor {
     return { Item: ReadyStandIn(Name, Scale, At, Of), Kept: false, Ghost: nil }
 }
 
 -- Actor as Frame has it, its root at At. False until its copy is there
-function Drive(Actor: Actor, Frame: RewriteFrame, At: CFrame, Scale: number): boolean {
+export function Drive(Actor: Actor, Frame: RewriteFrame, At: CFrame, Scale: number): boolean {
     const Model = Actor.Item.Model
     const Rig = Actor.Item.Rig
     if(Actor.Item.Gone or not Model or not Rig) return false
@@ -246,7 +246,7 @@ function Drive(Actor: Actor, Frame: RewriteFrame, At: CFrame, Scale: number): bo
     return true
 }
 
-function DropActor(Actor: Actor) {
+export function DropActor(Actor: Actor) {
     Actor.Item.Gone = true
     Actor.Item.Model?:Destroy()
     Actor.Item.Model = nil
@@ -505,10 +505,10 @@ export function PlayXTFriskRewrite(Id: number, StartedAt: number, CasterName: st
             Item.Model.Parent = nil
             return
         }
-        const Ahead = Vector3.new(By.LookVector.X, 0, By.LookVector.Z)
+        const Ahead = Flat(By.LookVector)
         const At = By.Position + (Ahead.Magnitude > 1e-3 ? Ahead.Unit : Forward) * PLATE_AHEAD * Scale - Vector3.yAxis * (PLATE_DOWN + PLATE_PRESS * Down) * Scale
         const Seen = workspace.CurrentCamera.CFrame.Position - At
-        const Toward = Vector3.new(Seen.X, 0, Seen.Z)
+        const Toward = Flat(Seen)
         const Up = (Vector3.yAxis * 0.75 + (Toward.Magnitude > 1e-3 ? Toward.Unit : Forward) * 0.66).Unit
         const Right = Toward:Cross(Vector3.yAxis)
         if(Right.Magnitude < 1e-3) return

@@ -1,6 +1,7 @@
 import { MovesFolder } from "../../Common/Folders"
 import { InstanceMap } from "../../Common/InstanceMap"
 import { AssetModels } from "../../Common/AssetFolders"
+import { Clamp01 } from "../../Common/Math"
 
 -- Thrown weapons as each client sees them: Asgore's Spears, and GTFrisk's sword (Hate2). The
 -- server only says where each starts, how fast it flies and when (server/Skills/Asgore/
@@ -109,10 +110,10 @@ function HideHeld(Character: Model, Look: Look, HideFor: number, ShowTime: numbe
         if(Revealed or Hidden[Character] ~= Token) return
         Revealed = true
         Reveals[Character] = nil
-        task.spawn(function() {
+        task.spawn(() => {
             const From = os.clock()
             while(Hidden[Character] == Token and Weapon.Parent ~= nil) {
-                const Alpha = Time > 0 ? math.clamp((os.clock() - From) / Time, 0, 1) : 1
+                const Alpha = Time > 0 ? Clamp01((os.clock() - From) / Time) : 1
                 for(const Part of Parts) Part.LocalTransparencyModifier = 1 - Alpha
                 if(Alpha >= 1) break
                 RunService.RenderStepped:Wait()

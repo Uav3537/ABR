@@ -1,0 +1,1144 @@
+import { CasterXSlash, KNIFE_SCALE, KNIFE_TIP, RUSH_COUNT, RushAt, TargetXSlash, XSlashTimes as Times } from "./XSlashTimeline"
+import type { RewriteFrame } from "../XTFrisk/RewriteTimeline"
+import { BodyTrail, Drive, DropActor, Glitch, NewActor, Ring, Sparks, Sphere } from "../XTFrisk/RewriteEffect"
+import { WideFov } from "../GTGaster/CounterEffect"
+import { Fill, Picture } from "./UltEffect"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { InRange, Tween } from "../../Effects/EffectParts"
+import { CloseScreen, FlashScreen, IsViewer, OpenScreen, PlayFlat, SetBlack, TakeCamera } from "../../Effects/Cutscene"
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+
+-- X-Event's XSlash as each client sees it, on the server's clock (XSlashTimeline). The server warns,
+-- holds and hits (server/Skills/XTCross/XSlash), and hides the two where they stand from Void: everyone
+-- sees them go in a burst of glitch there, and come back in one at End.
+-- The two alone get the rest: R6 copies of them posed joint by joint, first on a stage of their own far
+-- off (Origin), the purple dark they fall through, the flash of black and red writing, then from Return
+-- where they really are, the same dark shut round them there with a violet glow low down, so of the map only
+-- the ground is seen; the swords (Assets.Models.XTCross.KnifePurple, his phase 2 greatsword), each scene's
+-- places for them (KnifeAt), the storm of cuts, the X he leaves, the bars, the camera and the flat frames.
+-- Called off or skipped (SkillCancel), all of it is gone at once
+
+const RunService = game:GetService("RunService")
+const Lighting = game:GetService("Lighting")
+const TweenService = game:GetService("TweenService")
+
+const CAMERA_BIND = "XTCrossXSlashCamera"
+const PURPLE = Color3.fromRGB(115, 62, 255)
+-- The video's: the swords' edges, the light bars, the dim streaks, the glow falling and once back
+const VIOLET = Color3.fromRGB(84, 52, 255)
+const LILAC = Color3.fromRGB(214, 200, 255)
+const HAZE = Color3.fromRGB(96, 90, 118)
+const DEEP = Color3.fromRGB(52, 28, 100)
+const GLOW = Color3.fromRGB(78, 52, 225)
+const RED = Color3.fromRGB(255, 20, 60)
+const CRIMSON = Color3.fromRGB(150, 24, 60)
+const WHITE = Color3.new(1, 1, 1)
+const BLACK = Color3.new(0, 0, 0)
+const RIM = Color3.fromRGB(225, 210, 255)
+const V = Vector3.new
+-- A moment this late (a client that came in late) is not played
+const LATE = 0.15
+-- How far from where they really are others are hidden from Return, at scale 1
+const HIDE_OTHERS = 120
+-- Shots the swords are laid out on, so they are where the video has them on the picture
+type Shot = { At: CFrame, Fov: number }
+const RING_SHOT: Shot = { At: CFrame.lookAt(V(4.5, 5.2, 21), V(5.2, 5, 0)) * CFrame.Angles(0, 0, math.rad(4)), Fov: 58 }
+const CLOUD_SHOT: Shot = { At: CFrame.lookAt(V(0.9, 2.5, 7.4), V(0.2, 2.9, 0)), Fov: 46 }
+
+-- Bits -------------------------------------------------------------------------------------------
+
+function Bare(Size: Vector3, At: CFrame, Color: Color3, Material: Enum.Material = Enum.Material.Neon): Part {
+    const Part = Instance.new("Part")
+    Part.Size = Size
+    Part.CFrame = At
+    Part.Color = Color
+    Part.Material = Material
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Parent = EffectsFolder
+    return Part
+}
+
+-- One there or gone in a burst of glitch: thin upright lines and a few sparks, in purple and white
+function GlitchBurst(At: Vector3, Scale: number) {
+    if(not InRange(At)) return
+    const Rng = Random.new()
+    for(i = 1, 18) {
+        const Spot = At + V(Rng:NextNumber(-1.4, 1.4), Rng:NextNumber(-2.4, 2), Rng:NextNumber(-1.4, 1.4)) * Scale
+        const Part = Bare(V(Rng:NextNumber(0.05, 0.4), Rng:NextNumber(0.05, 0.12), 0.05) * Scale, CFrame.new(Spot), i % 3 == 0 ? WHITE : PURPLE)
+        const Time = Rng:NextNumber(0.12, 0.24)
+        Tween(Part, Time, { Size: V(Rng:NextNumber(1.5, 3.5), 0, 0) * Scale, Transparency: 1 })
+        task.delay(Time, () => Part:Destroy())
+    }
+    Ring(At, Vector3.yAxis, 1 * Scale, 9 * Scale, 0.3 * Scale, 0.3, PURPLE, 0.2)
+}
+
+-- A cut of light through At along Way, Across wide: thick in the middle, pointed at both ends. Gives back
+-- what is left once the light has gone, until Burst does it
+type Scar = { Part: BasePart, Long: number, Wide: number }
+function CutLight(At: Vector3, Way: Vector3, Facing: Vector3, Long: number, Wide: number): Scar {
+    const Place = CFrame.lookAt(At, At + Way, Facing)
+    const Shape = (Part: BasePart) => {
+        const Mesh = Instance.new("SpecialMesh")
+        Mesh.MeshType = Enum.MeshType.Sphere
+        Mesh.Parent = Part
+    }
+    const Flash = Bare(V(Wide * 2.6, Wide * 0.6, Long * 0.25), Place, WHITE)
+    Shape(Flash)
+    Tween(Flash, 0.05, { Size: V(Wide * 2.6, Wide * 0.6, Long * 1.15) })
+    task.delay(0.08, () => Tween(Flash, 0.18, { Size: V(0, 0, Long * 1.3), Transparency: 1 }))
+    task.delay(0.3, () => Flash:Destroy())
+    const Part = Bare(V(Wide, Wide * 0.3, Long * 0.2), Place, LILAC)
+    Shape(Part)
+    Tween(Part, 0.05, { Size: V(Wide, Wide * 0.3, Long) })
+    return { Part: Part, Long: Long, Wide: Wide }
+}
+
+-- What is drawn over a copy's outline, and flashed on its body as it is struck
+function MakeOutline(Model: Model): Highlight {
+    const Made = Instance.new("Highlight")
+    Made.Name = "XSlashRim"
+    Made.FillColor = WHITE
+    Made.FillTransparency = 1
+    Made.OutlineColor = RIM
+    Made.OutlineTransparency = 0.45
+    Made.DepthMode = Enum.HighlightDepthMode.Occluded
+    Made.Parent = Model
+    return Made
+}
+
+-- Two lines of unreadable red writing in the middle of the screen, as Gaster's: each sign a few
+-- strokes and dots drawn with frames (Roblox has no font for it), words apart. Hidden until shown
+const WRITING = Color3.fromRGB(215, 18, 40)
+function MakeWriting(Parent: Instance): Frame {
+    const Made = Instance.new("Frame")
+    Made.Name = "XSlashWriting"
+    Made.BackgroundTransparency = 1
+    Made.Size = UDim2.fromScale(1, 1)
+    Made.ZIndex = 8
+    Made.Visible = false
+    Made.Parent = Parent
+    const Rng = Random.new()
+    const CELL = 0.011
+    const STEP = 0.0155
+    for(const [Row, Count] of [24, 31]:entries()) {
+        const Y = 0.475 + (Row - 1) * 0.045
+        const Width = Count * STEP
+        let X = 0.5 - Width / 2
+        let Word = Rng:NextInteger(2, 6)
+        for(_ = 1, Count) {
+            Word -= 1
+            if(Word < 0) {
+                Word = Rng:NextInteger(2, 6)
+                X += STEP
+                continue
+            }
+            const Sign = Instance.new("Frame")
+            Sign.BackgroundTransparency = 1
+            Sign.AnchorPoint = Vector2.new(0, 0.5)
+            Sign.Position = UDim2.fromScale(X, Y)
+            Sign.Size = UDim2.fromScale(CELL, CELL * 2)
+            Sign.ZIndex = 8
+            Sign.Parent = Made
+            for(_ = 1, Rng:NextInteger(2, 4)) {
+                const Stroke = Instance.new("Frame")
+                Stroke.BorderSizePixel = 0
+                Stroke.BackgroundColor3 = WRITING
+                Stroke.ZIndex = 8
+                const Kind = Rng:NextInteger(1, 3)
+                const Size = Kind == 1 ? Vector2.new(Rng:NextNumber(0.5, 1), 0.13) : Kind == 2 ? Vector2.new(0.22, Rng:NextNumber(0.4, 0.9)) : Vector2.new(0.3, 0.15)
+                Stroke.Size = UDim2.fromScale(Size.X, Size.Y)
+                Stroke.Position = UDim2.fromScale(Rng:NextNumber(0, 1 - Size.X), Rng:NextNumber(0, 1 - Size.Y))
+                Stroke.Parent = Sign
+            }
+            X += STEP
+        }
+    }
+    return Made
+}
+
+-- The knives ------------------------------------------------------------------------------------
+
+type Knife = { Model: Model, Trail: Trail, Emitters: ParticleEmitter[] }
+
+-- His phase 2 greatsword (Assets.Models.XTCross.KnifePurple), pivoted at its blade's middle, pointing
+-- its tip along LookVector, its broad side facing sideways. White edged in violet, as the video's
+function KnifeModel(Template: Model, Scale: number): Knife | nil {
+    const Model = Template:Clone()
+    const Main = Model:FindFirstChild("Main")
+    const Blade = Model:FindFirstChild("Blade")
+    if(not Main or not Main:IsA("BasePart") or not Blade or not Blade:IsA("BasePart")) {
+        Model:Destroy()
+        return nil
+    }
+    Model:FindFirstChildOfClass("Motor6D")?:Destroy()
+    Main:FindFirstChildOfClass("Motor6D")?:Destroy()
+    -- With a PrimaryPart (the grip) WorldPivot is ignored
+    Model.PrimaryPart = nil
+    Model.WorldPivot = Main.CFrame * CFrame.new(Main.CFrame:PointToObjectSpace(Blade.Position))
+    Blade.Color = VIOLET
+    const Emitters: ParticleEmitter[] = []
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("ParticleEmitter")) {
+            Item.Enabled = false
+            Item.Color = ColorSequence.new(LILAC, VIOLET)
+            Emitters:push(Item)
+        }
+        if(not Item:IsA("BasePart")) continue
+        Item.Anchored = true
+        Item.CanCollide = false
+        Item.CanQuery = false
+        Item.CanTouch = false
+        Item.CastShadow = false
+    }
+    const Ends: Attachment[] = []
+    -- Across the blade's flat (its X), at its middle: a ribbon behind it as it flies along its length.
+    -- Made before ScaleTo, which moves them with it
+    for(const Side of [-0.6, 0.6]) {
+        const End = Instance.new("Attachment")
+        End.Position = V(Side, 0, 0)
+        End.Parent = Blade
+        Ends:push(End)
+    }
+    Model:ScaleTo(KNIFE_SCALE * Scale)
+    const Trail = Instance.new("Trail")
+    Trail.Attachment0 = Ends[1]
+    Trail.Attachment1 = Ends[2]
+    Trail.Color = ColorSequence.new(WHITE, VIOLET)
+    Trail.LightEmission = 1
+    Trail.LightInfluence = 0
+    Trail.Lifetime = 0.1
+    Trail.MinLength = 0
+    Trail.Transparency = NumberSequence.new(0.15, 1)
+    Trail.Enabled = false
+    Trail.Parent = Blade
+    return { Model: Model, Trail: Trail, Emitters: Emitters }
+}
+
+-- A sword at At pointed at Aim, its broad side to one looking along See
+function Pointed(At: Vector3, Aim: Vector3, See: Vector3): CFrame {
+    const Up = (Aim - At):Cross(See)
+    if(Up.Magnitude < 1e-3) return CFrame.lookAt(At, Aim)
+    return CFrame.lookAt(At, Aim, Up.Y < 0 ? -Up : Up)
+}
+
+-- The swords behind him as they fall, from him, in studs (X right, Y up): measured off the video
+-- (reference/XTCross_Ult.mp4 at 5 s), the lowest three it hides under its logo filled in. All point at them
+const FALL_SPOTS: [number, number][] = [
+    [5.1, 23], [-2.3, 19.8], [4.3, 18.2], [-11.9, 15.4], [-4.5, 14.4], [1.8, 12.7], [9.8, 11.9], [-7.4, 8.7], [-0.1, 8],
+    [-2.7, 4], [-7.6, 0.4], [-2.3, -4], [-4.7, -8.1], [4.1, -8.8], [-10.1, -11.1], [1.1, -14.7], [9, -14.4], [-5, -18],
+]
+-- A place on the picture of the shot it hangs in: X and Y from -1 to 1 across it, Deep studs from the camera
+type OnScreen = { X: number, Y: number, Deep: number }
+-- The swords all over the picture once back (the video at 7.2 s), some close to the lens, in the order they
+-- come out; the last is the one that flies into it
+const RING_SPOTS: OnScreen[] = [
+    { X: 0.86, Y: -0.02, Deep: 9 }, { X: -0.72, Y: 0.72, Deep: 13 }, { X: -1, Y: -0.05, Deep: 11 },
+    { X: 0.06, Y: 0.02, Deep: 19 }, { X: -0.6, Y: 0.08, Deep: 19 }, { X: 0.52, Y: -0.6, Deep: 12 },
+    { X: -0.86, Y: -0.6, Deep: 11 }, { X: 0.02, Y: -0.32, Deep: 18 }, { X: -0.3, Y: -0.66, Deep: 11 },
+    { X: 0.5, Y: 0.68, Deep: 13 },
+]
+-- The cloud behind them (the video at 9.25 s), over the ground: far off, each pointed at the middle of the
+-- picture at its own distance, or they would be seen end on
+const CLOUD_DEEP = 42
+const CLOUD_MIDDLE: OnScreen = { X: 0, Y: 0.1, Deep: CLOUD_DEEP }
+function CloudSpots(): OnScreen[] {
+    const Made: OnScreen[] = []
+    for(const [X, Y] of [
+        [0.03, 0.66], [0.52, 0.55], [-0.84, 0.36], [0.72, 0.43], [-0.3, 0.33], [0.8, 0.02], [-0.76, 0.03], [0.25, 0.62],
+        [-0.48, 0.6], [0.3, 0.36], [-0.95, 0.2], [0.88, 0.3], [-0.55, 0.3], [0.55, 0.14], [-0.5, 0.1], [0.95, 0.12],
+        [-0.22, 0.66], [-0.85, 0.63], [0.5, 0.33], [0.9, 0.62], [-0.12, 0.48], [-0.66, 0.46], [0.7, 0.68], [-0.68, 0.7],
+    ] as [number, number][]) Made:push({ X: X, Y: Y, Deep: CLOUD_DEEP })
+    return Made
+}
+const CLOUD_SPOTS = CloudSpots()
+
+-- The three that go through them: where each comes from and goes on to
+const THROUGH: { At: number, From: Vector3, To: Vector3 }[] = [
+    { At: Times.First, From: V(15, 5.8, 1.2), To: V(-15, 1.8, 0.4) },
+    { At: Times.Second, From: V(-15, 6.6, 0.4), To: V(15, 1, 0.6) },
+    { At: Times.Third, From: V(13, 3.4, 3), To: V(-13, 3.8, -3) },
+]
+const THROUGH_TIME = 0.11
+-- The ones left in them, in the two stills: the part, and where each comes from
+const LEFT_IN: { From: number, To: number, Into: string, Way: Vector3 }[] = [
+    { From: Times.LegShot, To: Times.ArmShot - 0.06, Into: "Left Leg", Way: V(-2, 2.2, 3.6) },
+    { From: Times.ArmShot, To: Times.ArmEnd, Into: "Left Arm", Way: V(3.2, 2.9, 1.6) },
+]
+-- How far into a body part a knife's tip goes, at scale 1
+const EMBED = 0.9
+const RING_EVERY = 0.055
+const CLOUD_EVERY = 0.02
+const CLOUD_CLOSE = 0.12
+const COME_OUT = 0.12
+
+const SWORDS = math.max(FALL_SPOTS.length, RING_SPOTS.length, CLOUD_SPOTS.length)
+
+function MakeKnives(Scale: number): Knife[] {
+    const Made: Knife[] = []
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("KnifePurple")
+    if(not Template or not Template:IsA("Model")) return Made
+    for(_ = 1, SWORDS) {
+        const Built = KnifeModel(Template, Scale)
+        if(Built) Made:push(Built)
+    }
+    return Made
+}
+
+-- What the swords' places are worked out from: the world's place of a spot, the two still shots they are
+-- laid out in, and where the two are
+type Scene = { Local: (At: Vector3) => Vector3, Him: Vector3, Them: Vector3, Model: Model | nil, Scale: number }
+function FromShot(View: Shot, Spot: OnScreen): Vector3 {
+    const Tall = math.tan(math.rad(View.Fov / 2))
+    return View.At * (V(Spot.X * Tall * 16 / 9, Spot.Y * Tall, -1) * Spot.Deep)
+}
+
+-- Where the Index-th sword is Cut seconds in, and whether it draws a ribbon; nil while it is not there. The
+-- same few are used by each scene in turn
+function KnifeAt(Index: number, Cut: number, On: Scene): [CFrame, boolean] | nil {
+    const Size = On.Scale
+    if(Cut >= Times.KnivesIn and Cut < Times.Return) {
+        const Spot = FALL_SPOTS[Index]
+        if(not Spot) return nil
+        const At = On.Him + V(Spot[1], Spot[2], 0) * Size
+        return [Pointed(At, On.Them, -Vector3.zAxis), false]
+    }
+    if(Cut >= Times.Pull and Cut < Times.Wipe) {
+        const Spot = RING_SPOTS[Index]
+        const Since = Cut - Times.Pull - 0.06 - (Index - 1) * RING_EVERY
+        if(not Spot or Since < 0) return nil
+        const At = On.Local(FromShot(RING_SHOT, Spot))
+        const See = On.Local(RING_SHOT.At.LookVector) - On.Local(Vector3.zero)
+        const Place = Pointed(At, On.Them, See)
+        if(Index == RING_SPOTS.length and Cut > Times.Wipe - 0.1) {
+            const Lens = On.Local(RING_SHOT.At * V(0, 0, -1.5))
+            const Alpha = Clamp01((Cut - Times.Wipe + 0.1) / 0.1)
+            return [Pointed(At, Lens, See) + (Lens - At) * Alpha * Alpha, true]
+        }
+        -- Out from behind, tip first
+        return [Place * CFrame.new(0, 0, 5 * Size * (1 - EaseOut(Clamp01(Since / COME_OUT)))), false]
+    }
+    const Pass = THROUGH[Index]
+    if(Pass and math.abs(Cut - Pass.At) < THROUGH_TIME) {
+        const From = On.Local(Pass.From)
+        const To = On.Local(Pass.To)
+        return [Pointed(From, To, Vector3.zAxis) + (To - From) * ((Cut - Pass.At) / THROUGH_TIME + 1) / 2, true]
+    }
+    if(Cut >= Times.Gather and Cut < Times.Volley) {
+        const Spot = CLOUD_SPOTS[Index]
+        const Since = Cut - Times.Gather - 0.25 - (Index - 1) * CLOUD_EVERY
+        if(not Spot or Since < 0) return nil
+        const At = On.Local(FromShot(CLOUD_SHOT, Spot))
+        const See = On.Local(CLOUD_SHOT.At.LookVector) - On.Local(Vector3.zero)
+        const Close = Clamp01((Cut - Times.Volley + CLOUD_CLOSE) / CLOUD_CLOSE)
+        const Middle = Close > 0 ? On.Them : On.Local(FromShot(CLOUD_SHOT, CLOUD_MIDDLE))
+        return [Pointed(At, Middle, See) + (On.Them - At) * Close * Close * 0.95, Close > 0]
+    }
+    const Left = LEFT_IN[Index]
+    if(Left and Cut >= Left.From and Cut < Left.To) {
+        const Part = On.Model?:FindFirstChild(Left.Into)
+        if(not Part or not Part:IsA("BasePart")) return nil
+        const Way = (On.Local(Left.Way) - On.Local(Vector3.zero)).Unit
+        const At = Part.Position + Way * (KNIFE_TIP * KNIFE_SCALE - EMBED) * Size
+        return [Pointed(At, Part.Position, Vector3.zAxis), false]
+    }
+    return nil
+}
+
+-- Bits of glitch as one comes out, but not off the later scenes' many
+function KnifeStep(Knife: Knife, Index: number, Cut: number, On: Scene) {
+    const Model = Knife.Model
+    const Found = KnifeAt(Index, Cut, On)
+    if(not Found) {
+        Knife.Trail.Enabled = false
+        if(Model.Parent ~= nil) Model.Parent = nil
+        return
+    }
+    const [Place, Trails] = Found
+    Model:PivotTo(Place)
+    if(Model.Parent == nil) {
+        Model.Parent = EffectsFolder
+        Knife.Trail:Clear()
+        if(Cut < Times.Wipe) {
+            for(const Emitter of Knife.Emitters) Emitter:Emit(2)
+        }
+    }
+    Knife.Trail.Enabled = Trails
+}
+
+-- The storm of cuts: long slivers of light, pointed at both ends, in a violet haze, all changing at once
+const STORM_COUNT = 22
+const STORM_EVERY = 0.05
+type Sliver = { Core: BasePart, Haze: BasePart }
+function MakeStorm(): { Step: (Cut: number, At: Vector3, Forward: Vector3, Scale: number) => void, Drop: () => void } {
+    const Rng = Random.new()
+    const Slivers: Sliver[] = []
+    const Make = (Color: Color3, See: number): BasePart => {
+        const Part = Bare(Vector3.one, CFrame.identity, Color)
+        Part.Transparency = See
+        Part.Parent = nil
+        const Mesh = Instance.new("SpecialMesh")
+        Mesh.MeshType = Enum.MeshType.Sphere
+        Mesh.Parent = Part
+        return Part
+    }
+    for(_ = 1, STORM_COUNT) Slivers:push({ Core: Make(WHITE, 0), Haze: Make(VIOLET, 0.84) })
+    let Last = -1
+    return {
+        Step: (Cut: number, At: Vector3, Forward: Vector3, Scale: number) => {
+            const On = Cut >= Times.Rush - 0.05 and Cut < Times.RushEnd
+            const Turn = On ? math.floor(Cut / STORM_EVERY) : -1
+            if(Turn == Last) return
+            Last = Turn
+            for(const [i, Sliver] of Slivers:entries()) {
+                if(not On) {
+                    Sliver.Core.Parent = nil
+                    Sliver.Haze.Parent = nil
+                    continue
+                }
+                -- Most round them, a few across them
+                const Out = i <= 4 ? Rng:NextNumber(0.2, 1.4) : Rng:NextNumber(3, 13)
+                const Angle = Rng:NextNumber(0, math.pi * 2)
+                const Side = Forward:Cross(Vector3.yAxis).Unit
+                const Spot = At + (Side * math.cos(Angle) * 1.5 + Vector3.yAxis * math.abs(math.sin(Angle))) * Out * Scale + Forward * Rng:NextNumber(-3, 2) * Scale
+                const Slant = Rng:NextNumber(0, math.pi)
+                const Way = Side * math.cos(Slant) + Vector3.yAxis * math.sin(Slant) + Forward * Rng:NextNumber(-0.4, 0.4)
+                const Long = (i <= 4 ? Rng:NextNumber(14, 24) : Rng:NextNumber(5, 14)) * Scale
+                const Wide = (i <= 4 ? Rng:NextNumber(0.1, 0.2) : Rng:NextNumber(0.12, 0.36)) * Scale
+                const Place = CFrame.lookAt(Spot, Spot + Way)
+                Sliver.Core.Size = V(Wide, Wide, Long)
+                Sliver.Haze.Size = V(Wide * 2.6, Wide * 2.6, Long * 1.04)
+                Sliver.Core.CFrame = Place
+                Sliver.Haze.CFrame = Place
+                Sliver.Core.Parent = EffectsFolder
+                Sliver.Haze.Parent = EffectsFolder
+            }
+        },
+        Drop: () => {
+            for(const Sliver of Slivers) {
+                Sliver.Core:Destroy()
+                Sliver.Haze:Destroy()
+            }
+        },
+    }
+}
+
+-- The flat frames --------------------------------------------------------------------------------
+
+-- Pointed strokes drawn flat over Parent, X and Y from -1 to 1 across the screen, Long and Wide in half its
+-- height, Slant in degrees
+type Stroke = { X: number, Y: number, Long: number, Wide: number, Slant: number, Color: Color3 }
+function DrawStrokes(Parent: Instance, Strokes: Stroke[]) {
+    const View = Instance.new("ViewportFrame")
+    View.Size = UDim2.fromScale(1, 1)
+    View.BackgroundTransparency = 1
+    View.BorderSizePixel = 0
+    View.Ambient = WHITE
+    View.LightColor = BLACK
+    View.ZIndex = 3
+    const Eye = Instance.new("Camera")
+    Eye.FieldOfView = 10
+    Eye.CFrame = CFrame.new(0, 0, 100)
+    Eye.Parent = View
+    View.CurrentCamera = Eye
+    const Tall = 100 * math.tan(math.rad(5))
+    const Screen = workspace.CurrentCamera.ViewportSize
+    const Across = Tall * Screen.X / math.max(Screen.Y, 1)
+    for(const [i, Item] of Strokes:entries()) {
+        const Part = Instance.new("Part")
+        Part.Anchored = true
+        Part.Material = Enum.Material.SmoothPlastic
+        Part.Color = Item.Color
+        Part.Size = V(Item.Long * Tall, Item.Wide * Tall, 0.05)
+        Part.CFrame = CFrame.new(Item.X * Across, Item.Y * Tall, i * 0.1) * CFrame.Angles(0, 0, math.rad(Item.Slant))
+        const Mesh = Instance.new("SpecialMesh")
+        Mesh.MeshType = Enum.MeshType.Sphere
+        Mesh.Parent = Part
+        Part.Parent = View
+    }
+    View.Parent = Parent
+}
+
+-- The cloud going in: a dark red burst on white, one long stroke through it (the video at 9.4 s)
+function BurstStrokes(): Stroke[] {
+    const Rng = Random.new(3)
+    const Made: Stroke[] = [{ X: 0, Y: 0, Long: 5, Wide: 0.09, Slant: -33, Color: CRIMSON }, { X: 0, Y: 0, Long: 0.5, Wide: 0.26, Slant: -20, Color: CRIMSON }]
+    for(i = 1, 13) Made:push({ X: Rng:NextNumber(-0.02, 0.02), Y: Rng:NextNumber(-0.04, 0.04), Long: Rng:NextNumber(0.5, 1.2), Wide: Rng:NextNumber(0.04, 0.09), Slant: i * 180 / 13 + Rng:NextNumber(-8, 8), Color: CRIMSON })
+    return Made
+}
+
+-- The stage -------------------------------------------------------------------------------------
+
+const STAGE_RADIUS = 110
+-- The glow low down all round, on flat panels in a ring just inside the dark
+const PANELS = 16
+const PANEL_OUT = 75
+const STREAKS = 34
+const PILLARS = [-9.5, 14, 3, -4, 9, -14, 19]
+type Stage = { Step: (Cut: number, Delta: number, Here: CFrame) => void, Drop: () => void }
+
+-- Real: the two themselves, whose guis are hidden meanwhile
+function MakeStage(Scale: number, Real: (Model | nil)[]): Stage {
+    const Made: Instance[] = []
+    const Void = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("Void")?:Clone()
+    if(Void and Void:IsA("BasePart")) {
+        Void.Anchored = true
+        Void.CanCollide = false
+        Void.CanQuery = false
+        Void.CanTouch = false
+        Void.CastShadow = false
+        Void.Transparency = 0
+        Void.Size = Vector3.one * STAGE_RADIUS * 2 * Scale
+        Made:push(Void)
+    }
+    const Panels: { Part: BasePart, Glow: Frame }[] = []
+    for(_ = 1, PANELS) {
+        const Part = Bare(Vector3.one, CFrame.identity, BLACK, Enum.Material.SmoothPlastic)
+        Part.Transparency = 1
+        const Gui = Instance.new("SurfaceGui")
+        Gui.Face = Enum.NormalId.Front
+        Gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+        Gui.PixelsPerStud = 6
+        Gui.LightInfluence = 0
+        Gui.MaxDistance = 1000
+        const Glow = Instance.new("Frame")
+        Glow.Size = UDim2.fromScale(1, 1)
+        Glow.BorderSizePixel = 0
+        const Fade = Instance.new("UIGradient")
+        Fade.Rotation = 90
+        Fade.Transparency = NumberSequence.new([NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.8), NumberSequenceKeypoint.new(1, 0)])
+        Fade.Parent = Glow
+        Glow.Parent = Gui
+        Gui.Parent = Part
+        Panels:push({ Part: Part, Glow: Glow })
+        Made:push(Part)
+    }
+    const Lamp = Bare(Vector3.one * 0.1, CFrame.identity, BLACK)
+    Lamp.Transparency = 1
+    const Light = Instance.new("PointLight")
+    Light.Range = 60 * Scale
+    Light.Brightness = 1.3
+    Light.Color = Color3.fromRGB(240, 230, 255)
+    Light.Shadows = false
+    Light.Parent = Lamp
+    Made:push(Lamp)
+
+    -- Broad and all but unseen going by, a few bright ones at first, as the video's
+    const Rng = Random.new()
+    const Streaks: { Part: BasePart, At: Vector3, Speed: number, Bright: boolean }[] = []
+    for(i = 1, STREAKS) {
+        const Bright = i <= 5
+        const Part = Bare((Bright ? V(0.4, Rng:NextNumber(5, 10), 0.4) : V(Rng:NextNumber(0.7, 1.6), Rng:NextNumber(9, 18), 0.1)) * Scale, CFrame.identity, Bright ? LILAC : HAZE)
+        Part.Transparency = Bright ? 0 : Rng:NextNumber(0.9, 0.96)
+        Part.Parent = nil
+        Made:push(Part)
+        Streaks:push({ Part: Part, At: V(Rng:NextNumber(-26, 26), Rng:NextNumber(-15, 40), Bright ? Rng:NextNumber(-14, -5) : Rng:NextNumber(-30, -4)), Speed: Bright ? 90 : Rng:NextNumber(60, 120), Bright: Bright })
+    }
+    -- Light rising past them once back
+    const Pillars: { Part: BasePart, At: Vector3, From: number }[] = []
+    for(const [i, X] of PILLARS:entries()) {
+        const Part = Bare(V(0.6, 13, 0.6) * Scale, CFrame.identity, LILAC)
+        Part.Transparency = 0.3
+        Part.Parent = nil
+        Made:push(Part)
+        Pillars:push({ Part: Part, At: V(X, 0, i % 2 == 0 ? 3 : -5), From: Times.Pull + 0.12 + i * 0.09 })
+    }
+
+    let Set: CFrame | nil = nil
+    const SetUp = (Here: CFrame, Falling: boolean) => {
+        const Middle = Here * CFrame.new(V(0, 6, 0) * Scale)
+        if(Void and Void:IsA("BasePart")) {
+            Void.CFrame = Middle
+            Void.Parent = EffectsFolder
+        }
+        Light.Brightness = Falling ? 1.3 : 0.8
+        Lamp.CFrame = Here * CFrame.new(V(0, Falling ? 16 : 9, Falling ? 5 : 8) * Scale)
+        const Tall = Falling ? 130 : 46
+        for(const [i, Panel] of Panels:entries()) {
+            const Angle = i * math.pi * 2 / PANELS
+            const At = Here * (V(math.sin(Angle) * PANEL_OUT, Falling ? 0 : Tall / 2 - 1, math.cos(Angle) * PANEL_OUT) * Scale)
+            const Face = Here * (V(0, Falling ? 0 : Tall / 2 - 1, 0) * Scale)
+            Panel.Part.Size = V(2 * PANEL_OUT * math.tan(math.pi / PANELS) + 0.05, Tall, 0.1) * Scale
+            Panel.Part.CFrame = CFrame.lookAt(At, Face)
+            Panel.Glow.BackgroundColor3 = Falling ? DEEP : GLOW
+        }
+    }
+
+    const Guis: { [BillboardGui]: boolean } = {}
+    const HideGuis = (Parent: Instance) => {
+        for(const [_, Item] of ipairs(Parent:GetChildren())) {
+            if(not Item:IsA("BillboardGui") or not Item.Enabled) continue
+            Guis[Item] = true
+            Item.Enabled = false
+        }
+    }
+    return {
+        Step: (Cut: number, Delta: number, Here: CFrame) => {
+            const Falling = Cut < Times.Return
+            if(Set ~= Here) {
+                Set = Here
+                SetUp(Here, Falling)
+            }
+            for(const Streak of Streaks) {
+                if(not Falling or (Streak.Bright and Streak.At.Y > 40)) {
+                    Streak.Part.Parent = nil
+                    continue
+                }
+                let Y = Streak.At.Y + Streak.Speed * Delta
+                if(Y > 40 and not Streak.Bright) Y = -15
+                Streak.At = V(Streak.At.X, Y, Streak.At.Z)
+                Streak.Part.CFrame = Here * CFrame.new(Streak.At * Scale)
+                Streak.Part.Parent = EffectsFolder
+            }
+            for(const Pillar of Pillars) {
+                const Since = Cut - Pillar.From
+                if(Since < 0 or Cut >= Times.Wipe + 0.05) {
+                    Pillar.Part.Parent = nil
+                    continue
+                }
+                Pillar.Part.CFrame = Here * CFrame.new((Pillar.At + V(0, -7 + Since * 48, 0)) * Scale)
+                Pillar.Part.Parent = EffectsFolder
+            }
+            -- Their name tags, what is said and the damage numbers stay on the two themselves, drawn over
+            -- the copies. Each frame: a damage number's comes as it is dealt
+            for(const Model of Real) {
+                if(not Model) continue
+                for(const Name of ["Head", "HumanoidRootPart"]) {
+                    const Part = Model:FindFirstChild(Name)
+                    if(Part) HideGuis(Part)
+                }
+            }
+        },
+        Drop: () => {
+            for(const Item of Made) Item:Destroy()
+            for(const [Gui] of pairs(Guis)) Gui.Enabled = true
+        },
+    }
+}
+
+-- The cutscene ----------------------------------------------------------------------------------
+
+const Playing: { [number]: () => void } = {}
+type Moment = { At: number, Do: () => void }
+
+-- CasterName and TargetName: the two, as the server names them; Caster and Target: their models, if this
+-- client has them. Their copies ("" for none), each one's root its Height over the ground, at its scale.
+-- Origin: the middle of the stage's floor. Phase: his, for his sounds
+export function PlayXSlash(Id: number, StartedAt: number, CasterName: string, TargetName: string, Caster: Model | nil, Target: Model | nil, CasterStandIn: string, CasterHeight: number, Scale: number, TargetStandIn: string, TargetHeight: number, TargetScale: number, Origin: CFrame, Phase: number) {
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(Now() > Times.End) return
+    Playing[Id]?.()
+
+    let Ended = false
+    const Cleanups: (() => void)[] = []
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        Playing[Id] = nil
+        ClearCancel(Id)
+        for(const Cleanup of Cleanups) Cleanup()
+    }
+    Playing[Id] = Finish
+    OnCancel(Id, Finish)
+
+    const Play = (Path: string, At: Vector3, Speed?: number) => {
+        const Found = FindPath(FindClassFolder("Sounds", "XTCross", Phase), Path)
+        if(Found and Found:IsA("Sound")) PlaySound(Found, At, 0, Speed)
+    }
+    -- Where the two really are: they go there and come back there
+    const Real = (Model: Model | nil): Vector3 | nil => {
+        const Root = Model?:FindFirstChild("HumanoidRootPart")
+        return Root and Root:IsA("BasePart") ? Root.Position : nil
+    }
+    const AtReal = (Run: (At: Vector3, Size: number) => void) => {
+        for(const Model of [Caster, Target]) {
+            const At = Real(Model)
+            if(At and Model) Run(At, Model:GetScale())
+        }
+    }
+    const Away = Times.Void - Now()
+    if(Away > -LATE) {
+        task.delay(math.max(Away, 0), () => {
+            if(Ended) return
+            AtReal((At, Size) => {
+                GlitchBurst(At, Size)
+                Play("Overwrite/Open", At)
+            })
+        })
+    }
+    task.delay(math.max(Times.End - Now(), 0), () => {
+        if(Ended) return
+        AtReal((At, Size) => GlitchBurst(At, Size))
+        Finish()
+    })
+    if(not IsViewer(CasterName, TargetName)) return
+    Cleanups:push(PlayViewer(Now, Origin, Scale, CasterStandIn, CasterHeight, Caster, TargetStandIn, TargetHeight, TargetScale, Target, Phase))
+}
+
+function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, CasterStandIn: string, CasterHeight: number, Caster: Model | nil, TargetStandIn: string, TargetHeight: number, TargetScale: number, Target: Model | nil, Phase: number): () => void {
+    -- Where they really are, for Return on: the server leaves the two hidden where they stand. The ground
+    -- under them, facing away from him. The stage again without them
+    const RealRoot = (Model: Model | nil): Vector3 | nil => {
+        const Root = Model?:FindFirstChild("HumanoidRootPart")
+        return Root and Root:IsA("BasePart") ? Root.Position : nil
+    }
+    const TheirRoot = RealRoot(Target)
+    const HisRoot = RealRoot(Caster)
+    let Back = Origin
+    if(TheirRoot) {
+        const Ground = TheirRoot - V(0, TargetHeight, 0)
+        const HisGround = HisRoot ? HisRoot - V(0, CasterHeight, 0) : Ground + Vector3.zAxis
+        const Away = (Ground - HisGround) * V(1, 0, 1)
+        Back = CFrame.lookAt(Ground, Ground + (Away.Magnitude > 1e-3 ? Away.Unit : -Vector3.zAxis))
+    }
+    const Here = (): CFrame => Now() < Times.Return ? Origin : Back
+    const Place = (Frame: RewriteFrame, Height: number, Size: number): CFrame =>
+        Here() * CFrame.new(Frame.At * Size + V(0, Height, 0)) * Frame.Turn
+    const CasterActor = NewActor(CasterStandIn, Scale, Place(CasterXSlash(0), CasterHeight, Scale), Caster)
+    const TargetActor = NewActor(TargetStandIn, TargetScale, Place(TargetXSlash(0), TargetHeight, TargetScale), Target)
+    const TS = TargetScale
+    const Local = (At: Vector3): Vector3 => Here() * (At * Scale)
+    const Look = (From: Vector3, To: Vector3, Roll: number = 0): CFrame =>
+        CFrame.lookAt(Local(From), Local(To)) * CFrame.Angles(0, 0, math.rad(Roll))
+    -- A shot laid out from Return's place at scale 1
+    const Held = (At: CFrame): CFrame => Here() * (At.Rotation + At.Position * Scale)
+    const Camera = workspace.CurrentCamera
+    const Screen = OpenScreen(false)
+    const Copies = (): (Model | nil)[] => [CasterActor.Item.Model, TargetActor.Item.Model]
+    const Stage = MakeStage(Scale, [Caster, Target])
+    const Knives = MakeKnives(TS)
+    const Storm = MakeStorm()
+    const Made: Instance[] = []
+    const Scars: Scar[] = []
+    -- A mesh first drawn partway is seen some 0.3 s late: a speck of the sword is in the first shot
+    const Speck = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("KnifePurple")
+    if(Speck and Speck:IsA("Model")) {
+        const Warm = KnifeModel(Speck, 0.02 * TS)
+        if(Warm) {
+            Warm.Model:PivotTo(Origin * CFrame.new(V(0, 12, -8) * Scale))
+            Warm.Model.Parent = EffectsFolder
+            Made:push(Warm.Model)
+        }
+    }
+    let Up: Frame | nil = nil
+    let Outlines: Highlight[] | nil = nil
+    let Trail: Trail | nil = nil
+    let Wind: Sound | nil = nil
+    const Writing = Screen ? MakeWriting(Screen.Gui) : nil
+    let Writ = false
+    -- Everyone else near where they really are, hidden on this screen from Return: they stood in the
+    -- shots there. LocalTransparencyModifier stays on this client
+    let Others: (BasePart | Decal)[] | nil = nil
+    const OtherGuis: BillboardGui[] = []
+    const HideOthers = () => {
+        const Found: (BasePart | Decal)[] = []
+        const Middle = Back.Position
+        for(const [_, Item] of ipairs(workspace:GetDescendants())) {
+            if(not Item:IsA("Humanoid")) continue
+            const Body = Item.Parent
+            if(not Body or not Body:IsA("Model") or Body == Caster or Body == Target or Body == CasterActor.Item.Model or Body == TargetActor.Item.Model) continue
+            const Root = Body.PrimaryPart ?? Body:FindFirstChild("HumanoidRootPart")
+            if(not Root or not Root:IsA("BasePart") or (Root.Position - Middle).Magnitude > HIDE_OTHERS * Scale) continue
+            for(const [_, Bit] of ipairs(Body:GetDescendants())) {
+                if(Bit:IsA("BasePart") or Bit:IsA("Decal")) Found:push(Bit)
+                if(Bit:IsA("BillboardGui") and Bit.Enabled) {
+                    Bit.Enabled = false
+                    OtherGuis:push(Bit)
+                }
+            }
+        }
+        Others = Found
+    }
+
+    const Correction = Instance.new("ColorCorrectionEffect")
+    Correction.Name = CAMERA_BIND
+    Correction.TintColor = Color3.fromRGB(236, 224, 255)
+    Correction.Contrast = 0.12
+    Correction.Saturation = 0.1
+    Correction.Parent = Lighting
+    Made:push(Correction)
+    -- The swords' glow would swallow their shape at the map's own bloom
+    const Bloom = Lighting:FindFirstChildOfClass("BloomEffect")
+    const WasBloom = Bloom ? [Bloom.Intensity, Bloom.Size] : nil
+    if(Bloom) {
+        Bloom.Intensity = 0.45
+        Bloom.Size = 24
+    }
+
+    const FindSound = (Path: string): Sound | nil => {
+        const Found = FindPath(FindClassFolder("Sounds", "XTCross", Phase), Path)
+        return Found and Found:IsA("Sound") ? Found : nil
+    }
+    const Play = (Path: string, At: Vector3, Speed?: number) => {
+        const Found = FindSound(Path)
+        if(Found) PlaySound(Found, At, 0, Speed)
+    }
+    const Part = (Model: Model | nil, Name: string): BasePart | nil => {
+        const Found = Model?:FindFirstChild(Name)
+        return Found and Found:IsA("BasePart") ? Found : nil
+    }
+    const TargetRoot = (): Vector3 => Place(TargetXSlash(Now()), TargetHeight, TS).Position
+    const Chest = (): Vector3 => Part(TargetActor.Item.Model, "Torso")?.Position ?? TargetRoot()
+    const Jolt = (Magnitude: number, Time: number) => {
+        const Shake = StartShake(Magnitude, 16, 0, V(0.3, 0.3, 0.3), V(1, 1, 1))
+        task.delay(Time, () => StopShake(Shake, 0.2))
+    }
+    const Flash = (Hold: number) => {
+        const Outline = Outlines?.[2]
+        if(not Outline) return
+        Outline.FillTransparency = 0.45
+        TweenService:Create(Outline, TweenInfo.new(Hold, Enum.EasingStyle.Quad), { FillTransparency: 1 }):Play()
+    }
+    const ClearUp = () => {
+        Up?:Destroy()
+        Up = nil
+    }
+    -- A flat frame of the two in Color on Back as the camera has them, Strokes over them
+    const FlatFrame = (Color: Color3, Back: Color3, Strokes: Stroke[], Bodies: boolean) => {
+        ClearUp()
+        if(not Screen or Screen.Closed) return
+        const Seen: Model[] = []
+        if(Bodies) {
+            for(const Model of Copies()) {
+                if(Model and Model.Parent ~= nil) Seen:push(Model)
+            }
+        }
+        Up = Picture(Screen, Seen, Color, Back, Camera.CFrame, Camera.FieldOfView)
+        if(Up) DrawStrokes(Up, Strokes)
+    }
+    -- Where they are on the picture, for DrawStrokes
+    const OnPicture = (): Vector2 => {
+        const { Position } = Camera:WorldToViewportPoint(Chest())
+        const Size = Camera.ViewportSize
+        return Vector2.new(Position.X / Size.X * 2 - 1, 1 - Position.Y / Size.Y * 2)
+    }
+    const Across = (Slant: number, Color: Color3, Wide: number): Stroke => {
+        const At = OnPicture()
+        return { X: At.X, Y: At.Y, Long: 4.5, Wide: Wide, Slant: Slant, Color: Color }
+    }
+    const Struck = (At: Vector3, Away: Vector3, Speed: number) => {
+        Sparks(At, Away, 16, WHITE, 0.9 * TS)
+        Sparks(At, Away, 10, RED, 0.8 * TS)
+        Play("Knives/LmbHit", At, Speed)
+        Flash(0.12)
+        Jolt(8, 0.12)
+    }
+    -- A cut through them along Rise (+1 from their right shoulder down to their left hip, -1 the other way)
+    const Cut = (Rise: number) => {
+        const At = Chest()
+        const Toward = -Back.LookVector
+        const Side = Back.RightVector
+        const Way = (Vector3.yAxis + Side * Rise).Unit
+        Scars:push(CutLight(At + Toward * 1.1 * TS, Way, Toward, 8 * TS, 0.3 * TS))
+        Sparks(At, Side * Rise, 24, WHITE, 1.2 * TS)
+        Sparks(At, Side * -Rise, 14, PURPLE, 1.1 * TS)
+        Play("Knives/KnifeSlashSnap", At, Rise > 0 ? 0.85 : 0.7)
+        Play("Knives/LmbHit", At, 0.8)
+        Flash(0.2)
+    }
+    const CasterAt = (Time: number): Vector3 => Place(CasterXSlash(Time), CasterHeight, Scale).Position
+
+    const Moments: Moment[] = [
+        { At: Times.Void, Do: () => {
+            Glitch(Screen, WHITE, 0.2)
+            const Template = FindSound("Overwrite/XSlashWind")
+            if(Template) {
+                Wind = PlayFlat(Template)
+                Wind.TimePosition = math.max(Now() - Times.Void, 0)
+            }
+        } },
+        { At: Times.Knives - 0.05, Do: () => Glitch(Screen, WHITE, 0.05) },
+        { At: Times.KnivesIn, Do: () => {
+            Play("Knives/Spawn", CasterAt(Times.KnivesIn), 1.2)
+            Play("Knives/KnifeSlashSnap", CasterAt(Times.KnivesIn), 0.7)
+            Glitch(Screen, VIOLET, 0.08)
+        } },
+        { At: Times.Return - 0.3, Do: () => {
+            if(Wind) TweenService:Create(Wind, TweenInfo.new(0.4), { Volume: 0 }):Play()
+        } },
+        { At: Times.Return, Do: () => {
+            Glitch(Screen, WHITE, 0.12)
+            GlitchBurst(Local(V(0, 3, 0)), TS)
+            Play("Teleport", Local(V(0, 3, 0)), 1.1)
+        } },
+        { At: Times.Return + 0.08, Do: () => {
+            Ring(Local(V(0, 0.2, 0)), Vector3.yAxis, 1 * TS, 16 * TS, 0.4 * TS, 0.35, LILAC, 0.3)
+            Jolt(6, 0.12)
+        } },
+        { At: Times.Wipe - 0.1, Do: () => Play("Knives/KnifeBarrageThrow", Local(V(0, 4, 8)), 0.9) },
+        { At: Times.Wipe, Do: () => FlashScreen(Screen, WHITE, 0, 0.16) },
+        { At: Times.Volley - 0.12, Do: () => Play("Knives/KnifeBarrageThrow", Chest(), 0.8) },
+        { At: Times.Volley, Do: () => {
+            FlatFrame(WHITE, WHITE, BurstStrokes(), false)
+            Play("Knives/KnifeImpale", Chest(), 0.85)
+            Play("Knives/LmbHit", Chest(), 0.7)
+        } },
+        { At: Times.LegShot - 0.07, Do: () => FlatFrame(BLACK, BLACK, [], false) },
+        { At: Times.LegShot, Do: () => {
+            ClearUp()
+            Play("Normal/TakedownStab", Chest(), 1.1)
+            Jolt(5, 0.1)
+        } },
+        { At: Times.ArmShot - 0.06, Do: () => FlatFrame(BLACK, BLACK, [], false) },
+        { At: Times.ArmShot, Do: () => {
+            ClearUp()
+            Play("Normal/TakedownStab", Chest(), 0.95)
+            Jolt(5, 0.1)
+        } },
+        { At: Times.ArmEnd, Do: () => {
+            FlatFrame(BLACK, BLACK, [{ X: 0, Y: 0, Long: 5, Wide: 0.035, Slant: 5, Color: WHITE }], false)
+            Play("Knives/KnifeSlashSnap", Chest(), 1.2)
+        } },
+        { At: Times.ArmEnd + 0.06, Do: () => FlatFrame(BLACK, BLACK, [], false) },
+        { At: Times.Guard, Do: ClearUp },
+        -- Silence, and him
+        { At: Times.Draw, Do: () => Play("Knives/Spawn", CasterAt(Times.Draw), 0.8) },
+        { At: Times.Draw + 0.3, Do: () => Play("Knives/KnifeSlam", CasterAt(Times.Draw), 1.5) },
+        { At: Times.Cut1 - 0.05, Do: () => Play("Normal/TakedownDash", Chest(), 1.2) },
+        { At: Times.Cut1, Do: () => {
+            Cut(1)
+            Jolt(9, 0.15)
+        } },
+        { At: Times.Cut1 + 0.03, Do: () => FlatFrame(WHITE, BLACK, [Across(-38, WHITE, 0.1)], true) },
+        { At: Times.Cut1 + 0.11, Do: ClearUp },
+        { At: Times.Cut2, Do: () => {
+            Cut(-1)
+            Jolt(13, 0.25)
+        } },
+        { At: Times.Cut2 + 0.02, Do: () => FlatFrame(BLACK, WHITE, [Across(-38, CRIMSON, 0.09), Across(38, CRIMSON, 0.13)], true) },
+        { At: Times.After, Do: ClearUp },
+        { At: Times.Burst, Do: () => {
+            const At = Chest()
+            for(const Scar of Scars) {
+                Tween(Scar.Part, 0.12, { Size: V(Scar.Wide * 4, Scar.Wide * 1.2, Scar.Long * 2.1), Transparency: 0 })
+                task.delay(0.14, () => Tween(Scar.Part, 0.3, { Size: V(0, 0, Scar.Long * 2.4), Transparency: 1 }))
+                task.delay(0.46, () => Scar.Part:Destroy())
+            }
+            table.clear(Scars)
+            Sphere(At, 1 * TS, 8 * TS, 0.3, WHITE, 0.15)
+            Ring(At, Back.LookVector, 2 * TS, 26 * TS, 0.4 * TS, 0.45, VIOLET, 0.2)
+            Sparks(At, nil, 34, WHITE, 1.7 * TS)
+            Sparks(At, nil, 24, VIOLET, 1.5 * TS)
+            Play("Knives/KnifeImpale", At, 0.75)
+            Play("PhaseExplosion", At, 1.3)
+            FlashScreen(Screen, WHITE, 0.35, 0.25)
+            Jolt(14, 0.35)
+        } },
+        { At: Times.Burst + 0.84, Do: () => {
+            Play("Knives/LmbHit", Chest(), 0.6)
+            Jolt(5, 0.1)
+        } },
+        { At: Times.Black, Do: () => SetBlack(Screen, true) },
+    ]
+    for(const [i, Pass] of THROUGH:entries()) {
+        Moments:push({ At: Pass.At - 0.08, Do: () => Play("Knives/KnifeBarrageThrow", Chest(), 1.1) })
+        Moments:push({ At: Pass.At, Do: () => {
+            Struck(Chest(), (Local(Pass.To) - Local(Pass.From)).Unit, 0.9 + i * 0.08)
+        } })
+    }
+    for(i = 1, RUSH_COUNT) Moments:push({ At: RushAt(i), Do: () => {
+        Struck(Chest(), i % 2 == 0 ? Back.RightVector : -Back.RightVector, 0.9 + i * 0.04)
+        if(i % 3 == 1) Play("Knives/KnifeSlashSnap", Chest(), 1 + i * 0.04)
+    } })
+    Moments:sort((A, B) => A.At < B.At)
+    let Next = 1
+    let LastGhost = 0
+
+    let ReleaseCamera: (() => void) | nil = nil
+    let Connection: RBXScriptConnection | nil = nil
+    let Released = false
+    const Release = () => {
+        if(Released) return
+        Released = true
+        ReleaseCamera?.()
+        Connection?:Disconnect()
+        ClearUp()
+        CloseScreen(Screen)
+        Stage.Drop()
+        Storm.Drop()
+        if(Bloom and WasBloom) {
+            Bloom.Intensity = WasBloom[1]
+            Bloom.Size = WasBloom[2]
+        }
+        for(const Knife of Knives) Knife.Model:Destroy()
+        for(const Scar of Scars) Scar.Part:Destroy()
+        for(const Item of Made) Item:Destroy()
+        Wind?:Destroy()
+        DropActor(CasterActor)
+        DropActor(TargetActor)
+        for(const Bit of Others ?? []) Bit.LocalTransparencyModifier = 0
+        for(const Gui of OtherGuis) Gui.Enabled = true
+    }
+
+    -- A blow's punch-in (0 to 1): at once, held, then easing off
+    const Punch = (Since: number, Held: number): number => {
+        if(Since < 0) return 0
+        if(Since < 0.03) return Since / 0.03
+        return 1 - Smooth((Since - 0.03 - Held) / 0.35)
+    }
+    const Shot = (Cut: number): [CFrame, number] => {
+        if(Cut < Times.KnivesIn) {
+            -- The two falling side by side, side on, the camera all but still
+            const Drift = Clamp01((Cut - Times.Void) / (Times.Knives - Times.Void))
+            return [Look(V(0, 13.6 + 0.3 * Drift, 24 - 1.5 * Drift), V(0, 12, 0)), WideFov(50)]
+        }
+        if(Cut < Times.Face) {
+            -- Drawn back from where it was, fast then slow, to have the knives behind him whole
+            const Since = Cut - Times.KnivesIn
+            const Out = EaseOut(Clamp01(Since / 0.6))
+            return [Look(V(0, 12.6, Lerp(34, 46, Out) + 1.5 * Since), V(0, 12, 0)), WideFov(50)]
+        }
+        if(Cut < Times.Return) {
+            -- Their face, close, the right way up on the screen
+            const Head = Part(TargetActor.Item.Model, "Head")
+            if(Head) {
+                const In = Smooth((Cut - Times.Face) / (Times.Return - Times.Face))
+                const From = Head.CFrame * (V(0.5, 0.15, -3.4 + 0.6 * In) * TS)
+                return [CFrame.lookAt(From, Head.Position, Head.CFrame.UpVector), WideFov(38 - 4 * In)]
+            }
+            return [Look(V(7, 12, 6), V(7, 11, 0)), WideFov(40)]
+        }
+        if(Cut < Times.Wipe) {
+            -- Their landing, near; then flung back and up, to have the swords come out all over the picture
+            const Out = EaseOut(Clamp01((Cut - Times.Pull) / 0.35))
+            const Hit = Punch(Cut - Times.Return - 0.08, 0.05)
+            const Near = CFrame.lookAt(V(2.4, 2.2, 9), V(0.8, 2.8 - 0.3 * Hit, 0)) * CFrame.Angles(0, 0, math.rad(3))
+            return [Held(Near:Lerp(RING_SHOT.At, Out)), WideFov(Lerp(44, RING_SHOT.Fov, Out))]
+        }
+        if(Cut < Times.Second - 0.13) {
+            const Hit = Punch(Cut - Times.First, 0.08)
+            return [Look(V(1.8, 3.5, 6.8), V(-0.2 - 0.3 * Hit, 3, 0), -5 - 4 * Hit), WideFov(44 - 6 * Hit)]
+        }
+        if(Cut < Times.Third - 0.13) {
+            -- From low on the other side
+            const Hit = Punch(Cut - Times.Second, 0.08)
+            return [Look(V(-2.8, 1.7, 5.8), V(0.2 + 0.3 * Hit, 3.2, 0), 7 + 4 * Hit), WideFov(44 - 6 * Hit)]
+        }
+        if(Cut < Times.Gather) {
+            const Hit = Punch(Cut - Times.Third, 0.1)
+            return [Look(V(1.4, 3.3, 5.4), V(0, 3.2, 0), -3 - 5 * Hit), WideFov(42 - 7 * Hit)]
+        }
+        if(Cut < Times.LegShot) {
+            return [Held(CLOUD_SHOT.At), WideFov(CLOUD_SHOT.Fov - 3 * Smooth((Cut - Times.Gather) / (Times.Volley - Times.Gather)))]
+        }
+        if(Cut < Times.ArmShot) {
+            const In = (Cut - Times.LegShot) / (Times.ArmShot - Times.LegShot)
+            return [Look(V(3, 1.1, 4.2), V(0.1, 1.2, 0.2), -10), WideFov(40 - 2 * In)]
+        }
+        if(Cut < Times.Guard) {
+            const In = (Cut - Times.ArmShot) / (Times.ArmEnd - Times.ArmShot)
+            return [Look(V(1.6, 3.3, 7), V(1.2, 2.9, 0), 6), WideFov(40 - 2 * In)]
+        }
+        if(Cut < Times.RushClose) {
+            -- Pulled back off them, then held as the storm goes on
+            const Out = EaseOut(Clamp01((Cut - Times.Guard) / 0.24))
+            return [Look(V(0, 2.4, Lerp(6.5, 13, Out)), V(0, 3, 0)), WideFov(46)]
+        }
+        if(Cut < Times.Draw) {
+            const In = Clamp01((Cut - Times.RushClose) / (Times.RushEnd - Times.RushClose))
+            return [Look(V(2.2, 3.2, 6.4 - 0.8 * In), V(0, 3.3, 0), 5), WideFov(42 - 5 * In)]
+        }
+        if(Cut < Times.Cut1 - 0.03) {
+            -- Low behind him, them small past his blade
+            const In = Smooth((Cut - Times.Draw) / (Times.Cut1 - Times.Draw))
+            return [Look(V(-2.6, 2, 23.5 - 1.5 * In), V(0.9, 3, 4)), WideFov(40 - 5 * In)]
+        }
+        if(Cut < Times.After) {
+            -- Side on, him through and back
+            return [Look(V(14, 2.6, 1), V(0, 2.9, 0), Cut < Times.Cut2 - 0.05 ? -4 : 4), WideFov(48)]
+        }
+        -- Before him, low: his back to them, them past his shoulder
+        const Hit = Punch(Cut - Times.Burst, 0.12)
+        const In = Smooth((Cut - Times.After) / (Times.Black - Times.After))
+        return [Look(V(-1.9, 1.6, 16.6 - 0.8 * In), V(0.9, 2.7 + 0.2 * Hit, 2)), WideFov(42 - 4 * Hit)]
+    }
+
+    ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta) => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Release()
+            return
+        }
+        const [View, Fov] = Shot(Cut)
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = View
+        Camera.FieldOfView = Fov
+        Stage.Step(Cut, Delta, Here())
+        -- Kept in the step, not the moments: one played late is skipped, and the black would stay
+        const Writes = Cut >= Times.Knives and Cut < Times.KnivesIn
+        if(Writes ~= Writ) {
+            Writ = Writes
+            SetBlack(Screen, Writes)
+            if(Writing) Writing.Visible = Writes
+        }
+        while(Next <= Moments.length and Cut >= Moments[Next].At) {
+            const Moment = Moments[Next]
+            Next += 1
+            if(Cut - Moment.At < LATE) Moment.Do()
+        }
+    })
+
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Cut = Now()
+        if(Cut >= Times.End) return
+        const Him_ = CasterXSlash(Cut)
+        Drive(CasterActor, Him_, Place(Him_, CasterHeight, Scale), Scale)
+        const Theirs = TargetXSlash(Cut)
+        Drive(TargetActor, Theirs, Place(Theirs, TargetHeight, TS), TS)
+        const Model = TargetActor.Item.Model
+        if(not Outlines and Model and CasterActor.Item.Model) {
+            Outlines = [MakeOutline(CasterActor.Item.Model), MakeOutline(Model)]
+            const Held_ = CasterActor.Item.Model:FindFirstChild("Knife")
+            -- Its edge as the other swords'
+            const Edge = Held_?:FindFirstChild("Blade")
+            if(Edge and Edge:IsA("BasePart")) Edge.Color = VIOLET
+            const Blade = Held_?:FindFirstChild("Main")
+            if(Blade and Blade:IsA("BasePart")) {
+                const Ends: Attachment[] = []
+                for(const Spot of [V(0, -1.58, -1.4), V(0, -1.58, -4.7)]) {
+                    const End = Instance.new("Attachment")
+                    End.Position = Spot * Scale
+                    End.Parent = Blade
+                    Ends:push(End)
+                }
+                const Made_ = Instance.new("Trail")
+                Made_.Attachment0 = Ends[1]
+                Made_.Attachment1 = Ends[2]
+                Made_.Color = ColorSequence.new(WHITE, PURPLE)
+                Made_.LightEmission = 1
+                Made_.LightInfluence = 0
+                Made_.Lifetime = 0.16
+                Made_.MinLength = 0
+                Made_.Transparency = NumberSequence.new(0.2, 1)
+                Made_.Parent = Blade
+                Trail = Made_
+            }
+        }
+        const Cutting = (Cut > Times.Cut1 - 0.05 and Cut < Times.Cut1 + 0.06) or (Cut > Times.Cut2 - 0.05 and Cut < Times.Cut2 + 0.08)
+        if(Trail) Trail.Enabled = Cutting
+        if(Cutting and CasterActor.Item.Model and Cut - LastGhost > 0.018) {
+            LastGhost = Cut
+            BodyTrail(CasterActor.Item.Model, VIOLET, 0.45, 0.22)
+        }
+
+        const Middle = TargetRoot()
+        const On: Scene = { Local: Local, Him: Place(Him_, CasterHeight, Scale).Position, Them: Middle, Model: Model, Scale: TS }
+        for(const [i, Knife] of Knives:entries()) KnifeStep(Knife, i, Cut, On)
+        Storm.Step(Cut, Middle, Back.LookVector, TS)
+        -- The X's scars beating until they burst
+        for(const Scar of Scars) Scar.Part.Transparency = 0.15 + 0.15 * math.sin(Cut * 40)
+        if(Cut >= Times.Return) {
+            if(not Others) HideOthers()
+            for(const Bit of Others ?? []) Bit.LocalTransparencyModifier = 1
+        }
+    })
+
+    return Release
+}

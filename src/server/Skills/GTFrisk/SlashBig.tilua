@@ -13,6 +13,7 @@ import { GTFriskAnimation, GTFriskSound } from "./Animations"
 import { AllowPush } from "../../Movement/Movement"
 import { Knockback as Push } from "../../../shared/Knockback/Knockback"
 import { FireAll, FireClient } from "../../Core/ClientSend"
+import { Flat } from "../../../shared/Common/Math"
 
 -- GTFrisk's SlashBig (Determination, the first skill of both phases): the caster steps far back
 -- and is held there as it swings, and a big slash of fire (Assets.Models.GTFrisk.SlashBig) flies
@@ -45,7 +46,7 @@ const HITS = 2
 const HIT: DamageInfo = { Damage: 3.5, KR: false, BreakBlock: false }
 -- Thrown the way it flies: the original's Vel (0.15, 0, 0.3) a frame, "Linear" for 0.25 s, then
 -- State 1.03 sliding, its burst red
-const THROW: KnockbackInfo = { Strength: 20, AirTime: 0.25, SlideDivide: 1.03, Color: Color3.fromRGB(255, 0, 0) }
+const THROW: KnockbackInfo = { Strength: 20, AirTime: 0.25, SlideDivide: 1.03, CentreLanding: true, Color: Color3.fromRGB(255, 0, 0) }
 
 -- What the slash does to Victim: two hits, then thrown the way it flies, dodged or not (a dodge
 -- still shows a miss and comes off their Dodge). A block is broken, with its sound, and they are
@@ -89,7 +90,7 @@ export function SlashBig(Context: SkillContext) {
 
     -- The way it faces, across the ground. The aim plays no part (its Config's NoAim)
     const FacingWay = () => {
-        const Facing = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+        const Facing = Flat(Root.CFrame.LookVector)
         return Facing.Magnitude > 1e-3 ? Facing.Unit : Vector3.new(0, 0, -1)
     }
     -- The step back goes straight behind where it faces at the press

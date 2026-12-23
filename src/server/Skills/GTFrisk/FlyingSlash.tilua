@@ -61,7 +61,7 @@ export function SendHitbox(Attacker: Model, Start: CFrame, StartedAt: number, Se
     })
 }
 
-RunService.Heartbeat:Connect(function() {
+RunService.Heartbeat:Connect(() => {
     if(Active.length == 0) return
     const Now = workspace:GetServerTimeNow()
     const Params = OverlapParams.new()

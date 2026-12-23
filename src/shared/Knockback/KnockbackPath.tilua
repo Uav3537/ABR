@@ -1,3 +1,5 @@
+import { Flat } from "../Common/Math"
+
 -- A knockback's flight, worked out whole by the server as it starts (server/Combat/Knockback): where
 -- the root is every KNOCKBACK_SAMPLE_TIME from launch, and which way is up for it there. The
 -- server and every client play the same path by GetServerTimeNow, so all of them have it in the
@@ -72,8 +74,8 @@ export function PathCFrame(Samples: readonly Vector3[], Time: number, Rotation: 
 -- CF stood up straight where it is, facing the way it did across the ground. Laid against a
 -- wall (its look straight down it), the way its up points, out of the wall
 export function Upright(CF: CFrame): CFrame {
-    let Look = Vector3.new(CF.LookVector.X, 0, CF.LookVector.Z)
-    if(Look.Magnitude < 0.1) Look = Vector3.new(CF.UpVector.X, 0, CF.UpVector.Z)
+    let Look = Flat(CF.LookVector)
+    if(Look.Magnitude < 0.1) Look = Flat(CF.UpVector)
     if(Look.Magnitude < 1e-3) return CFrame.new(CF.Position)
     return CFrame.lookAt(CF.Position, CF.Position + Look)
 }

@@ -1,6 +1,7 @@
 import { Combat, CombatChanged, ENGAGE_TAG, STAGE_TIME } from "../State/CombatState"
 import type { CombatLink, CombatMode, CombatStage } from "../State/CombatState"
 import { AssetUIs } from "../Common/AssetFolders"
+import { Clamp01 } from "../Common/Math"
 
 -- Every player this client is tagged with (shared/State/CombatState, from server/Combat/PvP),
 -- as a list in Pro, over its Container (the bars): who they are, how the tag stands, what each
@@ -131,7 +132,7 @@ function DrawRow(Row: Row, Link: CombatLink, Order: number) {
 -- How long until the link drops a stage, out of the STAGE_TIME each stage lasts
 function DrawTimer(Row: Row, Now: number) {
     const Left = math.max(Row.Link.Until - Now, 0)
-    Row.Fill.Size = UDim2.fromScale(math.clamp(Left / STAGE_TIME, 0, 1), 1)
+    Row.Fill.Size = UDim2.fromScale(Clamp01(Left / STAGE_TIME), 1)
     const Text = `${math.ceil(Left)}s`
     if(Row.Timer.Text ~= Text) Row.Timer.Text = Text
 }
@@ -148,7 +149,7 @@ export function OpenCombatList(Pro: Instance) {
     for(const [_, Child] of ipairs(List:GetChildren())) {
         if(Child:IsA("Frame")) Child:Destroy()
     }
-    task.spawn(function() {
+    task.spawn(() => {
         const Template = LoadEntry()
         if(not Template or Pro.Parent == nil) return
 
@@ -190,7 +191,7 @@ export function OpenCombatList(Pro: Instance) {
 
         const Changed = CombatChanged:Connect(Draw)
         -- The timers run between the server's updates, which come only when a stage changes
-        const Stepped = RunService.RenderStepped:Connect(function() {
+        const Stepped = RunService.RenderStepped:Connect(() => {
             if(Pro.Parent == nil) {
                 Changed:Disconnect()
                 Stepped:Disconnect()

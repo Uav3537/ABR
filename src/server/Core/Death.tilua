@@ -52,7 +52,7 @@ function StartDeath(Character: Model) {
 
     FireAll("Death", Character, Class, Phase, workspace:GetServerTimeNow())
 
-    task.delay(Config.Death.Time, function() {
+    task.delay(Config.Death.Time, () => {
         ReleaseCutscene()
         if(Character.Parent == nil or Player.Parent == nil or Player.Character ~= Character) return
         EndListener?.(Player, Character)

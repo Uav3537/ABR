@@ -11,6 +11,7 @@ import type { FlyingSlashSettings } from "./FlyingSlash"
 import { GTFriskAnimation, GTFriskSound } from "./Animations"
 import { FireAll } from "../../Core/ClientSend"
 import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { Flat } from "../../../shared/Common/Math"
 
 -- GTFrisk's GroundFunny (Determination, the fourth skill of both phases): held still where it
 -- stands while the sword charges, crackling, the caster sends a wave running along the ground
@@ -43,7 +44,7 @@ const WAVE: FlyingSlashSettings = { Speed: STEP / EVERY, Lifetime: STEPS * EVERY
 const HIT: DamageInfo = { Damage: 13, KR: false, BreakBlock: false }
 -- Thrown up and along the way it runs: the original's Vel (0.5 along, 0.5 up) a frame, "Linear"
 -- for 0.43 s, then State 1.03 sliding, its burst white
-const THROW: KnockbackInfo = { Strength: math.sqrt(0.5) * 60, AirTime: 0.43, SlideDivide: 1.03 }
+const THROW: KnockbackInfo = { Strength: math.sqrt(0.5) * 60, AirTime: 0.43, SlideDivide: 1.03, CentreLanding: true }
 
 -- What the wave does to Victim: a hit (its red flash and burst for everyone), then thrown up and
 -- along Way, dodged or not (a dodge still shows a miss and comes off their Dodge)
@@ -54,7 +55,7 @@ function Strike(Attacker: Model, Victim: Model, Way: Vector3) {
         PlayHurtSound(Victim)
         FireAll("GroundFunnyHit", Victim)
     }
-    const Along = Vector3.new(Way.X, 0, Way.Z).Unit
+    const Along = Flat(Way).Unit
     Knockback(Victim, Along.X, 1, Along.Z, THROW)
 }
 
@@ -102,7 +103,7 @@ export function GroundFunny(Context: SkillContext) {
 
     -- The way it runs is only settled now, as it leaves: the way the caster faces then, across
     -- the ground, as its client has turned it since the press (a player's root is the client's)
-    const Facing = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    const Facing = Flat(Root.CFrame.LookVector)
     const Way = Facing.Magnitude > 1e-3 ? Facing.Unit : Vector3.new(0, 0, -1)
     StopCrackle()
     const WaveSound = GTFriskSound(Context.Phase, "Determination", "GroundFunny")

@@ -1,3 +1,5 @@
+import { Flat } from "./Math"
+
 -- A stunned character hangs where it is: gravity doesn't pull it down. Its upward speed is held
 -- at 0 by a constraint on its root, so it neither falls nor rises, while anything that moves it
 -- sideways (a hit's push) still does. Set where the character is simulated: a player's own on
@@ -19,7 +21,7 @@ export function SetGravityLock(Character: Model, Locked: boolean, Name: string =
 
     -- Stops what fall it had, then holds it there
     const Velocity = Root.AssemblyLinearVelocity
-    Root.AssemblyLinearVelocity = Vector3.new(Velocity.X, 0, Velocity.Z)
+    Root.AssemblyLinearVelocity = Flat(Velocity)
 
     const Attachment = Instance.new("Attachment")
     Attachment.Name = Name
@@ -27,7 +29,7 @@ export function SetGravityLock(Character: Model, Locked: boolean, Name: string =
     Hold.Attachment0 = Attachment
     Hold.RelativeTo = Enum.ActuatorRelativeTo.World
     Hold.VelocityConstraintMode = Enum.VelocityConstraintMode.Line
-    Hold.LineDirection = Vector3.new(0, 1, 0)
+    Hold.LineDirection = Vector3.yAxis
     Hold.LineVelocity = 0
     Hold.MaxForce = math.huge
     Hold.Parent = Attachment

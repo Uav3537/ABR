@@ -24,7 +24,7 @@ export function Burn(Attacker: Model, Victim: Model, Settings: BurnSettings) {
     const Entry: Flame = { Attacker: Attacker, Settings: Settings, Until: Until }
     Burning[Victim] = Entry
     Victim:SetAttribute(BURNING_ATTRIBUTE, true)
-    task.spawn(function() {
+    task.spawn(() => {
         task.wait(Settings.FirstDelay)
         while(Burning[Victim] == Entry and os.clock() <= Entry.Until and Victim.Parent ~= nil and not IsDead(Victim)) {
             Damage(Entry.Attacker, Victim, Entry.Settings.Damage)

@@ -97,5 +97,5 @@ export function StartMeshScale() {
         if(Player.Character) KeepMeshScale(Player.Character)
     }
     Players.PlayerAdded:Connect(Track)
-    for(const Player of Players:GetPlayers()) Track(Player)
+    for(const [_, Player] of ipairs(Players:GetPlayers())) Track(Player)
 }

@@ -49,7 +49,7 @@ export function Warn(Target: Model, Duration: number): WarnHandle {
         Gui:Destroy()
     }
 
-    task.spawn(function() {
+    task.spawn(() => {
         const Ends = os.clock() + Duration
         while(Gui.Parent ~= nil) {
             task.wait(BLINK_TIME)

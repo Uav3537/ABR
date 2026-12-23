@@ -5,7 +5,7 @@ import { AsgoreConfig, AsgoreInfo } from "./Configs/Asgore"
 import { GTFriskConfig, GTFriskInfo } from "./Configs/GTFrisk"
 import { GTGasterConfig, GTGasterInfo } from "./Configs/GTGaster"
 import { XTFriskConfig, XTFriskInfo } from "./Configs/XTFrisk"
-import { XTCrossInfo } from "./Configs/XTCross"
+import { XTCrossConfig, XTCrossInfo } from "./Configs/XTCross"
 import { SSCharaInfo } from "./Configs/SSChara"
 import { FunGangInfo } from "./Configs/FunGang"
 import { HitboxShape } from "../Common/Hitbox"
@@ -15,7 +15,7 @@ import type { MeleeSlash } from "../SkillEffects/Common/SlashEffect"
 -- Every class's Config and Info (shared/Classes/Configs), their types, and the rules both sides
 -- go by. What the client does with it is client/Controller's
 -- Every class that can be spawned. The menu shows more (shared/UIs/MenuModule's Categories)
-export const Classes = ["Sans", "Asgore", "GTFrisk", "GTGaster", "XTFrisk"] as const
+export const Classes = ["Sans", "Asgore", "GTFrisk", "GTGaster", "XTFrisk", "XTCross"] as const
 export const ClassesSchema = z.enum(Classes)
 export type ClassType = z.infer<typeof ClassesSchema>
 
@@ -154,17 +154,45 @@ export type SkillConfig = (SkillBase & {
     Holdable: false
 })
 
+-- What a swing's hit is on one page, in place of the Config's own. Damages is by swing (from 1, the
+-- last one's too: its other flags are Finisher's), Damage what any swing it leaves out deals; the same
+-- for LmbHitEffects and LmbHitEffect. All left out: the Config's own
+export type PageMelee = {
+    Damage?: number,
+    Damages?: { [Swing: number]: number },
+    LmbHit?: Sound,
+    LmbHitEffect?: LmbHitEffectType,
+    LmbHitEffects?: { [Swing: number]: LmbHitEffectType }
+}
+
+-- What Page's swing Swing deals instead of the Config's, nil for the Config's
+export function PageSwingDamage(Page: PageMelee | nil, Swing: number): number | nil {
+    if(Page == nil) return nil
+    const Own = Page.Damages
+    return (Own ? Own[Swing] : nil) ?? Page.Damage
+}
+
+-- The look of Page's swing Swing's hit instead of the Config's, nil for the Config's
+export function PageSwingEffect(Page: PageMelee | nil, Swing: number): LmbHitEffectType | nil {
+    if(Page == nil) return nil
+    const Own = Page.LmbHitEffects
+    return (Own ? Own[Swing] : nil) ?? Page.LmbHitEffect
+}
+
+-- A class's animations: what it stands, walks, runs, blocks, dashes and swings with
+export type ClassAnims = {
+    Walk: Animation,
+    Idle: Animation,
+    Run: Animation,
+    -- Left out for a class whose block plays nothing on the body (GTGaster: his hands block)
+    Block?: Animation,
+    BlockStart?: Animation,
+    Dash: { [DashDirectionType]: Animation },
+    Melee: Animation[]
+}
+
 export type ClassConfig = {
-    Anims: {
-        Walk: Animation,
-        Idle: Animation,
-        Run: Animation,
-        -- Left out for a class whose block plays nothing on the body (GTGaster: his hands block)
-        Block?: Animation,
-        BlockStart?: Animation,
-        Dash: { [DashDirectionType]: Animation },
-        Melee: Animation[]
-    },
+    Anims: ClassAnims,
     Combo: {
         Amount: number,
         AttackDebounce: number,
@@ -189,7 +217,7 @@ export type ClassConfig = {
             Stun: number
         },
         -- The combo's last swing sends who it hits flying instead of pushing them (server/
-        -- Knockback): the way the swinger faces, Up as much upward, as Knockback says
+        -- Combat/Knockback): the way the swinger faces, Up as much upward, as Knockback says
         Finisher: {
             -- Seconds it hits after the others' Delay, as the original's Combodel
             ExtraDelay: number,
@@ -258,11 +286,24 @@ export type ClassConfig = {
         -- Known by their place on the page, from 1: the number its card shows and its key
         Skills: SkillConfig[],
         OnChange?: () => void,
+        -- What this page changes the class's animations to while it is shown (client/Controller):
+        -- each one it lists in place of Anims's, the rest left as they are. X-Event's Knives
+        -- stance (the original swaps them as its page does)
+        Anims?: Partial<ClassAnims>,
+        -- Turning to this page is refused while blocking (see PageTurnGap)
+        NoTurnToWhileBlocking?: boolean,
+        -- What a swing's hit is while this page is shown, in place of the class's own: X-Event's
+        -- Knives (the server goes by the page the client says is shown, server/Handler's Page)
+        Melee?: PageMelee,
         -- Locked while the character's Health is above this: its skills can't be used (the
         -- server's check) and the page is passed over when turning (shared/UIs/ProModule).
         -- Left out, always open (PageLocked)
         UnlockHealth?: number
     }[],
+    -- Seconds that must pass after a page turn before the next, and no page turns at all while stunned
+    -- or knocked back (client/Controller): as the original's X-Event's OnSwitchCondition. Left out,
+    -- Q and E turn pages as they are pressed
+    PageTurnGap?: number,
     -- The name of a page that is shown only while E is held, as the original's XTFrisk's
     -- Overwrite (its ManualPage): E held turns to it, let go, back to the first page; Q and E then
     -- turn no pages on a keyboard. The touch screen's Next and Last buttons still turn them, so
@@ -276,7 +317,8 @@ export type ClassConfig = {
     -- the bar runs out over Time seconds (from full), no hit filling it, and at none the class
     -- goes back to its Back-th phase (server/Combat/UltDrain)
     Drain?: { Time: number, Back: number },
-    OnMelee: (Character: Model, Active: boolean) => void,
+    -- Swing is the swing's number in its combo, nil for another player's (relayed as it goes in or out)
+    OnMelee: (Character: Model, Active: boolean, Swing?: number) => void,
     -- What a swing's hit looks like on who it is landed on, for everyone (client/Handler's
     -- LmbHit): the original's HitEffectLibrary effect its server sends for it (PremadeEffect,
     -- observed on its 150DefenseDummy). LmbHitEffects gives one by the swing's number in its
@@ -314,7 +356,8 @@ export type ClassConfig = {
     -- class goes into this phase, with this cutscene, as its health runs out in the phase before,
     -- instead of dying (server/Handler's lethal guard). HealthFill: At seconds in, its health
     -- (out, as it died) is filled back by Step every Every seconds up to this phase's. Then: how
-    -- long it stays invulnerable once the phase has taken over. SetDown: how far down (in studs,
+    -- long it stays invulnerable once the phase has taken over. SkipHold: skipped, it is held stunned and
+    -- invulnerable this long after, so it can't strike at once what the cutscene did (X-Event's wave). SetDown: how far down (in studs,
     -- by its Size) the server holds the character's root through it, anchored, put back up as it
     -- ends: for an animation that holds the feet over the ground. Refill: Mana, Stamina and every
     -- skill's cooldown are filled as it starts, and go on coming back through it, where any other
@@ -326,6 +369,7 @@ export type ClassConfig = {
         OnLethal?: boolean,
         HealthFill?: { At: number, Step: number, Every: number },
         Then?: { Invulnerable: number },
+        SkipHold?: number,
         SetDown?: number,
         Refill?: boolean
     }
@@ -368,7 +412,8 @@ export const Configs = {
     Asgore: AsgoreConfig,
     GTFrisk: GTFriskConfig,
     GTGaster: GTGasterConfig,
-    XTFrisk: XTFriskConfig
+    XTFrisk: XTFriskConfig,
+    XTCross: XTCrossConfig
 } as const satisfies { [C in ClassType]: ConfigsFor<typeof ClassInfos[C]> }
 
 -- Whether a class's Config lists its phases, rather than being its only one
@@ -385,10 +430,28 @@ export function GetPhases(Class: string): readonly ClassConfig[] {
 }
 
 -- What the hit of the Swing-th swing (from 1) of Combo deals: the last one's is the Finisher's
-export function SwingDamage(Combo: ClassConfig["Combo"], Swing: number): DamageInfo {
-    if(Swing >= Combo.Amount) return Combo.Finisher.Damage
-    const Own = Combo.Hitbox.Damages
-    return (Own ? Own[Swing] : nil) ?? Combo.Hitbox.Damage
+export function SwingDamage(Combo: ClassConfig["Combo"], Swing: number, Page?: PageMelee): DamageInfo {
+    let Info: DamageInfo
+    if(Swing >= Combo.Amount) {
+        Info = Combo.Finisher.Damage
+    } else {
+        const Own = Combo.Hitbox.Damages
+        Info = (Own ? Own[Swing] : nil) ?? Combo.Hitbox.Damage
+    }
+    const Own = PageSwingDamage(Page, Swing)
+    if(Own == nil) return Info
+    const Changed = table.clone(Info) as any
+    Changed.Damage = Own
+    return Changed as DamageInfo
+}
+
+-- The Melee of the page called PageName in Config, nil for none
+export function PageMeleeOf(Config: ClassConfig, PageName: string | nil): PageMelee | nil {
+    if(PageName == nil) return nil
+    for(const Page of Config.Pages) {
+        if(Page.Name == PageName) return Page.Melee
+    }
+    return nil
 }
 
 -- Whether Page is still locked at Health (its UnlockHealth): both sides go by it

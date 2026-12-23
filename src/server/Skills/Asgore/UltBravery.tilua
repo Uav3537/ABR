@@ -1,7 +1,7 @@
 import type { KnockbackInfo } from "../../../shared/Classes/Stats"
 import type { UltScene } from "./Ult"
-import { BIG_SPEAR_UP, BRAVERY_TIMES, LAUNCH_FORWARD, LAUNCH_HEIGHT, SpearTip, DETERMINATION_TIMES } from "../../../shared/SkillEffects/Asgore/UltTimeline"
-import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { BIG_SPEAR_UP, BRAVERY_TIMES, BraveryGap, BraveryHitAt, BraveryHitWay, LAUNCH_FORWARD, LAUNCH_HEIGHT, SpearTip, DETERMINATION_TIMES } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { PlayAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
 import { FootDepth, Knockback } from "../../Combat/Knockback"
 import { BoostStats } from "../../Combat/StatBoost"
@@ -11,30 +11,36 @@ import { AsgoreAnimation, AsgoreSound } from "./Animations"
 import { GroundUnder } from "./Geyser"
 import { ClearAhead, PitchFromGround, PlaceCaster } from "./UltDetermination"
 import { FireAll } from "../../Core/ClientSend"
-import { Smooth } from "../../../shared/Common/Math"
+import { Smooth, Clamp01 } from "../../../shared/Common/Math"
 
 -- The Soul Ult's Bravery (AsgoreUlt.txt, 3-2), on the server: gloves on (its clients'), the one
 -- pinned is picked up and pitched as Determination's, but short: where it lands the big spear
--- comes up out of the ground and throws it up high. Up there it is hit HITS times (by copies of
--- the caster its clients draw round it, the caster itself gone from sight), then the caster shows
+-- comes up out of the ground and throws it up high. Up there it is hit BRAVERY_TIMES.Hits times,
+-- faster and faster (by copies of the caster its clients draw dashing in at it, the caster itself
+-- gone from sight), then the caster shows
 -- over it, hands raised together, and drives it down into the ground with them. It lies there in
 -- the hole until the cutscene is over, then is knocked away from the caster, so no combo goes on
 -- from it. The caster's Attack and Defense are up by BOOST (as the HUD shows them) for BOOST_TIME
 -- from the start
 
 -- Each of the many hits, and the last one, as they come out (UltScene.Hit), TrueDamage: 24 in
--- all (60 hits and the smash)
-const JUGGLE_DAMAGE = 0.24
+-- all (24 hits and the smash)
+const JUGGLE_DAMAGE = 0.6
 const SMASH_DAMAGE = 9.6
 -- The caster's boost, as the HUD shows it, and how long it lasts (seconds)
 const BOOST = { Attack: 60, Defense: 60 }
 const BOOST_TIME = 30
 -- Thrown: the way to the ground bulges up this high
 const THROW_ARC = 5
--- Up there, each hit jolts it this far about where it hangs (studs), and turns it up to this much
--- (radians)
-const JOLT = 0.35
-const JOLT_TURN = 0.25
+-- Up there, each hit knocks it the way of the blow this far from where it hangs (studs) and tips it
+-- over that way this much (radians), from the first to the second as they go on; the last further.
+-- It gets there over JOLT_OUT, then is eased back
+const JOLT = [0.6, 1.2]
+const JOLT_TURN = [0.35, 0.7]
+const JOLT_LAST = 2.4
+const JOLT_OUT = 0.04
+-- Where in Ult.Juggled it is held through the last hit's stop: bent over the blow
+const JUGGLED_HIT = 0.15
 -- The caster shows this far up over it and this far back (toward where it came from), and comes
 -- down to stand this far back from where it lies
 const HOVER_UP = 4.5
@@ -95,7 +101,7 @@ export function PlayBravery(Scene: UltScene) {
     if(JuggledAnim) PlayAnimation(Target, JuggledAnim, Enum.AnimationPriority.Action4, 0.1, "None", "Restart")
     const FlightTime = BRAVERY_TIMES.Land - DETERMINATION_TIMES.Throw
     Scene.Held.Path = (Now: number) => {
-        const Alpha = math.clamp((Now - At(DETERMINATION_TIMES.Throw)) / FlightTime, 0, 1)
+        const Alpha = Clamp01((Now - At(DETERMINATION_TIMES.Throw)) / FlightTime)
         return Facing(ReleaseAt:Lerp(Landed, Alpha) + Vector3.new(0, THROW_ARC * math.sin(Alpha * math.pi), 0))
     }
 
@@ -115,10 +121,10 @@ export function PlayBravery(Scene: UltScene) {
         if(Since < BRAVERY_TIMES.SpearRise) {
             Up = math.max(SpearTip(Since + BRAVERY_TIMES.Spear), 0)
         } else {
-            const Off = math.clamp((Since - BRAVERY_TIMES.SpearRise) / FlyTime, 0, 1)
+            const Off = Clamp01((Since - BRAVERY_TIMES.SpearRise) / FlyTime)
             Up = BIG_SPEAR_UP + (Height - BIG_SPEAR_UP) * (1 - (1 - Off) * (1 - Off))
         }
-        const Alpha = math.clamp(Since / RiseTime, 0, 1)
+        const Alpha = Clamp01(Since / RiseTime)
         return Facing(Landed + Vector3.new(0, math.min(Up, Height), 0)) * CFrame.Angles(-0.6 * (1 - Alpha), 0, 0)
     }
 
@@ -130,29 +136,59 @@ export function PlayBravery(Scene: UltScene) {
     Scene.Caster.Path = nil
     CasterRoot.CFrame = HoverAt
 
-    -- Hit from all round, over and over: each jolts it about where it hangs
+    -- Hit from side to side, faster and faster: each knocks it away from the copy that lands it
+    -- (BraveryHitWay), the last held there for HitHold
     if(not Scene.WaitUntil(At(BRAVERY_TIMES.Juggle))) return
-    let Jolt = CFrame.identity
-    const Random_ = Random.new()
-    let HitAt = Scene.Now()
-    Scene.Held.Path = (Now: number) => {
-        -- Pushed out by the hit, eased back to the middle before the next
-        const Back = 1 - Smooth((Now - HitAt) / BRAVERY_TIMES.HitEvery)
-        return CFrame.new(Top + Jolt.Position * Back) * Facing(Vector3.zero) * Jolt.Rotation:Lerp(CFrame.identity, 1 - Back)
+    const Hits = BRAVERY_TIMES.Hits
+    -- Where it is knocked to and turned to by the hit in, from where it was as that landed
+    let Push = Vector3.zero
+    let Turn = CFrame.identity
+    let WasPush = Vector3.zero
+    let WasTurn = CFrame.identity
+    let HitAt = -math.huge
+    let Stay = 0
+    let BackTime = 1
+    const Knocked = (Now: number): { Push: Vector3, Turn: CFrame } => {
+        const Into = Now - HitAt
+        if(Into < JOLT_OUT) {
+            const Out = Clamp01(Into / JOLT_OUT)
+            return { Push: WasPush:Lerp(Push, Out), Turn: WasTurn:Lerp(Turn, Out) }
+        }
+        const Back = Smooth((Into - JOLT_OUT - Stay) / BackTime)
+        return { Push: Push:Lerp(Vector3.zero, Back), Turn: Turn:Lerp(CFrame.identity, Back) }
     }
-    for(i = 1, BRAVERY_TIMES.Hits) {
-        if(not Scene.WaitUntil(At(BRAVERY_TIMES.Juggle + (i - 1) * BRAVERY_TIMES.HitEvery))) return
-        Jolt = (CFrame.new(Random_:NextUnitVector() * JOLT) * CFrame.Angles(Random_:NextNumber(-JOLT_TURN, JOLT_TURN), Random_:NextNumber(-JOLT_TURN, JOLT_TURN), Random_:NextNumber(-JOLT_TURN, JOLT_TURN)))
-        HitAt = Scene.Now()
+    Scene.Held.Path = (Now: number) => {
+        const { Push: Out, Turn: Tipped } = Knocked(Now)
+        return CFrame.new(Top + Out) * Tipped * Facing(Vector3.zero)
+    }
+    for(i = 1, Hits) {
+        if(not Scene.WaitUntil(At(BraveryHitAt(i)))) return
+        const Last = i == Hits
+        const Share = (i - 1) / (Hits - 1)
+        const Blow = -BraveryHitWay(Scene.Id, i, Forward)
+        const Now = Scene.Now()
+        const Was = Knocked(Now)
+        WasPush = Was.Push
+        WasTurn = Was.Turn
+        Push = Blow * (Last ? JOLT_LAST : JOLT[1] + (JOLT[2] - JOLT[1]) * Share)
+        -- Tipped over the way it is struck: about the axis across the blow
+        Turn = CFrame.fromAxisAngle(Vector3.yAxis:Cross(Blow).Unit, JOLT_TURN[1] + (JOLT_TURN[2] - JOLT_TURN[1]) * Share)
+        Stay = Last ? BRAVERY_TIMES.HitHold - JOLT_OUT : 0
+        BackTime = Last ? 0.12 : math.max(BraveryGap(i) - JOLT_OUT, 0.05)
+        HitAt = Now
         Scene.Hit(JUGGLE_DAMAGE)
     }
+    if(JuggledAnim and not Scene.Skipped()) SetAnimationSpeed(Target, JuggledAnim, 0, JUGGLED_HIT)
+    if(not Scene.WaitUntil(At(BraveryHitAt(Hits) + BRAVERY_TIMES.HitHold))) return
+    if(JuggledAnim and not Scene.Skipped()) SetAnimationSpeed(Target, JuggledAnim, 1, JUGGLED_HIT)
 
     -- The caster over it again, both hands raised together
     if(not Scene.WaitUntil(At(BRAVERY_TIMES.Appear))) return
     Scene.Held.Path = (Now: number) => Facing(Top)
     if(HammerAnim) PlayAnimation(Character, HammerAnim, Enum.AnimationPriority.Action2, 0.05, "None", "Restart")
 
-    -- Brought down: driven into the ground, the caster left up there until it hits
+    -- Brought down: held on the blow a moment (SmashHold), then driven into the ground, the caster
+    -- left up there until it hits
     if(not Scene.WaitUntil(At(BRAVERY_TIMES.Smash))) return
     Scene.Hit(SMASH_DAMAGE)
     const Lying = CFrame.new(LandFloor + Vector3.new(0, LIE_HEIGHT, 0)) * Facing(Vector3.zero) * CFrame.Angles(math.pi / 2, 0, 0)
@@ -161,11 +197,11 @@ export function PlayBravery(Scene: UltScene) {
     const StandAt = CFrame.lookAt(Stand, Stand + Forward)
     -- Falling faster and faster from From, over the time from Start to Until
     const Fall = (Now: number, Start: number, Until: number) => {
-        const Alpha = math.clamp((Now - At(Start)) / (Until - Start), 0, 1)
+        const Alpha = Clamp01((Now - At(Start)) / (Until - Start))
         return Alpha * Alpha
     }
     const Falling = Facing(Top)
-    Scene.Held.Path = (Now: number) => Falling:Lerp(Lying, Fall(Now, BRAVERY_TIMES.Smash, BRAVERY_TIMES.Landed))
+    Scene.Held.Path = (Now: number) => Falling:Lerp(Lying, Fall(Now, BRAVERY_TIMES.Smash + BRAVERY_TIMES.SmashHold, BRAVERY_TIMES.Landed))
 
     -- In the ground: a crater and the shock, lying in it on its back
     if(not Scene.WaitUntil(At(BRAVERY_TIMES.Landed))) return

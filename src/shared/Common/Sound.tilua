@@ -29,7 +29,7 @@ export function PlaySound(Template: Sound, At: Vector3 | BasePart, Elapsed: numb
 
     let Connection: RBXScriptConnection | nil = nil
     if(Follow) {
-        Connection = RunService.Heartbeat:Connect(function() {
+        Connection = RunService.Heartbeat:Connect(() => {
             -- Left where it last was once the part is gone
             if(Follow.Parent ~= nil) Holder.CFrame = CFrame.new(Follow.Position)
         })

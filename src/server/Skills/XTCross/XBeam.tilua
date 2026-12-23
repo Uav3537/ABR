@@ -1,0 +1,105 @@
+import type { KnockbackInfo } from "../../../shared/Classes/Stats"
+import { MovesFolder } from "../../../shared/Common/Folders"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import type { XBlasterTimes } from "../../../shared/SkillEffects/XTCross/XBlasterTimeline"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, IsKnockedBack, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { IsBlocking } from "../../Combat/Block"
+import { Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit } from "../../Core/Entity"
+
+-- The hits of X-Event's Blaster's beam (Blast1's, and Corruption's), as Sans's Blasters' (server/Skills/
+-- Sans/Blaster): a hit each Interval, a stunned one pulled out of any knockback it is in, and whoever it
+-- last hit unblocked is sent flying along it once it is over
+
+const Debris = game:GetService("Debris")
+
+-- As Sans's Blasters' last hit, which the original's is the same as (seen: about 79 studs, a slide after)
+const KNOCKBACK: KnockbackInfo = { Strength: 69, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true }
+
+export type XBeamHits = {
+    -- How long it hits for, the first First after it fires, and one each Interval
+    Time: number,
+    First: number,
+    Interval: number,
+    -- Timed from the first hit, not from the one before: a late frame doesn't push back the rest
+    Steady: boolean,
+    Damage: number,
+    Stun: number,
+}
+
+-- Fired now by Attacker from Face, reaching Length. Yields until it is over: true, or false when Watch was
+-- interrupted, and it sent no one flying
+export function FireXBeam(Attacker: Model, Face: CFrame, Length: number, Timeline: XBlasterTimes, Hits: XBeamHits, Watch: ReturnType<typeof WatchInterrupt>): boolean {
+    const Way = Face.LookVector
+    const Box = Instance.new("Part")
+    Box.Name = "XBlasterHitbox"
+    Box.Anchored = true
+    Box.CanCollide = false
+    Box.CanQuery = false
+    Box.CanTouch = false
+    Box.Transparency = 1
+    Box.Parent = MovesFolder
+    Debris:AddItem(Box, Hits.Time + 1)
+
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    const FiredAt = os.clock()
+    const Ends = FiredAt + Hits.Time
+    -- Whoever it reached, in the order it first did, and how its last hit on each came out: true
+    -- landed or dodged, false blocked
+    const Reached: Model[] = []
+    const Unblocked: { [Model]: boolean } = {}
+    const InBeam = (): Model[] => {
+        const Grown = math.min(Length, (os.clock() - FiredAt) * Timeline.BeamSpeed)
+        if(Grown < 0.1) return []
+        Box.Size = Vector3.new(Timeline.Width, Timeline.Width, Grown)
+        Box.CFrame = Face * CFrame.new(0, 0, -(Timeline.BeamStart + Grown / 2))
+        Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => CanHit(Attacker, Owner))
+        const Seen: { [Instance]: boolean } = {}
+        const Victims: Model[] = []
+        for(const [_, Part] of ipairs(workspace:GetPartsInPart(Box, Params))) {
+            const Victim = GetEntityOf(Part)
+            if(not Victim or Seen[Victim]) continue
+            Seen[Victim] = true
+            Victims:push(Victim)
+        }
+        return Victims
+    }
+    if(Hits.First > 0) WaitUnlessInterrupted(Hits.First, Watch)
+    let Next = FiredAt + Hits.First
+    while(os.clock() < Ends and Box.Parent ~= nil) {
+        if(Watch.Interrupted()) break
+        for(const Victim of InBeam()) {
+            if(IsKnockedBack(Victim) and not IsInvulnerable(Victim)) CancelKnockback(Victim)
+            const Result = Damage(Attacker, Victim, { Damage: Hits.Damage, KR: false, TrueDamage: false, BreakBlock: false })
+            if(Unblocked[Victim] == nil) Reached:push(Victim)
+            Unblocked[Victim] = not Result.Blocked
+            if(Result.Blocked) continue
+            if(Result.Dodged) {
+                PlayDodgeAnimation(Victim)
+            } else {
+                PlayHurtAnimation(Victim)
+                PlayHurtSound(Victim)
+            }
+            Stun(Victim, Hits.Stun)
+        }
+        Next += Hits.Interval
+        WaitUnlessInterrupted(Hits.Steady ? math.max(math.min(Next, Ends) - os.clock(), 0) : Hits.Interval, Watch)
+    }
+
+    -- Judged once more as the beam ends: only who is still in it, and not blocking now, is struck
+    const Final: { [Model]: boolean } = {}
+    if(Box.Parent ~= nil and not Watch.Interrupted()) {
+        for(const Victim of InBeam()) Final[Victim] = true
+    }
+    Box:Destroy()
+    if(Watch.Interrupted()) return false
+    for(const Victim of Reached) {
+        if(Unblocked[Victim] and Final[Victim] and not IsBlocking(Victim) and Victim.Parent ~= nil) {
+            Knockback(Victim, Way.X, Way.Y, Way.Z, KNOCKBACK)
+        }
+    }
+    return true
+}

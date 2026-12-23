@@ -1,8 +1,9 @@
 import { SpawnBurst, Tween } from "../../Effects/EffectParts"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { FindSpots } from "./BigBlastEffect"
-import { HAND_COUNT, PlaceHand, QuadOut, UnplaceHand } from "./Hands"
+import { HAND_COUNT, PlaceHand, UnplaceHand, FindHand } from "./Hands"
 import { Gather, Lance, Lightning, StabBurst } from "./PerseveranceBurst"
+import { QuadOut } from "../../Common/Math"
 
 -- GTGaster's Perseverance (his Perseverance page's, the original's Perseverance MultiStab) as
 -- each client sees it (server/Skills/GTGaster/Souls). His seven hands vanish from his back and
@@ -48,11 +49,6 @@ const PURPLE = Color3.fromRGB(200, 0, 255)
 export function PerseveranceHand(Center: Vector3, Way: Vector3, Scale: number, Distance: number): CFrame {
     const At = Center + Way * (Distance * Scale)
     return CFrame.lookAt(At, Center)
-}
-
-function FindHand(Character: Model, Index: number): Model | nil {
-    const Hand = Character:FindFirstChild("GasterHands")?:FindFirstChild(`Hand${Index}`)
-    return Hand and Hand:IsA("Model") ? Hand : nil
 }
 
 -- Hand's parts hidden (or shown again) on this client alone

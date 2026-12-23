@@ -208,8 +208,8 @@ function LoadFrom(Context: SkillContext, Root: BasePart, Target: Model, Saved: S
 }
 
 -- Target put back at Goal by the server: a player's movement check and client told of it, as
--- his own MoveTo does
-function PutBack(Target: Model, Root: BasePart, Goal: CFrame) {
+-- his own MoveTo does (X-Event's Betrayal too)
+export function PutBack(Target: Model, Root: BasePart, Goal: CFrame) {
     const Owner = Players:GetPlayerFromCharacter(Target)
     const State = Owner ? PlayerState[Owner] : nil
     if(Owner and State and State.Type == "ingame") {

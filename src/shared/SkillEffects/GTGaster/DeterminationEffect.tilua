@@ -1,6 +1,7 @@
 import { GetTemplate, Tween } from "../../Effects/EffectParts"
 import { EffectsFolder, MovesFolder } from "../../Common/Folders"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { Clamp01 } from "../../Common/Math"
 
 -- GTGaster's Determination (his Determination page's, ABR's own) as each client sees it (server/Skills/
 -- GTGaster/Souls). The server says where the ground is and when: a red ring shows there as a
@@ -86,7 +87,7 @@ export function PlayDetermination(Id: number, Ground: CFrame, StartedAt: number,
     let Phase: "Waiting" | "Up" | "Sunk" = "Waiting"
     let SinkFrom = 0
     let SinkOut = 1
-    const Connection = game:GetService("RunService").RenderStepped:Connect(function() {
+    const Connection = game:GetService("RunService").RenderStepped:Connect(() => {
         const Time = workspace:GetServerTimeNow() - StartedAt
         if(Phase == "Waiting") {
             if(Time < Times.Rise) return
@@ -96,7 +97,7 @@ export function PlayDetermination(Id: number, Ground: CFrame, StartedAt: number,
         }
         if(Phase == "Up") {
             -- Back Out, as Sans's stomp bone: a little past all the way, then settled
-            const Rise = math.clamp((Time - Times.Rise) / Times.RiseTime, 0, 1)
+            const Rise = Clamp01((Time - Times.Rise) / Times.RiseTime)
             const S = 1.70158
             const R = Rise - 1
             Out = 1 + (S + 1) * R * R * R + S * R * R
@@ -104,7 +105,7 @@ export function PlayDetermination(Id: number, Ground: CFrame, StartedAt: number,
             return
         }
         -- Sinking, from wherever it was
-        const Sink = math.clamp((Time - SinkFrom) / Times.SinkTime, 0, 1)
+        const Sink = Clamp01((Time - SinkFrom) / Times.SinkTime)
         Out = SinkOut * (1 - Sink * Sink)
         Spike.Transparency = Sink
         Place()

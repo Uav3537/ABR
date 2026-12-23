@@ -1,0 +1,225 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import type { TakedownPath } from "../../../shared/SkillEffects/XTCross/TakedownTimeline"
+import { DASH_AT, DASH_LENGTH, FLIGHT_LENGTH, MostlyFlat, STAB_AT, TakedownAt, TimesOf } from "../../../shared/SkillEffects/XTCross/TakedownTimeline"
+import { XTCrossInfo } from "../../../shared/Classes/Configs/XTCross"
+import { RealStat } from "../../../shared/Classes/ClassConfig"
+import { FlatUnit } from "../../../shared/Common/Math"
+import { Damage } from "../../Combat/Damage"
+import { HoldInvulnerable } from "../../Combat/Invulnerable"
+import { FootDepth, Knockback, PlayDodge, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { GroundHeight, HoldBody, MapUnder } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { NewEffectId } from "../../Core/SkillEffects"
+import { FindInBall, FlatFacing } from "../XTFrisk/Catch"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+import { MapParams } from "../../../shared/Common/Folders"
+import { OWN_SCALE } from "./Scale"
+
+-- X-Event's Takedown (phase 2, Normal page's fourth skill), ABR's own in place of the original's: the
+-- user's, 2026-12-24, after reference/XTCross_Normal4.mp4, on TakedownTimeline's clock. He drives his
+-- greatsword into the ground, a purple floor spreading from it (only for show), dashes 50 studs toward
+-- where he aimed at the press, hops onto a platform, leaps off it, and flies straight from up there at
+-- where he aimed, up to 100 studs. The user's word on the rest:
+--   from the dash on, the first one he meets is cut there and then, and it ends;
+--   the hit goes past a block, and one with Dodge left or in a knockback is hit and thrown as anyone;
+--   it throws them as RapidHits' last does, the way he was going;
+--   he is invulnerable all through; meeting no one, he flies on to the end of it, everything spent;
+--   not used with no map under him (Skills' SkillChecks)
+
+const RunService = game:GetService("RunService")
+
+-- The ball he hits in as he goes: its radius, centred this far ahead of him
+const RADIUS = 5
+const FORWARD = 3
+-- How finely his way is looked through, in seconds: 4 studs at the flight's speed
+const LOOK_EVERY = 0.02
+
+-- The dash follows the ground in steps this long, up and down no more than STEP_HEIGHT each
+const DASH_STEP = 2.5
+const STEP_HEIGHT = 3
+const PLATFORM_AHEAD = 7
+const PLATFORM_HEIGHT = 6
+const LEAP_AHEAD = 6
+const LEAP_UP = 12
+-- Kept this far off a wall, or under a ceiling
+const WALL_GAP = 2.5
+
+-- From the cut: how long he hangs there, held, and then until he can act
+const HIT_HOLD = 0.2
+const HIT_END = 0.45
+-- From the end of a flight that met no one
+const MISS_END = 0.25
+
+-- The user's: 4, after his Attack and before their Defense
+const HIT: DamageInfo = { Damage: 4 * 100 / RealStat(XTCrossInfo, 2).Attack, KR: false, BreakBlock: false, IgnoreBlock: true }
+-- RapidHits' last hit's
+const AWAY: KnockbackInfo = { Strength: 60, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true }
+
+-- From From toward To, short of what is in the way
+function Clear(From: Vector3, To: Vector3, Walls: RaycastParams): Vector3 {
+    const Offset = To - From
+    if(Offset.Magnitude < 1e-3) return To
+    const Hit = workspace:Raycast(From, Offset + Offset.Unit * WALL_GAP, Walls)
+    if(not Hit) return To
+    return From + Offset.Unit * math.clamp(Hit.Distance - WALL_GAP, 0, Offset.Magnitude)
+}
+
+-- All of his way, from where he stands and where he aimed. Foot: how far under his root his feet are
+function PlanPath(Root: BasePart, Aim: Vector3, Foot: number, Size: number): TakedownPath {
+    const Walls = MapParams()
+    const From = Root.Position
+    const Way = FlatUnit(Aim - From, FlatFacing(Root))
+    const StartGround = GroundHeight(From) ?? MapUnder(From)?.Y ?? From.Y - Foot
+    const Start = Vector3.new(From.X, StartGround + Foot, From.Z)
+
+    const Steps = math.round(DASH_LENGTH / DASH_STEP)
+    const Step = DASH_STEP * Size
+    const Dash: Vector3[] = [Start]
+    let At = Start
+    for(_ = 1, Steps) {
+        if(workspace:Raycast(At, Way * (Step + WALL_GAP), Walls)) break
+        const Next = At + Way * Step
+        const Ground = GroundHeight(Next, 1)
+        const Height = Ground ~= nil ? Ground + Foot : At.Y
+        -- Over a drop he keeps his height
+        At = Vector3.new(Next.X, math.abs(Height - At.Y) <= STEP_HEIGHT ? Height : At.Y, Next.Z)
+        Dash:push(At)
+    }
+    const Length = Step * (Dash.length - 1)
+
+    const Ahead = At + Way * PLATFORM_AHEAD * Size
+    const Under = GroundHeight(Ahead, 1)
+    const Base = Under ~= nil and math.abs(Under + Foot - At.Y) <= PLATFORM_HEIGHT ? Under : At.Y - Foot
+    const Top = Clear(At, Vector3.new(Ahead.X, Base + PLATFORM_HEIGHT * Size + Foot, Ahead.Z), Walls)
+    const Apex = Clear(Top, Top + Way * LEAP_AHEAD * Size + Vector3.new(0, LEAP_UP * Size, 0), Walls)
+
+    -- Aimed at somewhere he has dashed past already, he goes on down ahead rather than back
+    const Toward = Aim - Apex
+    const Passed = (Aim - Start):Dot(Way) < Length or Toward.Magnitude < 1
+    const Flight = Passed ? (Way - Vector3.yAxis).Unit : Toward.Unit
+    let Reach = FLIGHT_LENGTH * Size
+    const Hit = workspace:Raycast(Apex, Flight * Reach, Walls)
+    if(Hit) {
+        -- Stopped as his body meets it: his feet on a floor, his front at a wall
+        const Gap = Hit.Normal.Y > 0.7 ? Foot : WALL_GAP
+        Reach = math.max(Hit.Distance - Gap / math.max(-Flight:Dot(Hit.Normal), 0.05), 0)
+    }
+    return { From: From, Dash: Dash, Length: Length, Top: Top, Apex: Apex, End: Apex + Flight * Reach, Way: Way, FlightWay: MostlyFlat(Flight, Way) }
+}
+
+export function Takedown(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Foot = FootDepth(Character, Root)
+    const Path = PlanPath(Root, Context.Aim, Foot, Size)
+    const Times = TimesOf(Path)
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const ReleaseInvulnerable = HoldInvulnerable(Character)
+    const Watch = WatchInterrupt(Character)
+    const Held = HoldBody(Character, Root)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const Off = () => Watch.Interrupted() or Gone()
+
+    let Playing: Animation | nil = nil
+    const Play = (Name: string, Fade: number) => {
+        const Next = XTCrossAnimation(Phase, "Normal", Name)
+        const Before = Playing
+        Playing = Next
+        if(Next) PlayAnimation(Character, Next, Enum.AnimationPriority.Action2, Fade, Name == "TakedownRun" ? "None" : "Hold", "Restart")
+        if(Before) StopAnimations(Character, [Before], Fade)
+    }
+    const Sounded = (Name: string) => {
+        const Sound = XTCrossSound(Phase, "Normal", Name)
+        if(Sound) PlaySound(Sound, Root)
+    }
+
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    FireAll("Takedown", Id, StartedAt, Character, Path, Foot, Size)
+    Play("TakedownStab", 0.1)
+
+    -- What starts as he gets to each part of it
+    const Cues: { At: number, Run: () => void }[] = [
+        { At: STAB_AT, Run: () => Sounded("TakedownStab") },
+        { At: DASH_AT, Run: () => {
+            Play("TakedownRun", 0.05)
+            Sounded("TakedownDash")
+        } },
+        { At: Times.DashEnd, Run: () => {
+            Play("TakedownHop", 0.05)
+            Sounded("TakedownPlatform")
+        } },
+        { At: Times.Leap, Run: () => {
+            Play("TakedownLeap", 0.05)
+            Sounded("TakedownLeap")
+        } },
+        { At: Times.Launch, Run: () => Sounded("TakedownFlight") },
+    ]
+    let Cue = 1
+
+    let Victim: Model | nil = nil
+    let Heading = Path.Way
+    let Looked: number = DASH_AT
+    let At = TakedownAt(Path, Times, 0)
+    while(not Off()) {
+        const Time = math.min(workspace:GetServerTimeNow() - StartedAt, Times.End)
+        while(Cue <= Cues.length and Time >= Cues[Cue].At) {
+            Cues[Cue].Run()
+            Cue += 1
+        }
+        while(Victim == nil and Looked < Time) {
+            const Next = math.min(Looked + LOOK_EVERY, Time)
+            const Before = TakedownAt(Path, Times, Looked).Position
+            const Here = TakedownAt(Path, Times, Next)
+            const Moved = Here.Position - Before
+            if(Moved.Magnitude > 1e-3) Heading = Moved.Unit
+            Looked = Next
+            At = Here
+            Victim = FindInBall(Character, CFrame.new(Here.Position) * CFrame.lookAt(Vector3.zero, Heading, math.abs(Heading.Y) > 0.99 ? Path.Way : Vector3.yAxis).Rotation, FORWARD * Size, RADIUS * Size, Context.Target)
+        }
+        if(Time <= DASH_AT) At = TakedownAt(Path, Times, Time)
+        Root.CFrame = At
+        if(Victim or Time >= Times.End) break
+        RunService.Heartbeat:Wait()
+    }
+
+    -- He stands up straight wherever it ends
+    const Whole = not Off()
+    const Rest = CFrame.lookAt(At.Position, At.Position + (At.Position == Path.End ? Path.FlightWay : MostlyFlat(Heading, Path.Way)))
+    if(Root.Parent ~= nil) Root.CFrame = Rest
+    FireAll("TakedownStop", Id, Rest, Whole ? Victim : nil)
+
+    if(Whole and Victim) {
+        Play("TakedownSlash", 0.03)
+        const Result = Damage(Character, Victim, HIT)
+        -- An unbreakable block takes it all
+        if(not Result.Blocked) {
+            if(Result.Dodged) PlayDodge(Victim, false)
+            else PlayHurtSound(Victim)
+            const VictimRoot = Victim:FindFirstChild("HumanoidRootPart")
+            const HitSound = XTCrossSound(Phase, "Normal", "TakedownHit")
+            if(HitSound and VictimRoot and VictimRoot:IsA("BasePart")) PlaySound(HitSound, VictimRoot)
+            const Away = MostlyFlat(Heading, Path.Way)
+            Knockback(Victim, Away.X, 0, Away.Z, AWAY)
+        }
+        WaitUnlessInterrupted(HIT_HOLD, Watch)
+        Held.Release()
+        WaitUnlessInterrupted(HIT_END - HIT_HOLD, Watch)
+    } else {
+        Held.Release()
+        if(Whole) WaitUnlessInterrupted(MISS_END, Watch)
+    }
+    if(Playing) StopAnimations(Character, [Playing], 0.2)
+    ReleaseInvulnerable()
+    ReleaseCaster()
+    Watch.Stop()
+}

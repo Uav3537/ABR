@@ -1,8 +1,9 @@
 import { INTEGRITY_FLIPS, INTEGRITY_TIMES, IntegrityFlipHit, IntegrityStory, SOULS } from "../UltTimeline"
 import { EffectsFolder } from "../../../Common/Folders"
-import { Smooth } from "../../../Common/Math"
-import { CHAIN_SEEN, Now, RootOf, PartOf, Conceal, Reveal, ImpaleBurst, LightBall, Shake } from "./Common"
+import { Smooth, Clamp01 } from "../../../Common/Math"
+import { CHAIN_SEEN, Now, PartOf, Conceal, Reveal, ImpaleBurst, LightBall, Impact } from "./Common"
 import type { Concealed, IntegrityState, Playing } from "./Common"
+import { RootOf } from "../../../Common/Instances"
 
 -- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Integrity's part
 
@@ -113,7 +114,7 @@ function PlaceChain(Integrity: IntegrityState, Arm: BasePart, Grow: number, Cloc
         -- How fast it was turning then: taut when fast, hanging when slow
         const Before = ChainWayAt(History, Then - 0.03)
         const Turn = math.acos(math.clamp(Way:Dot(Before), -1, 1)) / 0.03
-        const Taut = math.clamp(Turn / CHAIN_TAUT, 0, 1)
+        const Taut = Clamp01(Turn / CHAIN_TAUT)
         let Dir = Way - Vector3.yAxis * (CHAIN_SAG * (1 - Taut) * Share)
         Dir = Dir.Magnitude > 1e-3 ? Dir.Unit : Way
         let Next = At + Dir * Pitch
@@ -212,12 +213,17 @@ export function StepIntegrityView(Play: Playing) {
         Play.Done[Name] = true
         return true
     }
-    if(Once("ViewSwing", INTEGRITY_TIMES.Swing)) Shake(3, 0.4)
-    for(i = 1, INTEGRITY_FLIPS - 1) {
-        if(Once(`ViewFlip${i}`, IntegrityFlipHit(i))) Shake(2, 0.3)
+    if(Once("ViewSwing", INTEGRITY_TIMES.Swing)) Impact(Play, 4, 0.4, 10)
+    for(i = 1, INTEGRITY_FLIPS) {
+        if(not Once(`ViewFlip${i}`, IntegrityFlipHit(i))) continue
+        if(i == INTEGRITY_FLIPS) {
+            Impact(Play, 6, 0.5, 12, CHAIN_COLOR)
+        } else {
+            Impact(Play, 1.5 + 0.6 * i, 0.25, 3 + i)
+        }
     }
-    if(Once("ViewLanded", INTEGRITY_TIMES.Landed)) Shake(6, 0.7)
-    if(Once("ViewCasterLand", INTEGRITY_TIMES.CasterLand)) Shake(1.5, 0.3)
+    if(Once("ViewLanded", INTEGRITY_TIMES.Landed)) Impact(Play, 8, 0.8, 10)
+    if(Once("ViewCasterLand", INTEGRITY_TIMES.CasterLand)) Impact(Play, 1.5, 0.3, 3)
 }
 
 -- The chain gone and the spear back, however it ended

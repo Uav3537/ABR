@@ -29,12 +29,12 @@ export function defineClient<A extends any[]>(args: [...A], handler: (...args: F
 -- first, on the server. The bridge checks nothing an argument holds, so this does.
 -- Throws when anything does not match.
 export function Dispatch(entry: Entry, raw: any[], player?: Player) {
-    if (raw.length > entry.Argument.length) throw "Invalid arguments"
+    if(raw.length > entry.Argument.length) throw "Invalid arguments"
     const args: unknown[] = []
-    for (i = 1, entry.Argument.length) {
+    for(i = 1, entry.Argument.length) {
         args[i] = entry.Argument[i]:parse(raw[i])
     }
-    if (player ~= nil) {
+    if(player ~= nil) {
         entry.Handler(player, ...args)
     } else {
         entry.Handler(...args)

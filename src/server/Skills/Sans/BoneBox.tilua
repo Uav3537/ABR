@@ -1,13 +1,14 @@
 import type { DamageInfo } from "../../../shared/Classes/Stats"
-import { RuntimeFolders } from "../../../shared/Common/Folders"
 import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
 import { Damage } from "../../Combat/Damage"
 import { CanHit, IsDead } from "../../Core/Entity"
+import { MapUnder } from "../../Core/Cutscene"
 import { PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
 import { Interruption, Stun, WaitUnlessInterrupted } from "../../Combat/Stun"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { FireAll } from "../../Core/ClientSend"
-import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { BoneBoxTemplate } from "../../../shared/SkillEffects/Sans/BoneTemplates"
+import { Flat } from "../../../shared/Common/Math"
 
 -- A Bone Box, for any skill that raises one: a box shows on the ground as a warning, then bones
 -- shoot up out of the ground all at once,
@@ -36,32 +37,19 @@ export type BoneBoxSettings = {
     DodgedStun: number,
 }
 
--- The box's model: a Model whose Box part is its hitbox, the bones under Bones.
-function GetTemplate(): Model | nil {
-    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("Bonebox")
-    if(Found and Found:IsA("Model") and Found:FindFirstChild("Box")?:IsA("BasePart")) return Found
-    return nil
-}
-
--- Raises a box for Attacker, whose hits it deals and who it never hits, on the ground at At,
--- turned the way Facing looks across it. Returns once it stops hitting, the warning and all.
+-- Raises a box for Attacker, whose hits it deals and who it never hits, on the map under At
+-- (none comes with no map there, Cutscene's MapUnder), turned the way Facing looks across it. Returns once it stops hitting, the warning and all.
 -- Its caster interrupted (Watch), it hits no more and every client takes it away there and then
 export function RaiseBoneBox(Attacker: Model, At: Vector3, Facing: Vector3, Settings: BoneBoxSettings, Watch?: Interruption) {
-    const Template = GetTemplate()
+    const Template = BoneBoxTemplate()
     if(not Template) return
     const BoxPart = Template:FindFirstChild("Box") as BasePart
     const Size = BoxPart.Size
 
     -- Its Box stands on the ground where it is aimed, as the template has it over its bottom
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    const Excluded: Instance[] = RuntimeFolders()
-    const Entities = workspace:FindFirstChild("Entities")
-    if(Entities) Excluded:push(Entities)
-    Params.FilterDescendantsInstances = Excluded
-    const Ground = workspace:Raycast(At + Vector3.new(0, 3, 0), Vector3.new(0, -50, 0), Params)
-    const Floor = Ground ? Ground.Position : At
-    let Way = Vector3.new(Facing.X, 0, Facing.Z)
+    const Floor = MapUnder(At)
+    if(not Floor) return
+    let Way = Flat(Facing)
     if(Way.Magnitude < 1e-3) Way = Vector3.new(0, 0, -1)
     const Center = CFrame.lookAt(Floor, Floor + Way.Unit) * CFrame.new(0, Size.Y / 2, 0)
 

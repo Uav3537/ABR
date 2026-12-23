@@ -1,0 +1,78 @@
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { PlaySound } from "../../Effects/Effects"
+
+-- X-Event's bone, held in his right hand while he swings on the Normal page, as the original's
+-- (its Module's OnMelee, seen live 2026-12-22): it comes from the second swing of a combo (never
+-- the first, nor with the greatsword out), with the Knives page's spawn sound and a burst of the
+-- greatsword's glitch, and goes the same way once BoneTime passes since the last swing. Each client
+-- makes its own copy on the character (as Sans's, shared/Classes/Configs/Sans), so it goes with it
+
+const HELD = "HeldMelee"
+const GLITCH_TIME = 0.1
+const GONE_AT = 0.1
+
+function Glitch(Bone: Instance, On: boolean) {
+    for(const [_, Each] of ipairs(Bone:GetDescendants())) {
+        if(Each:IsA("ParticleEmitter") and Each.Name:find("Glitch")) Each.Enabled = On
+    }
+}
+
+-- The greatsword's two glitch emitters (the Knife model's, on its Blade) put on the bone's Bone, lit
+-- for a moment with the spawn sound. Nothing without them
+function Burst(Character: Model, Bone: Instance) {
+    const Blade = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("Knife")?:FindFirstChild("Blade")
+    const Target = Bone:FindFirstChild("Bone") ?? Bone
+    const Made: Instance[] = []
+    if(Blade) {
+        for(const [_, Each] of ipairs(Blade:GetChildren())) {
+            if(not Each:IsA("ParticleEmitter") or Target:FindFirstChild(Each.Name)) continue
+            const Copy = Each:Clone()
+            Copy.Enabled = true
+            Copy.Parent = Target
+            Made:push(Copy)
+        }
+    }
+    Glitch(Target, true)
+    const Spawn = FindPath(FindClassFolder("Sounds", "XTCross", 1), "Knives/Spawn")
+    if(Spawn and Spawn:IsA("Sound")) PlaySound(Spawn, Character)
+    task.delay(GLITCH_TIME, () => {
+        Glitch(Target, false)
+        for(const Copy of Made) Copy:Destroy()
+    })
+}
+
+-- Swing: the swing's number in its combo, nil for another player's (told only as it goes in or out)
+export function HoldBone(Character: Model, Active: boolean, Swing?: number) {
+    const Held = Character:FindFirstChild(HELD)
+    if(not Active) {
+        if(not Held) return
+        Burst(Character, Held)
+        task.delay(GONE_AT, () => Held:Destroy())
+        return
+    }
+    if(Held or Swing == 1 or Character:FindFirstChild("Knife")) return
+
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("Melee")
+    const Arm = Character:FindFirstChild("Right Arm")
+    if(not Template or not Template:IsA("Model") or not Template.PrimaryPart or not Arm or not Arm:IsA("BasePart")) return
+    const Bone = Template:Clone()
+    Bone.Name = HELD
+    for(const [_, Part] of ipairs(Bone:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = false
+        Part.Massless = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+    }
+    -- Its Motor6D (the original's, in Attach) is left without a Part0 to join it to the arm
+    const Joint = Bone.PrimaryPart?:FindFirstChildOfClass("Motor6D")
+    if(not Joint) {
+        Bone:Destroy()
+        return
+    }
+    Bone:PivotTo(Arm.CFrame)
+    Joint.Part0 = Arm
+    Bone.Parent = Character
+    Burst(Character, Bone)
+}

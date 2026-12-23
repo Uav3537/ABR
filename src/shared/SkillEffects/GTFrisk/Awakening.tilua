@@ -5,7 +5,7 @@ import { BASE_FOV } from "../../Camera/Fov"
 import { ClassFolder } from "../../Common/AssetFolders"
 import { PlaySound } from "../../Common/Sound"
 import { PlayHateSmoke } from "./Hate"
-import { Smooth } from "../../Common/Math"
+import { Smooth, Clamp01 } from "../../Common/Math"
 
 -- Glitchtale Frisk's Awakening: his change into phase 2 as his health runs out (server/Handler's
 -- lethal guard and ChangePhase), as each client sees it. The server holds him, invulnerable, for
@@ -249,7 +249,7 @@ export function PlayAwakening(Character: Model, StartedAt: number, Target: strin
         const Start = Root.CFrame
         ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
             const Alpha = Smooth(Now() / AWAKENING_TIME)
-            const In = Smooth(math.clamp((Now() - ANIMATION_END) / CAMERA_IN, 0, 1))
+            const In = Smooth(Clamp01((Now() - ANIMATION_END) / CAMERA_IN))
             const Distance = CAMERA_FROM + (CAMERA_TO - CAMERA_FROM) * Alpha + CAMERA_BACK * (1 - In)
             const Look = Head and Head.Parent ~= nil ? Head.Position : Start.Position + Vector3.new(0, CAMERA_UP, 0)
             const From = (Start * CFrame.new(0, CAMERA_UP, -Distance)).Position

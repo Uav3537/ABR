@@ -1,0 +1,98 @@
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { AnimatorOf, CloneStandIn } from "../../Effects/Cutscene"
+import { InRange } from "../../Effects/EffectParts"
+import { Rubble } from "../../Effects/ImpactEffect"
+import { GroundPart } from "../Asgore/GeyserEffect"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { CorruptionTimeline as Timeline, FriendHeight } from "./CorruptionTimeline"
+
+-- X-Event's Corruption as each client sees it (server/Skills/XTCross/Corruption): his friend stand-in
+-- (server/Core/StandIn, R6) on his right, throwing the bones. The bones and the Blaster on his left draw
+-- themselves (Sans/BoneEffect, XBlasterEffect). Called off (SkillCancel), it is gone at once
+
+const RunService = game:GetService("RunService")
+
+const STAND_IN_WAIT = 0.5
+
+-- The original's "GP" sent as a bone meets the map: chips thrown back the way it came, up to CHIP_SPREAD
+-- degrees off, at studs a frame between the two CHIP_SPEEDS, CHIP_SIZES across
+const CHIPS = 5
+const CHIP_SPREAD = 5
+const CHIP_SPEEDS = [0.25, 1]
+const CHIP_SIZES = [0.1, 0.4]
+
+-- The burst of glitch on Head: the OVERWRITE button's own, which the original's friend has the same of
+function Glitch(Head: Instance) {
+    const Button = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("Overwrite")?:FindFirstChild("Part")
+    if(not Button) return
+    for(const [_, Item] of ipairs(Button:GetChildren())) {
+        if(not Item:IsA("ParticleEmitter")) continue
+        const Copy = Item:Clone()
+        Copy.Enabled = true
+        Copy.Parent = Head
+        task.delay(Timeline.GlitchTime, () => {
+            Copy.Enabled = false
+        })
+    }
+}
+
+-- The friend StandInName ("" for none) at Scale, in at From at StartedAt (the server's time) and down to
+-- Ground, its root's height as it stands
+export function PlayCorruptionFriend(Id: number, StartedAt: number, StandInName: string, Scale: number, From: CFrame, Ground: number, Phase: number) {
+    let Done = false
+    let Friend: Model | nil = nil
+    let Follow: RBXScriptConnection | nil = nil
+    const Elapsed = () => workspace:GetServerTimeNow() - StartedAt
+    const Stop = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        Follow?:Disconnect()
+        Friend?:Destroy()
+    }
+    OnCancel(Id, Stop)
+    task.delay(math.max(Timeline.FriendGone - Elapsed(), 0), Stop)
+
+    task.spawn(() => {
+        const Model = CloneStandIn(StandInName, Scale, From, STAND_IN_WAIT, () => Done)
+        if(not Model) return
+        const Root = Model.PrimaryPart
+        if(Done or not Root) {
+            Model:Destroy()
+            return
+        }
+        Friend = Model
+        const Draw = () => {
+            Root.CFrame = From + Vector3.new(0, FriendHeight(From.Position.Y, Ground, Elapsed()) - From.Position.Y, 0)
+        }
+        Draw()
+        Model.Parent = EffectsFolder
+        Follow = RunService.RenderStepped:Connect(Draw)
+        const Head = Model:FindFirstChild("Head")
+        if(Head) Glitch(Head)
+
+        const Anim = FindPath(FindClassFolder("Animations", "XTCross", Phase), "Normal/BoneBarrage")
+        const Animator = AnimatorOf(Model)
+        if(Anim and Anim:IsA("Animation") and Animator) {
+            const Track = Animator:LoadAnimation(Anim)
+            Track.Priority = Enum.AnimationPriority.Action
+            Track.Looped = false
+            Track:Play(0.1, 1, Timeline.FriendSpeed)
+            Track.TimePosition = math.max(Elapsed(), 0) * Timeline.FriendSpeed
+        }
+    })
+}
+
+-- A bone met the map at At, having come along Way
+export function PlayBoneChips(At: Vector3, Way: Vector3) {
+    if(not InRange(At)) return
+    const Rng = Random.new()
+    const Ground = GroundPart(At)
+    const Back = CFrame.lookAt(At, At - Way)
+    const Tilt = () => math.rad(Rng:NextNumber(-CHIP_SPREAD, CHIP_SPREAD))
+    for(_ = 1, CHIPS) {
+        const Off = Back * CFrame.Angles(Tilt(), Tilt(), Tilt())
+        Rubble(At, Off.LookVector * Rng:NextNumber(CHIP_SPEEDS[1], CHIP_SPEEDS[2]), Ground, Rng, CHIP_SIZES)
+    }
+}

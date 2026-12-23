@@ -1,0 +1,58 @@
+-- X-Event's Betrayal (phase 2, Overwrite page's third skill), shared by the server (server/Skills/
+-- XTCross/Betrayal), which warns, holds, moves and hits, and every client (BetrayalEffect), which shows
+-- the hall and the cutscene. Times are the original's, seen live 2026-12-24 (observed/XTCross/Betrayal),
+-- in seconds from the end of the warning (the original's CutsceneEvent "JudgementHall")
+
+-- From the press: the warning over the locked one's head
+export const WARN_TIME = 1.6
+
+export const BetrayalTimes = {
+    -- The black blinks this often, each BlinkTime long, before it stays on from Black for BlackTime
+    Blinks: [0, 0.15, 0.3],
+    BlinkTime: 0.1,
+    Black: 0.45,
+    BlackTime: 1,
+    -- Under the black, the hall's light and colour, and the camera far off at Campart (FOV 30)
+    -- The music from MusicFrom into it, and the camera going straight on toward Campart2 till Close
+    Pan: 1.45,
+    MusicFrom: 9.5,
+    -- Both put in the hall, the caster on its Player part, the victim on its Target, run through by its bone
+    Move: 2.51,
+    -- The hall's Stab sound and its burst at the bone
+    Stab: 3.49,
+    -- The hit; the victim's pose and their friend at the Friend part, praying, from here
+    Hit: 4.03,
+    -- The camera close, at Campart3 (FOV 50), to the end
+    Close: 6.45,
+    -- His line, then the victim's
+    CasterLine: 7.65,
+    VictimLine: 12.66,
+    -- The friend and the victim's pose gone
+    FriendGone: 17.1,
+    -- Both back where they were and free; the black blinks once, for EndBlink
+    End: 17.68,
+    EndBlink: 0.25,
+}
+
+-- The parts of the hall (Assets.Models.XTCross.JudgementHall) where things are
+export const HallParts = {
+    Caster: "Player",
+    Victim: "Target",
+    Friend: "Friend",
+    Wide: "Campart",
+    WideTo: "Campart2",
+    Near: "Campart3",
+}
+
+export const WIDE_FOV = 30
+export const NEAR_FOV = 50
+-- The hall's light while the two are in it: the original's Ambient and its CutScene's ColorCorrection
+export const HALL_AMBIENT = Color3.fromRGB(106, 72, 31)
+export const HALL_COLOR = { Brightness: 0.2, Contrast: 0.5, Saturation: 0.3, TintColor: Color3.fromRGB(197, 155, 255) }
+-- The hall's burst at the bone
+export const STAB_BURST = 50
+
+export const CASTER_LINE = "You weren't fast enough,"
+-- A dummy's line; a player says their Preferred Friend's name
+export const DUMMY_LINE = "... Lord.?"
+export const VICTIM_COLOR = Color3.fromRGB(255, 255, 255)

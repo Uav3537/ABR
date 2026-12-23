@@ -2,10 +2,11 @@ import { bridge } from "bridge"
 import { ChatMessages, ChatReceived, MAX_CHAT_LENGTH, MAX_CHAT_MESSAGES } from "../shared/State/ChatState"
 import type { ChatMessage } from "../shared/State/ChatState"
 import { IsMobile } from "../shared/Classes/MobileControls"
-import { FindPart, FindTemplate, GetHud, HasParts } from "./Hud"
+import { FindTemplate, GetHud, HasParts } from "./Hud"
 import type { ClassConfig } from "../shared/Classes/ClassConfig"
 import { SayOver } from "../shared/Effects/Speech"
 import { GetConfig } from "../shared/Classes/ClassConfig"
+import { FindPart } from "../shared/Common/Instances"
 
 -- The game's own chat window, in place of TextChatService's (turned off): in the HUD
 -- (client/Hud), the messages over an input box, under the Bar's Chat button, which opens and
@@ -117,8 +118,8 @@ function LoadChat(): ChatParts | nil {
 function Start() {
     -- Roblox's own chat, and its button at the top left that opens and closes it: this replaces
     -- them. SetCore-like: it fails until the CoreScripts are in
-    task.spawn(function() {
-        while(not pcall(function() {
+    task.spawn(() => {
+        while(not pcall(() => {
             StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, false)
         }).success) {
             task.wait(0.1)
@@ -203,7 +204,7 @@ function Start() {
         bridge.send("Chat", Text)
     }
 
-    Box.FocusLost:Connect(function(EnterPressed: boolean) {
+    Box.FocusLost:Connect((EnterPressed: boolean) => {
         if(EnterPressed) SendTyped()
     })
     Parts.Send.Activated:Connect(SendTyped)
@@ -218,7 +219,7 @@ function Start() {
     -- the text right after is watched, and undone when it is just that / (or ?, with Shift) put
     -- in at the cursor
     let SlashPress = 0
-    UserInputService.InputBegan:Connect(function(Input: InputObject, Processed: boolean) {
+    UserInputService.InputBegan:Connect((Input: InputObject, Processed: boolean) => {
         if(Processed or Input.KeyCode ~= Enum.KeyCode.Slash or not Parts.Gui.Enabled) return
         if(not Open) SetOpen(true)
         SlashPress++

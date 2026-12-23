@@ -72,7 +72,7 @@ export function PlayKnifeRun(Id: number, StartedAt: number, Character: Model, St
         Run.CancelledAt = workspace:GetServerTimeNow()
     })
 
-    const Connection = RunService.RenderStepped:Connect(function() {
+    const Connection = RunService.RenderStepped:Connect(() => {
         const Now = workspace:GetServerTimeNow()
         const Over = Now - StartedAt > THROW_AT + THROW_FOR + KNIFE_LIFE + SPARE_TIME
         const Parts: BasePart[] = []

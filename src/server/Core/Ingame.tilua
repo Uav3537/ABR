@@ -7,6 +7,9 @@ import { SetupHands, SummonHands } from "../Skills/GTGaster/Hands"
 import { AttachKnives } from "../Skills/XTFrisk/Weapons"
 import { PhaseAura } from "../Skills/XTFrisk/Aura"
 import { SetOverwritePage } from "../Skills/XTFrisk/Overwrite"
+import { PhaseKnife } from "../Skills/XTCross/Knives"
+import { SetOverwritePage as SetXTCrossOverwritePage } from "../Skills/XTCross/Overwrite"
+import { StartPhaseTransition } from "../Skills/XTCross/PhaseTransition"
 import type { ClassConfig } from "../../shared/Classes/ClassConfig"
 import { SetBlocking } from "../Combat/Block"
 import { InstanceMap } from "../../shared/Common/InstanceMap"
@@ -18,6 +21,7 @@ import { GetEntity, GetEntityFolder, IsDead, MarkChanged, Register } from "./Ent
 import { HoldBody, HoldCutscene, InCutscene, StartScene } from "./Cutscene"
 import { HoldInvulnerable, MakeInvulnerable } from "../Combat/Invulnerable"
 import { CancelKnockback } from "../Combat/Knockback"
+import { Stun } from "../Combat/Stun"
 import { StartUltDrain, StopUltDrain } from "../Combat/UltDrain"
 import { EndInvites } from "../Combat/Duel"
 import { TopTagged } from "../Combat/PvP"
@@ -40,18 +44,18 @@ export type IngameState = { [C in ConfiguredClass]: {
     Stats: StatsType<ConfigsType[C]>,
     -- The real Stats beside Class and its Phase, which the character's entity is registered with
     Data: { Class: C, Phase: number, Stats: StatsType<ConfigsType[C]> },
-    -- When each may be used again, in the server's tick()
+    -- When each may be used again, in the server's os.clock()
     DefaultCooldown: DefaultCooldowns,
     Running: boolean,
     Blocking: boolean,
     -- Whether the block up is a skill's (SkillContext's RaiseBlock), which the block key
     -- neither raises nor lets go of
     SkillBlocking: boolean,
-    -- The server's tick() the last block went down, let go or broken
+    -- The server's os.clock() the last block went down, let go or broken
     BlockEndedAt: number,
-    -- The server's tick() of the last stamina spend, which Regen waits out
+    -- The server's os.clock() of the last stamina spend, which Regen waits out
     StaminaUsedAt: number,
-    -- The server's tick() of the last run (each frame of it), dash, skill or teleport, which
+    -- The server's os.clock() of the last run (each frame of it), dash, skill or teleport, which
     -- Mana comes back by, and how many steps of it have come since (ManaRegenShare)
     ActiveAt: number,
     ManaSteps: number,
@@ -60,6 +64,9 @@ export type IngameState = { [C in ConfiguredClass]: {
     SkillUses: { [string]: { Used: number, LastAt: number } },
     -- How fast the character is expected to go, and where it was
     Movement: MovementState,
+    -- The skill page the client shows (server/Handler's Page), for what a page changes on the server
+    -- (ClassConfig's Pages Melee): nil until it says
+    Page: string | nil,
     -- While a change of phase is going on (ChangePhase), which no other starts during
     ChangingPhase: boolean,
     -- While a change of phase's Refill cutscene holds it: its Mana, Stamina and cooldowns go on
@@ -69,7 +76,7 @@ export type IngameState = { [C in ConfiguredClass]: {
 
 export const PlayerState: { [Player]: {
     Type: "menu",
-    -- The server's tick() it came back from a character, nil on first joining
+    -- The server's os.clock() it came back from a character, nil on first joining
     ReturnedAt?: number
 }|{
     -- Watching a 1v1 from the menu, with no character (server/Combat/Duel's Spectate): back to
@@ -149,10 +156,11 @@ function NewIngameState(
         SkillBlocking: false,
         BlockEndedAt: 0,
         StaminaUsedAt: 0,
-        ActiveAt: tick(),
+        ActiveAt: os.clock(),
         ManaSteps: 0,
         SkillUses: {},
         Movement: NewMovement(),
+        Page: nil,
         ChangingPhase: false,
         Refilling: false,
     } as IngameState
@@ -256,7 +264,7 @@ function ScaleCharacter(Character: Model, Size: number, From: number = 1) {
 export function ReturnToMenu(Player: Player) {
     PlayerState[Player] = {
         Type: "menu",
-        ReturnedAt: tick(),
+        ReturnedAt: os.clock(),
     }
     DropCharacter(Player)
     StartMenu(Player)
@@ -287,10 +295,10 @@ export function SpawnCharacter(Player: Player, Class: ConfiguredClass): Model | 
     ReleaseAll(Player)
     const State = NewIngameState(Player, Class)
     PlayerState[Player] = State
-    Player:LoadCharacter()
+    Player:LoadCharacterAsync()
     StartPro(Player, Class)
     const Character = Player.Character ?? Player.CharacterAdded:Wait()
-    -- Where LoadCharacter put it, before its client moves it: the movement check goes from there
+    -- Where LoadCharacterAsync put it, before its client moves it: the movement check goes from there
     Spawned(Player, State.Movement, Character)
     const Display = SetAsset(Character)
     -- The head's mesh and the accessories come with the appearance, which can be after
@@ -321,7 +329,7 @@ function ApplyPhase(Player: Player, State: IngameState, Character: Model, Phase:
     const Old = ConfigOf(State)
     const Config = GetConfig(State.Class, Phase) as ClassConfig
     ReleaseAll(Player)
-    if(State.Blocking) State.BlockEndedAt = tick()
+    if(State.Blocking) State.BlockEndedAt = os.clock()
     State.Blocking = false
     State.SkillBlocking = false
     SetBlocking(Character, nil)
@@ -380,15 +388,19 @@ function ApplyPhase(Player: Player, State: IngameState, Character: Model, Phase:
         PhaseAura(Character, Phase)
         SetOverwritePage(Character, Phase, false)
     }
+    if(State.Class == "XTCross") {
+        PhaseKnife(Character, Phase)
+        SetXTCrossOverwritePage(Character, Phase, false)
+    }
 }
 
 -- Character (a player's, or a dummy named after its class) held in a cutscene, invulnerable, for
 -- the Cutscene of Config, Class's Phase-th phase, every client playing it, its health in Stats
 -- filled back as its HealthFill says. Yields until it is over: its time up, skipped by its
 -- players (every client told to stop showing it), one of them gone, or the character gone
-function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: number, Config: ClassConfig, Stats: BaseStats, Detail: string | nil) {
+function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: number, Config: ClassConfig, Stats: BaseStats, Detail: string | nil): boolean {
     const Cutscene = Config.Cutscene
-    if(not Cutscene) return
+    if(not Cutscene) return false
     const ReleaseCutscene = HoldCutscene(Character)
     const ReleaseInvulnerable = HoldInvulnerable(Character)
     for(const [_, Other] of ipairs(Players:GetPlayers())) {
@@ -401,6 +413,8 @@ function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: numb
     const Down = (Cutscene.SetDown ?? 0) * Config.Size
     const Held = Down > 0 and Root and Root:IsA("BasePart") ? HoldBody(Character, Root) : nil
     if(Held) Held.Root.CFrame = Held.Root.CFrame - Vector3.new(0, Down, 0)
+    -- X-Event's wave and purple greatsword (server/Skills/XTCross/PhaseTransition)
+    const EndTransition = Class == "XTCross" ? StartPhaseTransition(Character, Phase) : nil
     const Started = os.clock()
     const Until = Started + Cutscene.Time
     const Fill = Cutscene.HealthFill
@@ -415,11 +429,13 @@ function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: numb
         }
         RunService.Heartbeat:Wait()
     }
-    if(Cut.Skipped()) {
+    const Skipped = Cut.Skipped()
+    if(Skipped) {
         for(const [_, Other] of ipairs(Players:GetPlayers())) {
             FireClient(Other, "PhaseCutsceneStop", Character, Class, Phase)
         }
     }
+    EndTransition?.(Skipped)
     Cut.End()
     if(Held) {
         const HeldRoot: BasePart = Held.Root
@@ -428,6 +444,18 @@ function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: numb
     }
     ReleaseCutscene()
     ReleaseInvulnerable()
+    return Skipped
+}
+
+-- Character just out of the Cutscene of Config, its phase taken over
+function AfterCutscene(Character: Model, Config: ClassConfig, Skipped: boolean) {
+    const Cutscene = Config.Cutscene
+    const After = Cutscene?.Then
+    if(After) MakeInvulnerable(Character, After.Invulnerable)
+    const Hold = Cutscene?.SkipHold
+    if(not Skipped or Hold == nil) return
+    MakeInvulnerable(Character, Hold)
+    Stun(Character, Hold, true)
 }
 
 -- Changes Player's class to its Phase-th phase (from 1). With that phase's Cutscene, the
@@ -447,6 +475,7 @@ export function ChangePhase(Player: Player, Phase: number, Detail?: string): boo
     if(not Config) return false
 
     const Cutscene = Config.Cutscene
+    let Skipped = false
     if(Cutscene) {
         State.ChangingPhase = true
         -- A Refill one fills them now, and lets them go on coming back through it
@@ -456,14 +485,13 @@ export function ChangePhase(Player: Player, Phase: number, Detail?: string): boo
             State.Stats.Stamina = State.Stats.MaxStamina
             ClearCooldowns(State, Character, Config as ClassConfig)
         }
-        PlayPhaseCutscene(Character, State.Class, Phase, Config as ClassConfig, State.Data.Stats, Detail)
+        Skipped = PlayPhaseCutscene(Character, State.Class, Phase, Config as ClassConfig, State.Data.Stats, Detail)
         State.ChangingPhase = false
         State.Refilling = false
         if(PlayerState[Player] ~= State or Player.Character ~= Character or IsDead(Character)) return false
     }
     ApplyPhase(Player, State, Character, Phase)
-    const After = Cutscene?.Then
-    if(After) MakeInvulnerable(Character, After.Invulnerable)
+    AfterCutscene(Character, Config as ClassConfig, Skipped)
     return true
 }
 
@@ -570,12 +598,11 @@ export function DummyIntoPhase(Dummy: Model, Class: ConfiguredClass, Attacker: M
     const Name = AttackerPlayer ? AttackerPlayer.DisplayName : Attacker and Attacker ~= Dummy ? Attacker.Name : nil
     DummyChanging[Dummy] = true
     task.spawn(() => {
-        PlayPhaseCutscene(Dummy, Class, Next, Config, Data.Stats, Name)
+        const Skipped = PlayPhaseCutscene(Dummy, Class, Next, Config, Data.Stats, Name)
         DummyChanging[Dummy] = nil
         if(Dummy.Parent == nil or IsDead(Dummy)) return
         ApplyDummyPhase(Dummy, Class, Next)
-        const After = Config.Cutscene?.Then
-        if(After) MakeInvulnerable(Dummy, After.Invulnerable)
+        AfterCutscene(Dummy, Config, Skipped)
     })
     return true
 }

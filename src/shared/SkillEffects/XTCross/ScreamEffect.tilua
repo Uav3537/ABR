@@ -1,0 +1,66 @@
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { PlaySound } from "../../Common/Sound"
+import { Spawn } from "../../Effects/EffectParts"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { Emit, PlayLineDebris } from "../XTFrisk/TrescuchillosEffect"
+import { BLAST_AT, FRONT_TIME, LENGTH, LINE_FROM } from "./ScreamTimeline"
+
+-- X-Event's Scream as each client sees it (server/Skills/XTCross/Scream): stars and streaks running off
+-- along the ground (Assets.Models.XTCross.ScreamFront, the original's Effects "A"), then the whole line
+-- going up in particles (ScreamGround, its KnifeGroundBoom) with chunks of the ground, as XTFrisk's
+-- Trescuchillos' does. The hits are the server's
+
+const RunService = game:GetService("RunService")
+
+-- What the front let off, and the line's own particles, last this long after
+const FRONT_LINGER = 1
+const GROUND_LIFE = 5
+
+function GetTemplate(Name: string): BasePart | nil {
+    const Found = AssetModels:FindFirstChild("XTCross")?:FindFirstChild(Name)
+    return Found and Found:IsA("BasePart") ? Found : nil
+}
+
+-- The front, off from Floor (the ground under him, the way he faces) at StartedAt, in GetServerTimeNow.
+-- Called off by SkillCancel, as he is hit before the line goes up
+export function PlayScreamFront(Id: number, Floor: CFrame, StartedAt: number, Size: number) {
+    const Template = GetTemplate("ScreamFront")
+    const Elapsed = () => workspace:GetServerTimeNow() - StartedAt
+    if(not Template or Elapsed() >= BLAST_AT) return
+    const Part = Spawn(Template, BLAST_AT + FRONT_LINGER)
+    let Connection: RBXScriptConnection | nil = nil
+    const Stop = () => {
+        Connection?:Disconnect()
+        ClearCancel(Id)
+        for(const [_, Each] of ipairs(Part:GetDescendants())) {
+            if(Each:IsA("ParticleEmitter")) Each.Enabled = false
+        }
+    }
+    const Step = () => {
+        const Time = math.max(Elapsed(), 0)
+        if(Part.Parent == nil or Time >= BLAST_AT) {
+            Stop()
+            return
+        }
+        const Share = math.min(Time / FRONT_TIME, 1)
+        Part.CFrame = CFrame.new((Floor * CFrame.new(0, 0, -(LINE_FROM + LENGTH * Share) * Size)).Position)
+    }
+    OnCancel(Id, Stop)
+    Connection = RunService.RenderStepped:Connect(Step)
+    Step()
+}
+
+-- The line from Floor goes up. Phase: of his, for its sound
+export function PlayScreamBlast(Floor: CFrame, Size: number, Phase: number) {
+    const Middle = Floor * CFrame.new(0, 0, -(LINE_FROM + LENGTH / 2) * Size)
+    const Sound = FindPath(FindClassFolder("Sounds", "XTCross", Phase), "Normal/Scream")
+    if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Middle.Position)
+    const Template = GetTemplate("ScreamGround")
+    if(Template) {
+        const Part = Spawn(Template, GROUND_LIFE)
+        Part.Size = Vector3.new(Part.Size.X, Part.Size.Y, LENGTH * Size)
+        Part.CFrame = Middle
+        Emit(Part)
+    }
+    PlayLineDebris(Floor, Size, LENGTH)
+}

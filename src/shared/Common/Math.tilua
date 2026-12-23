@@ -16,6 +16,11 @@ export function EaseOut(Alpha: number): number {
     return 1 - (1 - Clamp01(Alpha)) ^ 3
 }
 
+-- Eased out less sharply (Quad Out), Alpha held to 0..1
+export function QuadOut(Alpha: number): number {
+    return 1 - (1 - Clamp01(Alpha)) ^ 2
+}
+
 -- From to To by Alpha, not held to 0..1
 export function Lerp(From: number, To: number, Alpha: number): number {
     return From + (To - From) * Alpha

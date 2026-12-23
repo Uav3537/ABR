@@ -1,0 +1,28 @@
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- The models of Sans's bones (Assets.Models.Sans.Bones), which the server takes their hitboxes from
+-- and each client draws: looked up as one is raised, nil when it isn't as expected
+
+function Find(Name: string): Instance {
+    return AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild(Name)
+}
+
+-- A Model whose Box part is its hitbox, the bones under Bones
+export function BoneBoxTemplate(): Model | nil {
+    const Found = Find("Bonebox")
+    if(Found:IsA("Model") and Found:FindFirstChild("Box")?:IsA("BasePart")) return Found
+    return nil
+}
+
+-- A Model whose root Part is its hitbox, the bones on it under Bones
+export function BoneWallTemplate(): Model | nil {
+    const Found = Find("BoneWall")
+    if(Found:IsA("Model") and Found:FindFirstChild("Part")?:IsA("BasePart")) return Found
+    return nil
+}
+
+-- One part, also its hitbox, standing up on its spot
+export function StaticBoneTemplate(): BasePart | nil {
+    const Found = Find("Staticbone")
+    return Found:IsA("BasePart") ? Found : nil
+}

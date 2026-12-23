@@ -22,7 +22,7 @@ const CHAT_SOUND_WAIT = 5
 -- Lives on the character, so it goes with it. Each client makes its own copy
 function HoldBone(Character: Model, Active: boolean) {
     const Held = Character:FindFirstChild(HELD_BONE)
-    if(not Active) { 
+    if(not Active) {
         Held?:Destroy()
         return
     }
@@ -188,9 +188,10 @@ export const SansConfig = {
             Knockback: {
                 -- Measured on the original (tools/ObserveKnockback): Vel 1 stud a frame, Linear
                 -- 0.5 s, slide State 1.03
-                Strength: 75,
+                Strength: 60,
                 AirTime: 0.5,
-                SlideDivide: 1.03
+                SlideDivide: 1.03,
+                CentreLanding: true
             }
         }
     },

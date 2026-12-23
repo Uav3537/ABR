@@ -96,7 +96,7 @@ function Strike(Flight: Flight, Victim: Model) {
 }
 
 -- Every knife out, a step on: everyone its hitbox went through since the last is hit, once each
-RunService.Heartbeat:Connect(function() {
+RunService.Heartbeat:Connect(() => {
     if(Flights.length == 0) return
     const Now = workspace:GetServerTimeNow()
     -- Who each attacker can hit, looked up once a step for all of its knives
@@ -224,8 +224,7 @@ export function KnifeRun(Context: SkillContext) {
             if(not Thrown[Index] and Elapsed >= Spot.ThrownAt) Due:push(Index)
         }
         if(Due.length > 0) {
-            -- Not LiveAim, which stays on the one locked as he pressed it: a lock put on, changed or
-            -- let go since is followed too (the client sends its lock's root, or the cursor)
+            -- A lock put on, changed or let go since he pressed it is followed too (the client sends its lock's root, or the cursor)
             const Aim = Context.GetAim()
             FireAll("KnifeRunThrow", Id, Now, Due, Aim)
             for(const Index of Due) {

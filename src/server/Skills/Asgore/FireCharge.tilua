@@ -46,7 +46,7 @@ export function LightSpear(Character: Model, Duration: number) {
     }
     Charges[Character] = Entry
     ShowLit(Character, true)
-    task.delay(Duration, function() {
+    task.delay(Duration, () => {
         if(Charges[Character] ~= Entry) return
         Charges[Character] = nil
         if(Character.Parent ~= nil) ShowLit(Character, false)

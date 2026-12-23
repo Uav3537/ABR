@@ -97,7 +97,7 @@ export function Register(Model: Model, Folder: Folder, Data: EntityStats, Displa
     -- Its Display's bars are drawn by each client, from what is sent (shared/UIs/DisplayBars)
     FireAll("EntityUpdate", Id, Data)
 
-    const Connection = Model.AncestryChanged:Connect(function() {
+    const Connection = Model.AncestryChanged:Connect(() => {
         if(Model:IsDescendantOf(Folder)) return
         Connection:Disconnect()
         Joining:Disconnect()
@@ -161,7 +161,7 @@ export function SyncTo(Player: Player) {
     FireClient(Player, "EntitySync", List)
 }
 
-RunService.Heartbeat:Connect(function() {
+RunService.Heartbeat:Connect(() => {
     for(const [Model, _] of pairs(Dirty)) {
         Dirty[Model] = nil
         const Record = Records[Model]

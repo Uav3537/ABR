@@ -1,3 +1,5 @@
+import { QuadOut, Clamp01 } from "../../Common/Math"
+
 -- Where GTGaster's seven hands float, as the original's (its Controller's Module, default skin):
 -- in a half circle over his back, each bobbing on its own. The hands are held to attachments
 -- on his root (server/Skills/GTGaster/Hands); his own client moves those every frame here, and
@@ -45,12 +47,7 @@ const POSE_IN_TIME = 0.2
 
 -- Quint, Out
 function EaseOut(Alpha: number): number {
-    return 1 - (1 - math.clamp(Alpha, 0, 1)) ^ 5
-}
-
--- Quad, Out
-export function QuadOut(Alpha: number): number {
-    return 1 - (1 - math.clamp(Alpha, 0, 1)) ^ 2
+    return 1 - (1 - Clamp01(Alpha)) ^ 5
 }
 
 -- The Index-th hand of this client's own character brought out in front of him, from the
@@ -102,7 +99,7 @@ function MoveHand(Character: Model, Index: number, World: CFrame) {
 -- Every frame, this client's own character's hands bob where they rest, while they are out,
 -- but for one brought out in front (PoseHand) or sent off into the world (PlaceHand)
 export function StartHandsLoop() {
-    RunService.Heartbeat:Connect(function() {
+    RunService.Heartbeat:Connect(() => {
         const Character = Players.LocalPlayer.Character
         if(not Character or Character:GetAttribute(HANDS_OUT_ATTRIBUTE) ~= true) return
         const Root = Character:FindFirstChild("HumanoidRootPart")
@@ -142,4 +139,10 @@ export function StartHandsLoop() {
             }
         }
     })
+}
+
+-- Character's hand Index, as the server made it (server/Skills/GTGaster/Hands)
+export function FindHand(Character: Model, Index: number): Model | nil {
+    const Hand = Character:FindFirstChild("GasterHands")?:FindFirstChild(`Hand${Index}`)
+    return Hand and Hand:IsA("Model") ? Hand : nil
 }

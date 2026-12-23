@@ -1,0 +1,52 @@
+import { InstanceMap } from "../../Common/InstanceMap"
+import { PunchFov } from "../../Camera/Fov"
+import { RISE_TIME, RiseAt } from "./KnifeSlamTimeline"
+
+-- X-Event's KnifeSlam on every client: his greatsword's red glow, and his rise after the one he sent
+-- up, played here every frame so it is smooth (the server moves him by the same RiseAt). What it hits
+-- is the server's (server/Skills/XTCross/KnifeSlam)
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+const GLOW_TIME = 0.2
+-- The original's view widens by his speed as he rises, from 70 to 120. Anchored here, he has none
+-- (shared/Camera/Fov), so it is widened by hand
+const RISE_FOV = 50
+const RISE_FOV_TIME = 0.6
+
+-- The greatsword's Overlay, unseen but while he strikes with it
+export function GlowGreatsword(Character: Model, On: boolean, Time?: number) {
+    const Overlay = Character:FindFirstChild("Knife")?:FindFirstChild("Overlay")?:FindFirstChild("Overlay")
+    if(not Overlay or not Overlay:IsA("BasePart")) return
+    const Info = TweenInfo.new(Time ?? GLOW_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    TweenService:Create(Overlay, Info, { Transparency: On ? 0 : 1 }):Play()
+}
+
+-- Each root's rise, so a stop or a new one ends the one before
+const Rises: { [BasePart]: number } = InstanceMap()
+let NextRise = 0
+
+export function PlayKnifeSlamRise(Root: BasePart, StartedAt: number, From: CFrame, To: Vector3) {
+    NextRise += 1
+    const Own = NextRise
+    Rises[Root] = Own
+    if(Players.LocalPlayer.Character ~= nil and Root.Parent == Players.LocalPlayer.Character) PunchFov(RISE_FOV, RISE_FOV_TIME)
+    const Connection = RunService.RenderStepped:Connect(() => {
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        if(Rises[Root] ~= Own or Root.Parent == nil) {
+            Connection:Disconnect()
+            return
+        }
+        Root.CFrame = CFrame.new(RiseAt(From.Position, To, Time)) * From.Rotation
+        if(Time < RISE_TIME) return
+        Rises[Root] = nil
+        Connection:Disconnect()
+    })
+}
+
+-- Called off partway: he is left where the server has him
+export function StopKnifeSlamRise(Root: BasePart) {
+    Rises[Root] = nil
+}

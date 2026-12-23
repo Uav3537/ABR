@@ -1,7 +1,7 @@
 import { GetTemplate, InRange, Spawn, Tween } from "../../Effects/EffectParts"
-import { MapParams, Puff } from "../Asgore/Ult/Common"
+import { Puff } from "../Asgore/Ult/Common"
 import { AssetModels } from "../../Common/AssetFolders"
-import { EffectsFolder, MovesFolder } from "../../Common/Folders"
+import { EffectsFolder, MovesFolder, MapParams } from "../../Common/Folders"
 import { Clamp01, Flat, Lerp } from "../../Common/Math"
 
 -- What GTGaster's Ult (UltCutscene) is shown with, each client's own: the giant hand (his own hand

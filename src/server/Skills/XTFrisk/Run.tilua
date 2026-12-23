@@ -9,15 +9,13 @@ import { IsDead } from "../../Core/Entity"
 import { GroundHeight, HoldBody } from "../../Core/Cutscene"
 import { PlayAnimation, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
-import { FireAll, FireClient } from "../../Core/ClientSend"
-import { AllowPush } from "../../Movement/Movement"
-import { MapParams } from "../GTGaster/Normal"
+import { FireAll } from "../../Core/ClientSend"
 import { XTFriskAnimation, XTFriskSound } from "./Animations"
-import { FindInBall, FlatFacing, HoldBefore, OWN_SCALE } from "./Catch"
+import { DashToOne, FlatFacing, HoldBefore, OWN_SCALE } from "./Catch"
 
 -- XTFrisk's Run (Normal, his third skill). Warned of over his head, he stands WINDUP, his knives
 -- lit, then runs straight ahead, the way he faces as he sets off (a lock turns him until then,
--- nothing after), until he reaches someone, a wall, or the end of his STEPS:
+-- nothing after), until he reaches someone, a wall, or the end of his steps (Catch's DashToOne):
 --   reached no one, he stops there and is let go MISS_RECOVER after;
 --   or the one reached, one only, is held before him for HOLD_TIME, then hit and sent flying the
 --   way he ran, and he is let go HIT_RECOVER after.
@@ -27,14 +25,6 @@ import { FindInBall, FlatFacing, HoldBefore, OWN_SCALE } from "./Catch"
 -- (observed/XTFrisk/Run and Run_Near); one only and past a block, the user's word on it too
 
 const WINDUP = 0.75
--- The run: a step of STEP studs every STEP_EVERY (150 a second), STEPS of them (135 studs). Each
--- step, from where it has got to, the ball of radius RADIUS REACH ahead is looked through
-const STEP = 5
-const STEP_EVERY = 1 / 30
-const STEPS = 27
-const REACH = 5
-const RADIUS = 5
-
 const MISS_RECOVER = 0.72
 -- The one reached is put this far before him, facing him
 const HOLD_AT = 4
@@ -46,11 +36,11 @@ const MISS_SPEED = 1
 
 -- 6 against Defense 150, where a swing deals 1.6. Its Defense counts (3.818 against 250)
 const HIT: DamageInfo = { Damage: 3.75, KR: false, BreakBlock: false, IgnoreBlock: true }
--- The original's Vel 1.5 studs a frame, "Linear" for 0.25 to 0.31 s, then State 1.03
-const THROW: KnockbackInfo = { Strength: 90, AirTime: 0.29, SlideDivide: 1.03 }
+-- The original's Vel 1.5 studs a frame, "Linear" for 0.25 to 0.31 s, then State 1.03: 87 studs in
+-- all before he gets up (2026-12-23)
+const THROW: KnockbackInfo = { Strength: 90, AirTime: 0.29, SlideDivide: 1.03, CentreLanding: true }
 
 export function Run(Context: SkillContext) {
-    const Player = Context.Player
     const Character = Context.Character
     const Root = Character:FindFirstChild("HumanoidRootPart")
     if(not Root or not Root:IsA("BasePart")) return
@@ -97,43 +87,16 @@ export function Run(Context: SkillContext) {
         return
     }
 
-    -- His own client moves him (a player's character is simulated there), at one speed, as far as
-    -- the steps go; the steps here are where he is taken to be, at the height he is seen at
     const Way = FlatFacing(Root)
-    const Start = Root.Position
-    const Length = STEP * Size
     if(DashAnim) PlayAnimation(Character, DashAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
-    AllowPush(Player, Length * STEPS, STEP_EVERY * STEPS)
-    FireClient(Player, "Knockback", Start + Way * 1000, Way * (Length * STEPS), STEP_EVERY * STEPS, false, true)
-
-    const Walls = MapParams()
-    const BodyRadius = math.max(Root.Size.X, Root.Size.Z) / 2
-
-    let At = Start
-    let Reached: Model | nil = nil
-    const RanFrom = os.clock()
-    for(i = 0, STEPS) {
-        if(i > 0) {
-            if(not WaitUnlessInterrupted(math.max(RanFrom + i * STEP_EVERY - os.clock(), 0), Watch) or Gone()) break
-            -- A wall ends it, as it does the client's push
-            const Along = Start + Way * (Length * i)
-            const From = Vector3.new(At.X, Root.Position.Y, At.Z)
-            const Next = Vector3.new(Along.X, From.Y, Along.Z)
-            if(workspace:Raycast(From, Next - From + Way * BodyRadius, Walls)) break
-            At = Next
-        }
-        -- The last step only brings him to his end
-        if(i == STEPS) break
-        Reached = FindInBall(Character, CFrame.lookAt(At, At + Way), REACH * Size, RADIUS * Size, Context.Target)
-        if(Reached) break
-    }
-    FireClient(Player, "PushStop")
+    const Dash = DashToOne(Context, Root, Way, Size, Watch)
     if(Watch.Interrupted() or Gone()) {
         Finish()
         return
     }
 
-    const Victim = Reached
+    let At = Dash.At
+    const Victim = Dash.Reached
     const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
     if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or BlockUnbreakable(Victim)) {
         Strike(MISS_SPEED)

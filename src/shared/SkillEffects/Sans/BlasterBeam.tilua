@@ -1,4 +1,4 @@
-import { RuntimeFolders } from "../../Common/Folders"
+import { MapParams } from "../../Common/Folders"
 
 -- The Blaster's beam, as a length: the server's hitbox (server/Skills/Sans/Blaster) and every client's
 -- model (BlasterEffect) are sized by the same numbers here, so the beam seen is the beam that
@@ -67,13 +67,7 @@ export function StretchAttachment(Position: Vector3, Axis: Vector3, From: number
 -- something solid first. Entities and what is made at run time (Blasters, effects) are passed
 -- through
 export function BeamLength(Mouth: Vector3, Way: Vector3, MaxLength: number): number {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    Params.RespectCanCollide = true
-    const Ignored: Instance[] = RuntimeFolders()
-    const Entities = workspace:FindFirstChild("Entities")
-    if(Entities) Ignored:push(Entities)
-    Params.FilterDescendantsInstances = Ignored
+    const Params = MapParams()
     const Hit = workspace:Raycast(Mouth, Way.Unit * MaxLength, Params)
     return Hit ? (Hit.Position - Mouth).Magnitude : MaxLength
 }

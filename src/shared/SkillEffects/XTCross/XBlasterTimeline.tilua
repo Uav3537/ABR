@@ -1,0 +1,70 @@
+-- X-Event's Blaster (Normal page's Blast1) as the original draws it, seen live 2026-12-22
+-- (observed/XTCross/Blast1): what the server times its hits by (server/Skills/XTCross/Blast1) and
+-- every client draws by (XBlasterEffect). Seconds are from the moment it appears
+
+export const XBlasterTimeline = {
+    -- It stands this high over where the caster's leap back was to end, looking at where it aims, and follows that until it fires
+    Height: 10,
+    -- Its orbs start to grow this long after it appears, over OrbTime, to these sizes, from clear
+    -- to solid (Orb2 to half clear) as they grow, and back as they shrink
+    OrbAt: 0.81,
+    OrbTime: 1,
+    OrbSize: 7.56,
+    Orb2Size: 8.32,
+    Orb2Transparency: 0.5,
+    -- It fires this long after it appears: the orbs shrink away over OrbShrinkTime, and the beam is on
+    -- for FireTime
+    ChargeTime: 1.2,
+    OrbShrinkTime: 0.2,
+    FireTime: 1.886,
+    -- Its hitbox Part (seen live, trace in observed/XTCross/Blast1_XBlaster): a box Width across that
+    -- starts BeamStart ahead of the root and grows 10 studs a step, 600 studs a second, to MaxLength
+    -- at most (500, from the user) or where the map stops it
+    BeamStart: 8.25,
+    BeamSpeed: 600,
+    MaxLength: 500,
+    Width: 27.5,
+    -- The mouth opens as it is about to fire (its own animations, Assets.Animations.Classes.XTCross.
+    -- Default.Phase1.Normal's XBlasterOpen, then XBlasterHold looped), OpenBefore ahead of it and held
+    -- OpenTime; XBlasterClose plays as the beam ends
+    OpenBefore: 0.132,
+    OpenTime: 0.25,
+    -- The speed of the two that open and close it
+    MouthSpeed: 1,
+    -- Once the beam is over, its head and jaws wait this long, then fade out over HeadFadeTime
+    HeadFadeAfter: 0.08,
+    HeadFadeTime: 0.8,
+    -- How often it re-aims while it follows
+    AimEvery: 0.1,
+    AimTween: 0.2,
+}
+
+export type XBlasterTimes = typeof XBlasterTimeline & {
+    -- Its beam is drawn by XBlasterGlow at this scale. Left out, by the BlasterBeam model (Blast1's)
+    Glow?: number,
+}
+
+-- Corruption's (Overwrite page, phase 2), seen live 2026-12-23 (observed/XTCross/Corruption): the same
+-- Blaster with a thinner beam, never re-aimed. How fast its beam grows and how far it goes were not
+-- seen apart: Blast1's
+export const CorruptionBlasterTimeline: XBlasterTimes = {
+    ...XBlasterTimeline,
+    OrbSize: 5.5,
+    Orb2Size: 6.05,
+    ChargeTime: 0.964,
+    FireTime: 1.2,
+    BeamStart: 6,
+    Width: 20,
+    OpenBefore: 0.131,
+    OpenTime: 0.5,
+    MouthSpeed: 0.5,
+    HeadFadeAfter: 0.02,
+    -- The original's "BlasterEffect", red, 16 (observed/XTCross/Corruption)
+    Glow: 16,
+}
+
+-- Which of them a Blaster is, by the name the server sends every client
+export const XBlasterKinds: { [string]: XBlasterTimes } = {
+    Blast1: XBlasterTimeline,
+    Corruption: CorruptionBlasterTimeline,
+}

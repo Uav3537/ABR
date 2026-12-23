@@ -1,0 +1,131 @@
+import { AssetModels } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { InRange } from "../../Effects/EffectParts"
+import { QuadOut } from "../../Common/Math"
+
+-- Corruption's beam (XBlasterEffect draws the rest of the Blaster), as the original's
+-- EffectsModule.blastereffect draws it: a white core in a half clear shell, both long spheres, a ball of
+-- the same two at the mouth, spikes bursting from it, and another ball where the map stops the beam. The
+-- original takes them from a part cache (its Effects.Ball and Effects.Spike), so none is seen being made
+
+const EffectModels = AssetModels:WaitForChild("Effects")
+const Ball = EffectModels:WaitForChild<BasePart>("Ball")
+const Spike = EffectModels:WaitForChild<BasePart>("Spike")
+
+const WHITE = Color3.new(1, 1, 1)
+const SHELL_CLEAR = 0.5
+-- How fast its width wavers, a stud either way
+const WAVE_SPEED = 25
+-- The beam shrinks away over this, and the ball at its end over END_FADE_TIME
+const FADE_TIME = 0.2
+const END_FADE_TIME = 0.1
+-- A spike every so often, stretched ahead and faded over SPIKE_TIME
+const SPIKE_EVERY = 0.1
+const SPIKE_TIME = 0.75
+-- The ball at the end is this wide
+const END_SIZE = 6
+
+type Pair = { Shell: BasePart, Core: BasePart }
+type Burst = { Part: BasePart, Born: number, Roll: CFrame, Clear: number }
+
+export type XBlasterGlow = {
+    -- Time seconds after it fired: at Root (looking where it fires), reaching Reach studs from it. Ended:
+    -- as far as it goes, stopped by the map there
+    Step: (Root: CFrame, Time: number, Reach: number, Ended: boolean) => void,
+    Destroy: () => void,
+}
+
+function MakePart(From: BasePart, Color: Color3): BasePart {
+    const Part = From:Clone()
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Enum.Material.Neon
+    Part.Color = Color
+    return Part
+}
+
+function MakePair(Color: Color3): Pair {
+    const Pair = { Shell: MakePart(Ball, Color), Core: MakePart(Ball, WHITE) }
+    Pair.Shell.Parent = MovesFolder
+    Pair.Core.Parent = MovesFolder
+    return Pair
+}
+
+function SetPair(Pair: Pair, At: CFrame, Size: Vector3, CoreShare: number, Faded: number) {
+    Pair.Shell.CFrame = At
+    Pair.Shell.Size = Size
+    Pair.Shell.Transparency = math.lerp(SHELL_CLEAR, 1, Faded)
+    Pair.Core.CFrame = At
+    Pair.Core.Size = Size * CoreShare
+    Pair.Core.Transparency = Faded
+}
+
+function DestroyPair(Pair: Pair | nil) {
+    Pair?.Shell:Destroy()
+    Pair?.Core:Destroy()
+}
+
+-- Scale is the original's own number for it (16 for Corruption's), Width its hitbox's, and it fades
+-- after FireTime. Nil too far from the camera to be drawn
+export function MakeXBlasterGlow(At: Vector3, Color: Color3, Scale: number, Width: number, FireTime: number): XBlasterGlow | nil {
+    if(not InRange(At)) return nil
+    const Unit = Scale / 10
+    const Mouth = 8 * Unit
+    const SpikeColor = Color3.new(math.min(Color.R + 0.5, 1), math.min(Color.G + 0.5, 1), math.min(Color.B + 0.5, 1))
+    const Body = MakePair(Color)
+    const MouthBall = MakePair(Color)
+    let End: Pair | nil = nil
+    let Bursts: Burst[] = []
+    let NextSpike = 0
+
+    const Step = (Root: CFrame, Time: number, Reach: number, Ended: boolean) => {
+        const Wave = Time * WAVE_SPEED
+        const Faded = QuadOut((Time - FireTime) / FADE_TIME)
+        const Long = math.max(Reach - Mouth, 0.05)
+        const Thick = (Width * 0.7 + math.cos(Wave)) * (1 - Faded)
+        SetPair(Body, Root * CFrame.new(0, 0, -Mouth - Long / 2), Vector3.new(Thick, Thick, Long), 0.95, Faded)
+        const Round = math.cos(Wave + 1) / 2
+        SetPair(MouthBall, Root * CFrame.new(0, 0, -Mouth), Vector3.one * (Mouth + Round) * (1 - Faded), 0.9, Faded)
+        if(Ended and not End and Time < FireTime) End = MakePair(Color)
+        if(End) {
+            const EndFaded = QuadOut((Time - FireTime) / END_FADE_TIME)
+            SetPair(End, Root * CFrame.new(0, 0, -Reach), Vector3.one * (END_SIZE + Round) * (1 - EndFaded), 0.9, EndFaded)
+        }
+
+        if(Time < FireTime and Time >= NextSpike) {
+            NextSpike = Time + SPIKE_EVERY
+            const Part = MakePart(Spike, SpikeColor)
+            Part.Parent = MovesFolder
+            Bursts:push({ Part: Part, Born: Time, Roll: CFrame.Angles(0, 0, math.rad(math.random(-180, 180))), Clear: Part.Transparency })
+        }
+        const Kept: Burst[] = []
+        for(const Burst of Bursts) {
+            const Grown = QuadOut((Time - Burst.Born) / SPIKE_TIME)
+            if(Grown >= 1 or Faded >= 1) {
+                Burst.Part:Destroy()
+                continue
+            }
+            const Across = 20 * Unit * (1 - Grown) * (1 - Faded)
+            const Length = math.lerp(10, 35, Grown) * Unit
+            Burst.Part.Size = Vector3.new(Across, Across, Length)
+            Burst.Part.Transparency = math.lerp(math.lerp(Burst.Clear, 1, Grown), 1, Faded)
+            Burst.Part.CFrame = Root * CFrame.new(0, 0, -Mouth - Length / 2) * CFrame.Angles(0, math.pi, 0) * Burst.Roll
+            Kept:push(Burst)
+        }
+        Bursts = Kept
+    }
+
+    return {
+        Step: Step,
+        Destroy: () => {
+            DestroyPair(Body)
+            DestroyPair(MouthBall)
+            DestroyPair(End)
+            for(const Burst of Bursts) Burst.Part:Destroy()
+            Bursts = []
+        },
+    }
+}

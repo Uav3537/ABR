@@ -1,0 +1,475 @@
+import type { TakedownPath, TakedownTimes } from "./TakedownTimeline"
+import { AssetModels } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { PunchFov } from "../../Camera/Fov"
+import { Disc, InRange, ShakeNear, Tween } from "../../Effects/EffectParts"
+import { ColorHit } from "../../Effects/HitEffects"
+import { BodyTrail, Ring } from "../XTFrisk/RewriteEffect"
+import { DASH_AT, STAB_AT, TakedownAt, TimesOf } from "./TakedownTimeline"
+
+-- X-Event's Takedown on every client, as reference/XTCross_Normal4.mp4 has it: his greatsword lit white, the
+-- purple floor spreading from where he stabs and paling as he dashes, its tip scratching a line of light along
+-- it, light falling round him and white bars rushing by, one slab in the air glitching into being for him to
+-- leap off, and him moved along his way every frame so it is smooth. The hit is the server's (server/Skills/
+-- XTCross/Takedown). Only for show: nothing here is stood on or hit
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const Debris = game:GetService("Debris")
+
+const PURPLE = Color3.fromRGB(150, 95, 255)
+const DEEP = Color3.fromRGB(84, 50, 225)
+const WHITE = Color3.fromRGB(255, 242, 252)
+const PINK = Color3.fromRGB(255, 150, 205)
+const CYAN = Color3.fromRGB(70, 200, 255)
+-- What the floor has paled to as he leaves it: short of white, for the slab and the bars to stand out
+const PALEST = Color3.fromRGB(214, 190, 255)
+
+const FLOOR_RADIUS = 100
+const FLOOR_TIME = 0.35
+const FLOOR_FADE = 0.4
+-- Over the ground, clear of flickering with it
+const FLOOR_LIFT = 0.12
+
+const STREAK_EVERY = 0.025
+const WIND_EVERY = 0.02
+const GHOST_EVERY = 0.06
+-- The light falling round him as he dashes
+const SHAFT_EVERY = 0.04
+const SHAFT_FALL = 0.12
+-- The white bars rushing by, from this share of the dash on, until he is up in the air
+const BAR_FROM = 0.35
+const BAR_EVERY = 0.045
+const BAR_TIME = 0.3
+const SCRATCH_LIFE = 0.6
+
+-- The slab he leaps off. While it glitches it is drawn as STRIPS torn out of line, and as one part otherwise
+const SLAB_WIDTH = 7
+const SLAB_THICK = 1.5
+const STRIPS = 5
+-- Neon blooms: any paler, and the slab's shape and its tearing are lost in its own glow
+const SLAB_COLOR = Color3.fromRGB(158, 122, 225)
+const BAR_COLOR = Color3.fromRGB(205, 185, 240)
+-- It starts to come this long before he lands: its outline alone at first, then torn, then whole
+const SLAB_LEAD = 0.4
+const OUTLINE_TIME = 0.07
+const TEAR_TIME = 0.25
+-- Torn a little as he lands on it, and to nothing once he is off it
+const LAND_TEAR = 0.06
+const LEAP_TEAR = 0.28
+const GLITCH_EVERY = 1 / 30
+const GLITCH_THROW = 2.6
+
+-- The greatsword stays lit this long after it ends
+const CUT_GLOW = 0.25
+const DASH_FOV = 22
+const DASH_FOV_TIME = 0.45
+const FLIGHT_FOV = 35
+const FLIGHT_FOV_TIME = 0.5
+-- With no word from the server this long past the end, it ends by itself
+const GRACE = 1.5
+-- Not drawn further than this from the camera
+const DRAWN_RANGE = 650
+
+type Running = { Root: BasePart, Finish: () => void }
+const Shown: { [number]: Running } = {}
+
+function MakePart(Size: Vector3, At: CFrame, Color: Color3, Shape: Enum.PartType = Enum.PartType.Block, Material: Enum.Material = Enum.Material.Neon): Part {
+    const Part = Instance.new("Part")
+    Part.Shape = Shape
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Material = Material
+    Part.Color = Color
+    Part.Size = Size
+    Part.CFrame = At
+    Part.Parent = EffectsFolder
+    return Part
+}
+
+-- A disc of Radius lying at At
+const Lying = CFrame.Angles(0, 0, math.pi / 2)
+function DiscSize(Radius: number, Height: number): Vector3 {
+    return Vector3.new(Height, Radius * 2, Radius * 2)
+}
+
+function Fade(Part: BasePart, Time: number) {
+    Tween(Part, Time, { Transparency: 1 })
+    Debris:AddItem(Part, Time + 0.1)
+}
+
+-- His greatsword lit white, purple round it, with what it leaves behind it. Gives back what takes it off
+function LightKnife(Character: Model): () => void {
+    const Knife = Character:FindFirstChild("Knife")
+    const Blade = Knife?:FindFirstChild("Blade")
+    if(not Knife or not Blade or not Blade:IsA("BasePart")) return () => {}
+    const Glow = Instance.new("Highlight")
+    Glow.FillColor = WHITE
+    Glow.FillTransparency = 0.05
+    Glow.OutlineColor = DEEP
+    Glow.OutlineTransparency = 0
+    Glow.DepthMode = Enum.HighlightDepthMode.Occluded
+    Glow.Adornee = Knife
+    Glow.Parent = EffectsFolder
+    const Light = Instance.new("PointLight")
+    Light.Color = PURPLE
+    Light.Range = 12
+    Light.Brightness = 0.8
+    Light.Parent = Blade
+    -- The blade's length is its Z, its tip at -Z
+    const Ends: Attachment[] = []
+    for(const Share of [-0.5, 0.1]) {
+        const End = Instance.new("Attachment")
+        End.Position = Vector3.new(0, 0, Blade.Size.Z * Share)
+        End.Parent = Blade
+        Ends:push(End)
+    }
+    const Trail = Instance.new("Trail")
+    Trail.Attachment0 = Ends[1]
+    Trail.Attachment1 = Ends[2]
+    Trail.Color = ColorSequence.new(WHITE, PURPLE)
+    Trail.Transparency = NumberSequence.new(0.2, 1)
+    Trail.LightEmission = 1
+    Trail.Lifetime = 0.15
+    Trail.FaceCamera = false
+    Trail.Parent = Blade
+    return () => {
+        Glow:Destroy()
+        Light:Destroy()
+        Trail.Enabled = false
+        for(const Each of [Trail, ...Ends]) Debris:AddItem(Each, 0.3)
+    }
+}
+
+type Slab = { Step: (Time: number) => void, Remove: () => void }
+
+-- One slab in the air, its top at Top, facing Way
+function MakeSlab(Top: Vector3, Way: Vector3, Size: number, Times: TakedownTimes): Slab {
+    const Rng = Random.new()
+    const Middle = Top - Vector3.new(0, SLAB_THICK / 2 * Size, 0)
+    const Facing = CFrame.lookAt(Middle, Middle + Way)
+    const From = Times.Land - SLAB_LEAD
+    const Whole = Vector3.new(SLAB_WIDTH, SLAB_THICK, SLAB_WIDTH) * Size
+    const Thick = Whole.Y / STRIPS
+
+    const Holder = Instance.new("Model")
+    Holder.Name = "TakedownSlab"
+    Holder.Parent = EffectsFolder
+    const Piece = (PieceSize: Vector3) => {
+        const Made = MakePart(PieceSize, Facing, SLAB_COLOR)
+        Made.Transparency = 1
+        Made.Parent = Holder
+        const Box = Instance.new("SelectionBox")
+        Box.Color3 = DEEP
+        Box.LineThickness = 0.06
+        Box.Visible = false
+        Box.Adornee = Made
+        Box.Parent = Made
+        return { Part: Made, Box: Box }
+    }
+    const Slab = Piece(Whole)
+    const Strips: { Part: Part, Box: SelectionBox }[] = []
+    for(_ = 1, STRIPS) Strips:push(Piece(Vector3.new(Whole.X, Thick, Whole.Z)))
+
+    const Emitters: ParticleEmitter[] = []
+    -- The original's glitch (Effects.Glitch and GlitchX: its little X marks), in his purple
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("ImpaleMark")
+    if(Template) {
+        for(const [_, Each] of ipairs(Template:GetChildren())) {
+            if(not Each:IsA("ParticleEmitter")) continue
+            const Emitter = Each:Clone()
+            Emitter.Color = ColorSequence.new(PURPLE)
+            Emitter.Enabled = false
+            Emitter.Parent = Slab.Part
+            Emitters:push(Emitter)
+        }
+    }
+
+    const Show = (Item: { Part: Part, Box: SelectionBox }, Solid: boolean, Lined: boolean) => {
+        Item.Part.Transparency = Solid ? 0 : 1
+        Item.Box.Visible = Lined
+    }
+    -- Torn by Strength (0 to 1), each strip there by the chance Solid
+    const Tear = (Strength: number, Solid: number) => {
+        Show(Slab, false, false)
+        for(const [i, Strip] of Strips:entries()) {
+            const Out = Rng:NextNumber() < 0.6 ? Strength : 0
+            const Wide = 1 - Rng:NextNumber(0, 0.5) * Out
+            const Tint = Rng:NextNumber()
+            Strip.Part.Size = Vector3.new(Whole.X * Wide, Thick, Whole.Z)
+            Strip.Part.CFrame = Facing * CFrame.new(
+                Rng:NextNumber(-1, 1) * GLITCH_THROW * Size * Out,
+                (i - 0.5) * Thick - Whole.Y / 2,
+                Rng:NextNumber(-1, 1) * GLITCH_THROW * 0.6 * Size * Out
+            )
+            Strip.Part.Color = Out == 0 or Tint > 0.4 ? SLAB_COLOR : (Tint > 0.15 ? DEEP : CYAN)
+            Show(Strip, Rng:NextNumber() < Solid, Rng:NextNumber() < 0.6)
+        }
+    }
+    const Settle = (There: boolean) => {
+        Show(Slab, There, There)
+        for(const Strip of Strips) Show(Strip, false, false)
+    }
+
+    let Shuffled = 0
+    let Bursts = 0
+    const Step = (Time: number) => {
+        const Since = Time - From
+        if(Since < 0) return
+        const Left = Time - Times.Leap
+        const Wanted = Left >= 0 ? 2 : 1
+        if(Bursts < Wanted) {
+            Bursts = Wanted
+            for(const Each of Emitters) Each:Emit(Each.Name == "GlitchX" ? 10 : 14)
+        }
+        const Coming = Since < OUTLINE_TIME + TEAR_TIME
+        const Landing = Time >= Times.Land and Time < Times.Land + LAND_TEAR
+        if(Left >= LEAP_TEAR) {
+            Settle(false)
+            return
+        }
+        if(not Coming and not Landing and Left < 0) {
+            Settle(true)
+            return
+        }
+        if(os.clock() - Shuffled < GLITCH_EVERY) return
+        Shuffled = os.clock()
+        if(Since < OUTLINE_TIME) Tear(0.5, 0)
+        else if(Coming) Tear(1 - (Since - OUTLINE_TIME) / TEAR_TIME * 0.6, 0.85)
+        else if(Landing) Tear(0.35, 1)
+        else Tear(0.4 + Left / LEAP_TEAR, 1 - Left / LEAP_TEAR)
+    }
+    return { Step: Step, Remove: () => Holder:Destroy() }
+}
+
+-- A shaft of light falling onto Spot, bursting into a glow there
+function Shaft(Spot: Vector3, Size: number, Rng: Random) {
+    const Long = Rng:NextNumber(16, 34) * Size
+    const Wide = Rng:NextNumber(0.6, 1.8) * Size
+    const Cold = Rng:NextNumber() < 0.35
+    const Carrier = MakePart(Vector3.one * 0.1, CFrame.new(Spot + Vector3.new(0, 45 * Size, 0)), WHITE)
+    Carrier.Transparency = 1
+    const Tip = Instance.new("Attachment")
+    Tip.Parent = Carrier
+    const Tail = Instance.new("Attachment")
+    Tail.Position = Vector3.new(0, Long, 0)
+    Tail.Parent = Carrier
+    const Light = Instance.new("Beam")
+    Light.Attachment0 = Tip
+    Light.Attachment1 = Tail
+    Light.FaceCamera = true
+    Light.Segments = 1
+    Light.Width0 = Wide * 0.3
+    Light.Width1 = Wide
+    Light.LightEmission = 0.8
+    Light.LightInfluence = 0
+    Light.Color = Cold ? ColorSequence.new(WHITE, CYAN) : ColorSequence.new(PINK, DEEP)
+    Light.Transparency = NumberSequence.new(0.1, 0.5)
+    Light.Parent = Carrier
+    Tween(Carrier, SHAFT_FALL, { CFrame: CFrame.new(Spot) }, Enum.EasingStyle.Linear)
+    Debris:AddItem(Carrier, SHAFT_FALL + 0.3)
+    task.delay(SHAFT_FALL, () => {
+        Tween(Light, 0.25, { Width0: 0, Width1: 0 })
+        const Glow = MakePart(Vector3.one * 0.5, CFrame.new(Spot), Cold ? WHITE : PINK, Enum.PartType.Ball)
+        Glow.Transparency = 0.3
+        Tween(Glow, 0.25, { Size: Vector3.one * Wide * 2.6, Transparency: 1 })
+        Debris:AddItem(Glow, 0.35)
+    })
+}
+
+-- The line of light his greatsword's tip scratches along the ground. Step moves its end; Stop leaves it to fade
+function MakeScratch(Character: Model, Size: number): { Step: (GroundY: number, Way: Vector3) => void, Stop: () => void } | nil {
+    const Blade = Character:FindFirstChild("Knife")?:FindFirstChild("Blade")
+    if(not Blade or not Blade:IsA("BasePart")) return nil
+    let Carrier: Part | nil = nil
+    return {
+        Step: (GroundY: number, Way: Vector3) => {
+            -- The blade's tip is at its -Z
+            const Tip = (Blade.CFrame * CFrame.new(0, 0, -Blade.Size.Z / 2)).Position
+            const Spot = Vector3.new(Tip.X, GroundY, Tip.Z)
+            const At = CFrame.lookAt(Spot, Spot + Way)
+            if(Carrier) {
+                Carrier.CFrame = At
+                return
+            }
+            -- Placed before it has its trail, or that is drawn from where the part was made
+            const Made = MakePart(Vector3.one * 0.1, At, WHITE)
+            Made.Transparency = 1
+            const Ends: Attachment[] = []
+            for(const Side of [-1, 1]) {
+                const End = Instance.new("Attachment")
+                End.Position = Vector3.new(Side * 0.3 * Size, 0, 0)
+                End.Parent = Made
+                Ends:push(End)
+            }
+            const Line = Instance.new("Trail")
+            Line.Attachment0 = Ends[1]
+            Line.Attachment1 = Ends[2]
+            Line.Color = ColorSequence.new(WHITE, PINK)
+            Line.Transparency = NumberSequence.new(0, 1)
+            Line.WidthScale = NumberSequence.new(1, 0.2)
+            Line.LightEmission = 1
+            Line.LightInfluence = 0
+            Line.Lifetime = SCRATCH_LIFE
+            Line.Parent = Made
+            Carrier = Made
+        },
+        Stop: () => {
+            if(Carrier) Debris:AddItem(Carrier, SCRATCH_LIFE)
+        },
+    }
+}
+
+export function PlayTakedown(Id: number, StartedAt: number, Character: Model, Path: TakedownPath, Foot: number, Size: number) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Times = TimesOf(Path)
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    const Own = Players.LocalPlayer.Character == Character
+    const Drawn = InRange(Root.Position, DRAWN_RANGE)
+    const Ground = Path.Dash[1] - Vector3.new(0, Foot - FLOOR_LIFT, 0)
+    const Rng = Random.new()
+
+    const Darken = Drawn ? LightKnife(Character) : () => {}
+    -- None where a wall kept him down on the ground
+    const Slab = Drawn and Path.Top.Y - Path.Dash[Path.Dash.length].Y > 0.5 ? MakeSlab(Path.Top - Vector3.new(0, Foot, 0), Path.Way, Size, Times) : nil
+    const Scratch = Drawn ? MakeScratch(Character, Size) : nil
+    const BarsAt = DASH_AT + (Times.DashEnd - DASH_AT) * BAR_FROM
+    let Floor: Part | nil = nil
+    let Dashed = false
+    let Launched = false
+    let NextStreak: number = DASH_AT
+    let NextWind: number = DASH_AT
+    let NextGhost: number = DASH_AT
+    let NextShaft: number = DASH_AT
+    let NextBar: number = BarsAt
+    let Last = Root.Position
+
+    const Spread = () => {
+        const At = CFrame.new(Ground) * Lying
+        -- Not Neon: this wide, its bloom whites out everyone standing on it
+        const Made = MakePart(DiscSize(1, 0.1), At, PURPLE, Enum.PartType.Cylinder, Enum.Material.SmoothPlastic)
+        Made.Transparency = 0.1
+        Tween(Made, FLOOR_TIME, { Size: DiscSize(FLOOR_RADIUS * Size, 0.1) }, Enum.EasingStyle.Quart)
+        Floor = Made
+        -- A white flash running out over it
+        const Flash = MakePart(DiscSize(1, 0.14), At, WHITE, Enum.PartType.Cylinder, Enum.Material.SmoothPlastic)
+        Flash.Transparency = 0.2
+        Tween(Flash, FLOOR_TIME, { Size: DiscSize(FLOOR_RADIUS * 0.6 * Size, 0.14), Transparency: 1 }, Enum.EasingStyle.Quart)
+        Debris:AddItem(Flash, FLOOR_TIME + 0.1)
+        ShakeNear(Ground, 120, 5, 16, 0.05, 0.35, Vector3.new(0.15, 0.3, 0.15), Vector3.new(0.5, 0.5, 1))
+    }
+    const Streak = (At: CFrame) => {
+        const Long = Rng:NextNumber(6, 14) * Size
+        const Spot = At * CFrame.new(Rng:NextNumber(-7, 7) * Size, -Foot + FLOOR_LIFT + 0.12, Rng:NextNumber(-10, 4) * Size)
+        const Line = MakePart(Vector3.new(0.25 * Size, 0.06, Long), Spot, DEEP)
+        Line.Transparency = 0.2
+        Tween(Line, 0.25, { Transparency: 1, CFrame: Spot * CFrame.new(0, 0, Long * 0.6), Size: Vector3.new(0.05, 0.06, Long * 1.5) })
+        Debris:AddItem(Line, 0.35)
+    }
+
+    -- A thin line of air by him, along the way he goes
+    const Wind = (Position: Vector3, Way: Vector3) => {
+        const Round = Rng:NextNumber(0, math.pi * 2)
+        const Out = Rng:NextNumber(2.5, 7) * Size
+        const Long = Rng:NextNumber(5, 12) * Size
+        const Spot = CFrame.lookAt(Position, Position + Way) * CFrame.new(math.cos(Round) * Out, math.max(math.sin(Round) * Out, -Foot * 0.7), Rng:NextNumber(-6, 4) * Size)
+        const Line = MakePart(Vector3.new(0.07, 0.07, Long), Spot, WHITE)
+        Line.Transparency = 0.35
+        Tween(Line, 0.18, { Transparency: 1, CFrame: Spot * CFrame.new(0, 0, Long), Size: Vector3.new(0.02, 0.02, Long * 1.4) })
+        Debris:AddItem(Line, 0.25)
+    }
+    const Bar = (GroundY: number, Position: Vector3) => {
+        const Side = (Rng:NextNumber() < 0.5 ? -1 : 1) * Rng:NextNumber(12, 26) * Size
+        const Tall = Rng:NextNumber(2, 13) * Size
+        const Lift = Rng:NextNumber() < 0.4 ? Rng:NextNumber(2, 7) * Size : 0
+        const Base = Vector3.new(Position.X, GroundY + Lift + Tall / 2, Position.Z)
+        -- Leant back, as the video's are by their speed
+        const Spot = CFrame.lookAt(Base, Base + Path.Way) * CFrame.new(Side, 0, -Rng:NextNumber(20, 40) * Size) * CFrame.Angles(math.rad(22), 0, 0)
+        const Made = MakePart(Vector3.new(0.4, Tall, 2) * Size, Spot, BAR_COLOR)
+        Made.Transparency = 0.25
+        Tween(Made, BAR_TIME, { CFrame: Spot + Path.Way * -55 * Size, Transparency: 0.6 }, Enum.EasingStyle.Linear)
+        Debris:AddItem(Made, BAR_TIME)
+    }
+
+    let Connection: RBXScriptConnection | nil = nil
+    const Finish = () => {
+        Shown[Id] = nil
+        Connection?:Disconnect()
+        -- The cut itself is seen with the greatsword still lit
+        task.delay(CUT_GLOW, Darken)
+        Slab?.Remove()
+        Scratch?.Stop()
+        if(Floor) Fade(Floor, FLOOR_FADE)
+    }
+    Shown[Id] = { Root: Root, Finish: Finish }
+
+    const Step = () => {
+        const Time = math.max(Now(), 0)
+        if(Root.Parent == nil or Time > Times.End + GRACE) {
+            Finish()
+            return
+        }
+        const At = TakedownAt(Path, Times, math.min(Time, Times.End))
+        Root.CFrame = At
+        if(Time >= Times.Launch and not Launched) {
+            Launched = true
+            if(Own) PunchFov(FLIGHT_FOV, FLIGHT_FOV_TIME)
+            if(Drawn) Disc(CFrame.new(At.Position), PURPLE)
+        }
+        if(not Drawn) return
+        const Moved = At.Position - Last
+        Last = At.Position
+        const GroundY = At.Position.Y - Foot + FLOOR_LIFT
+        if(Time >= STAB_AT and not Floor) Spread()
+        if(Time >= DASH_AT and not Dashed) {
+            Dashed = true
+            if(Floor) Tween(Floor, math.max(Times.Land - DASH_AT, 0.1), { Color: PALEST })
+            Ring(At.Position, Path.Way, 3 * Size, 20 * Size, 1, 0.3, WHITE, 0.3)
+            ShakeNear(At.Position, 80, 4, 18, 0.03, 0.3, Vector3.new(0.15, 0.2, 0.15), Vector3.new(0.5, 0.5, 1))
+            if(Own) PunchFov(DASH_FOV, DASH_FOV_TIME)
+        }
+        const Dashing = Time >= DASH_AT and Time < Times.DashEnd
+        if(Dashing) Scratch?.Step(GroundY + 0.1, Path.Way)
+        if(Dashing and Time >= NextShaft) {
+            NextShaft = Time + SHAFT_EVERY
+            const Side = (Rng:NextNumber() < 0.5 ? -1 : 1) * Rng:NextNumber(6, 24) * Size
+            Shaft((At * CFrame.new(Side, -Foot + FLOOR_LIFT, -Rng:NextNumber(8, 40) * Size)).Position, Size, Rng)
+        }
+        if(Time >= NextBar and Time < Times.Apex) {
+            NextBar = Time + BAR_EVERY
+            Bar(Time < Times.DashEnd ? GroundY : Path.Dash[Path.Dash.length].Y - Foot, At.Position)
+        }
+        const Flying = Time >= Times.Launch and Time < Times.End
+        if((Dashing or Flying) and Moved.Magnitude > 0.05) {
+            if(Time >= NextWind) {
+                NextWind = Time + WIND_EVERY
+                Wind(At.Position, Moved.Unit)
+            }
+            if(Time >= NextGhost) {
+                NextGhost = Time + GHOST_EVERY
+                BodyTrail(Character, PURPLE, 0.6)
+            }
+        }
+        if(Time >= NextStreak and Time < Times.DashEnd) {
+            NextStreak = Time + STREAK_EVERY
+            Streak(At)
+        }
+        Slab?.Step(Time)
+    }
+    Connection = RunService.RenderStepped:Connect(Step)
+    Step()
+}
+
+-- He is left at Rest, having cut Victim, if any
+export function StopTakedown(Id: number, Rest: CFrame, Victim: Model | nil) {
+    const Running = Shown[Id]
+    if(Running) {
+        if(Running.Root.Parent ~= nil) Running.Root.CFrame = Rest
+        Running.Finish()
+    }
+    if(Victim) ColorHit(Victim, PURPLE)
+}

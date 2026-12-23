@@ -1,7 +1,7 @@
 import { z } from "zod"
-import { GetPhases, PhaseOf } from "./ClassConfig"
+import { GetPhases, PhaseOf, ClassConfigs, Configs } from "./ClassConfig"
 import { PlayerSchema } from "../State/CombatState"
-import { ClassConfigs, Configs } from "./ClassConfig"
+import { Clamp01 } from "../Common/Math"
 
 export type ConfigsType = typeof Configs
 export type ConfiguredClass = keyof ConfigsType
@@ -12,7 +12,7 @@ export const MAX_ULT = 100
 -- How full a bar is, 0 to 1
 export function Ratio(Value: number, Max: number): number {
     if(Max <= 0) return 0
-    return math.clamp(Value / Max, 0, 1)
+    return Clamp01(Value / Max)
 }
 
 -- When a skill was last put on cooldown and when it is ready again, in GetServerTimeNow, which
@@ -152,6 +152,14 @@ export type KnockbackInfo = {
     -- divided by N (1 never slows it). It stops below 9 studs a second, but not before 1.5 s
     -- from launch, as the original does for every knockback
     SlideDivide: number,
+    -- Lands as the original's flight does: its feet meeting the ground don't end it, only its
+    -- centre coming down to it (it is shown skimming along the ground meanwhile), and it slides
+    -- off at the speed it had across the ground. Left out, it lands as its feet do, sliding off at
+    -- LAND_SLIDE_SPEED at least. Every flight logged in observed/ lands this way, whatever the class
+    CentreLanding?: boolean,
+    -- With CentreLanding, the least it slides off at (studs a second): for the few whose slide was
+    -- measured faster than they came down (Sans's)
+    LandSpeed?: number,
     -- The colour of the burst where it launches (the original's KB effect): white when left out
     Color?: Color3,
     -- The way (across the ground) it is carried as it gets up, in place of the way it was

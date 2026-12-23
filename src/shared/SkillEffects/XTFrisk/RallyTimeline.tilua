@@ -1,4 +1,5 @@
 import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { EaseName, Eased, TurnOf } from "./RewriteTimeline"
 
 -- XTFrisk's Rally (Overwrite2, ABR's own, the user's), shared by the server (server/Skills/XTFrisk/
 -- Rally), which holds both, hits and throws, and every client (RallyEffect), which shows it with
@@ -326,13 +327,6 @@ const FLYING_KICK: Blow = {
 
 -- Tracks ------------------------------------------------------------------------------------------
 
-type EaseName = "In" | "Out" | "Smooth" | "Linear"
-function Eased(Alpha: number, Ease: EaseName): number {
-    if(Ease == "In") return Alpha * Alpha * Alpha
-    if(Ease == "Out") return EaseOut(Alpha)
-    if(Ease == "Smooth") return Smooth(Alpha)
-    return Alpha
-}
 
 -- A moment of his track or the friend's, T from the press, eased into from the one before by Ease,
 -- Arc studs over the straight way there. Grip: how the friend holds the target: X how far from its
@@ -368,10 +362,6 @@ function Sample(Track: Key[], T: number): Sampled {
         From = To
     }
     return From
-}
-
-function TurnOf(Turn: Vector3): CFrame {
-    return CFrame.Angles(0, math.rad(Turn.Y), 0) * CFrame.Angles(math.rad(Turn.X), 0, 0) * CFrame.Angles(0, 0, math.rad(Turn.Z))
 }
 
 -- He faces his friend, to his right; the friend and the target face him

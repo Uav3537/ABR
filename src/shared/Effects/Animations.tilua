@@ -1,5 +1,5 @@
 import { InstanceMap } from "../Common/InstanceMap"
-import { PlayOver } from "../Common/AnimationBlend"
+import { PlayOver, Beside } from "../Common/AnimationBlend"
 
 -- The animations the server decides (a skill's, being hurt, dodging, a knockback's), played by
 -- each client itself on whichever character it is told (server/Core/Animation), from when the
@@ -79,7 +79,7 @@ function GetTrack(Character: Model, Animator: Animator, Anim: Animation): Animat
         Tracks[Animator] = Loaded
         -- Every copy that comes in after, from the first time this client plays one on it
         if(TakesCopies(Character)) {
-            Animator.AnimationPlayed:Connect(function(Track: AnimationTrack) {
+            Animator.AnimationPlayed:Connect((Track: AnimationTrack) => {
                 if(IsCopy(Animator, Track)) Track:Stop(0)
             })
         }
@@ -96,7 +96,7 @@ function GetTrack(Character: Model, Animator: Animator, Anim: Animation): Animat
 -- where the others have got to
 function SkipTo(Track: AnimationTrack, Elapsed: number) {
     if(Elapsed <= 0) return
-    task.spawn(function() {
+    task.spawn(() => {
         const From = os.clock()
         while(Track.Length <= 0 and Track.IsPlaying and os.clock() - From < LOAD_WAIT) task.wait()
         if(not Track.IsPlaying or Track.Length <= 0) return
@@ -105,7 +105,7 @@ function SkipTo(Track: AnimationTrack, Elapsed: number) {
     })
 }
 
-export function PlayAnimation(Character: Model, Anim: Animation, Priority: Enum.AnimationPriority, Fade: number, Mode: AnimationMode, Start: AnimationStart, StartedAt: number, Speed: number = 1) {
+export function PlayAnimation(Character: Model, Anim: Animation, Priority: Enum.AnimationPriority, Fade: number, Mode: AnimationMode, Start: AnimationStart, StartedAt: number, Speed: number = 1, Alongside: boolean = false) {
     const Animator = GetAnimator(Character)
     if(not Animator) return
     const Ids = Directed[Animator] ?? {}
@@ -122,7 +122,10 @@ export function PlayAnimation(Character: Model, Anim: Animation, Priority: Enum.
     Track:AdjustSpeed(Speed)
     if(Start ~= "Continue" or not Playing) {
         -- Over whatever else of its priority plays on it, as the original's blending has it
-        PlayOver(Animator, Track, Fade, 1, Speed)
+        -- Alongside: neither takes the others' weight nor loses its own to them (AnimationBlend's Beside)
+        Beside[Track] = Alongside or nil
+        if(Alongside) Track:Play(Fade, 1, Speed)
+        else PlayOver(Animator, Track, Fade, 1, Speed)
         SkipTo(Track, workspace:GetServerTimeNow() - StartedAt)
     }
     if(Mode == "None") Watched[Track] = nil
@@ -167,7 +170,7 @@ function LingerAt(Track: AnimationTrack, Delta: number): number {
     return Track.Length - math.min(Track.Length / 2, math.max(Delta * math.abs(Track.Speed) * 2, 0.01))
 }
 
-RunService.Heartbeat:Connect(function(Delta: number) {
+RunService.Heartbeat:Connect((Delta: number) => {
     for(const [Track, Watch] of pairs(Watched)) {
         -- Ending: stopped already, fading out on its last pose. Kept there until it is gone, as
         -- a track that runs to its end would snap back to the standing pose

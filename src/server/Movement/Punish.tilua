@@ -68,7 +68,7 @@ KickOnly["Noclip"] = true
 -- Once caught, the player is on the way out: the ban is asked for once
 const Punished: { [Player]: boolean } = {}
 
-Players.PlayerRemoving:Connect(function(Player) {
+Players.PlayerRemoving:Connect((Player) => {
     Punished[Player] = nil
 })
 
@@ -90,7 +90,7 @@ export function Punish(Player: Player, Type: AntiCheatType, Detail?: string) {
         return
     }
     -- Asking a group's ranks yields, so the creator check and what follows it are off the caller
-    task.spawn(function() {
+    task.spawn(() => {
         if(IsCreator(Player)) {
             if(Player.Parent) Player:Kick(`[AntiCheat ${Entry.Code}] ${Message}`)
             return
@@ -99,7 +99,7 @@ export function Punish(Player: Player, Type: AntiCheatType, Detail?: string) {
             if(Player.Parent) Player:Kick(Shown)
             return
         }
-        const Result = pcall(function() {
+        const Result = pcall(() => {
             Players:BanAsync({
                 UserIds: [Player.UserId],
                 Duration: -1,

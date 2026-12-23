@@ -78,11 +78,11 @@ export function TargetSpot(Roll: number): Vector3 {
 
 -- Poses ----------------------------------------------------------------------------------------
 
-type PoseSpec = { RA?: Vector3, LA?: Vector3, RL?: Vector3, LL?: Vector3, H?: Vector3, K?: number, Hips?: Vector3 }
+export type PoseSpec = { RA?: Vector3, LA?: Vector3, RL?: Vector3, LL?: Vector3, H?: Vector3, K?: number, Hips?: Vector3 }
 const V = Vector3.new
 -- K: how far both blades are turned from pointing forward to pointing on from the arm (90: all the
 -- way). Hips: both legs' tops moved, to crouch on R6's straight legs
-function MakePose(Spec: PoseSpec): RewriteJoints {
+export function MakePose(Spec: PoseSpec): RewriteJoints {
     const Joint = (Turn: Vector3 | nil, Move: Vector3 | nil = nil): RewriteJoint => ({ Turn: Turn ?? Vector3.zero, Move: Move ?? Vector3.zero })
     const Blade = V(-(Spec.K ?? 0), 0, 0)
     return {
@@ -125,8 +125,8 @@ const GUT = MakePose({ RA: V(78, 0, 18), LA: V(88, 0, -18), RL: V(38, 0, 8), LL:
 
 -- Moves ----------------------------------------------------------------------------------------
 
-type EaseName = "In" | "Out" | "Smooth" | "Linear"
-function Eased(Alpha: number, Ease: EaseName): number {
+export type EaseName = "In" | "Out" | "Smooth" | "Linear"
+export function Eased(Alpha: number, Ease: EaseName): number {
     if(Ease == "In") return Alpha * Alpha * Alpha
     if(Ease == "Out") return EaseOut(Alpha)
     if(Ease == "Smooth") return Smooth(Alpha)
@@ -136,10 +136,10 @@ function Eased(Alpha: number, Ease: EaseName): number {
 -- A pose of a move at T, eased into from the one before by Ease. At: from the target's spot, +Z
 -- the side he comes from; Turn: degrees, X his lean (- forward), Y his turn (+ to his left), Z his
 -- tilt; more than a whole turn is a flip or a spin
-type Key = { T: number, At: Vector3, Turn: Vector3, Pose: RewriteJoints, Ease: EaseName }
-type Move = { At: Vector3, Turn: Vector3, Pose: RewriteJoints }
+export type Key = { T: number, At: Vector3, Turn: Vector3, Pose: RewriteJoints, Ease: EaseName }
+export type Move = { At: Vector3, Turn: Vector3, Pose: RewriteJoints }
 
-function SampleKeys(Keys: Key[], T: number): Move {
+export function SampleKeys(Keys: Key[], T: number): Move {
     let From = Keys[1]
     if(T <= From.T) return From
     for(const To of Keys) {
@@ -152,7 +152,7 @@ function SampleKeys(Keys: Key[], T: number): Move {
     return From
 }
 
-function TurnOf(Turn: Vector3): CFrame {
+export function TurnOf(Turn: Vector3): CFrame {
     return CFrame.Angles(0, math.rad(Turn.Y), 0) * CFrame.Angles(math.rad(Turn.X), 0, 0) * CFrame.Angles(0, 0, math.rad(Turn.Z))
 }
 

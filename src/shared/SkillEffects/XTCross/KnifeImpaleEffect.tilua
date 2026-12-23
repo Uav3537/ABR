@@ -1,0 +1,101 @@
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { CARRY_TIME, CarriedAt } from "./KnifeImpaleTimeline"
+
+-- X-Event's KnifeImpale on every client: the one caught carried on his greatsword's blade, and, for that one
+-- alone, the red and white X's all over their screen, as the original's ParticleLibrary "X". The rest is
+-- the server's (server/Skills/XTCross/KnifeImpale)
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- The server calls the carry off as it ends (SkillCancel). Never told, it stops this long after by itself
+const CARRY_SPARE = 1
+-- How they hang on the blade, the original's Weld C0 as it is: their head along the blade's X, facing him
+const ON_BLADE = CFrame.fromMatrix(Vector3.zero, Vector3.yAxis, Vector3.xAxis)
+
+-- From: his root as he caught them. Size: his scale over his own
+export function PlayImpaleCarry(Id: number, StartedAt: number, Caster: Model, Victim: Model, From: CFrame, Size: number) {
+    const Root = Victim:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    let Connection: RBXScriptConnection | nil = nil
+    const Stop = () => {
+        Connection?:Disconnect()
+        ClearCancel(Id)
+    }
+    OnCancel(Id, Stop)
+    -- RenderStepped comes before this frame's animations step, so the blade is read where it is drawn
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        if(Root.Parent == nil or Time > CARRY_TIME + CARRY_SPARE) {
+            Stop()
+            return
+        }
+        const Blade = Caster:FindFirstChild("Knife")?:FindFirstChild("Blade")
+        Root.CFrame = Blade and Blade:IsA("BasePart") ? Blade.CFrame * ON_BLADE : CarriedAt(From, Size, Time)
+    })
+}
+
+-- The original's: every EVERY from 0 to SCREEN_TIME, RATE more, each gone within a tenth of a second
+const SCREEN_TIME = 6
+const EVERY = 0.05
+const RATE = 15
+const LIFE = [0.05, 0.1]
+-- Shares of the screen: a rectangle's width and height, and an X's side, of its height
+const WIDTH = [0.075, 0.35]
+const HEIGHT = [0.05, 0.2]
+const SIDE = [0.05, 0.2]
+const X_IMAGE = "rbxassetid://11256222295"
+const COLORS = [Color3.fromRGB(255, 0, 0), Color3.new(1, 1, 1)]
+
+const Rng = Random.new()
+let ScreenId = 0
+
+function Piece(): GuiObject {
+    const View = workspace.CurrentCamera.ViewportSize
+    const Color = COLORS[Rng:NextInteger(1, 2)]
+    let Made: GuiObject
+    if(Rng:NextInteger(1, 2) == 1) {
+        const Box = Instance.new("Frame")
+        Box.BorderSizePixel = 0
+        Box.BackgroundColor3 = Color
+        Box.Size = UDim2.fromOffset(Rng:NextNumber(WIDTH[1], WIDTH[2]) * View.X, Rng:NextNumber(HEIGHT[1], HEIGHT[2]) * View.Y)
+        Made = Box
+    } else {
+        const Cross = Instance.new("ImageLabel")
+        const Side = Rng:NextNumber(SIDE[1], SIDE[2]) * View.Y
+        Cross.Image = X_IMAGE
+        Cross.ImageColor3 = Color
+        Cross.BackgroundTransparency = 1
+        Cross.Size = UDim2.fromOffset(Side, Side)
+        Made = Cross
+    }
+    Made.AnchorPoint = Vector2.new(0.5, 0.5)
+    Made.Position = UDim2.fromScale(Rng:NextNumber(0, 1), Rng:NextNumber(0, 1))
+    return Made
+}
+
+-- This client's own character was caught. Caught again meanwhile, it starts over; dead, it goes with the
+-- character (ResetOnSpawn)
+export function PlayImpaleScreen() {
+    const PlayerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if(not PlayerGui) return
+    ScreenId += 1
+    const Own = ScreenId
+    const Gui = Instance.new("ScreenGui")
+    Gui.Name = "ImpaleScreen"
+    Gui.IgnoreGuiInset = true
+    Gui.ResetOnSpawn = true
+    Gui.Parent = PlayerGui
+    task.spawn(() => {
+        for(_ = 0, SCREEN_TIME, EVERY) {
+            if(ScreenId ~= Own or Gui.Parent == nil) break
+            for(_ = 1, RATE) {
+                const Made = Piece()
+                Made.Parent = Gui
+                task.delay(Rng:NextNumber(LIFE[1], LIFE[2]), () => Made:Destroy())
+            }
+            task.wait(EVERY)
+        }
+        Gui:Destroy()
+    })
+}

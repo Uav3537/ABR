@@ -1,0 +1,149 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { CUT_TIME, HeldAt } from "../../../shared/SkillEffects/XTCross/KnifeSlashTimeline"
+import { BlockUnbreakable } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { FootDepth, IsKnockedBack, Knockback } from "../../Combat/Knockback"
+import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Warn } from "../../Combat/Warn"
+import { IsDead } from "../../Core/Entity"
+import { GroundHeight, HoldBody } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { DashToOne, FlatFacing, HoldBefore } from "../XTFrisk/Catch"
+import { PutCaughtHeart } from "../Sans/TeleHeart"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+import { OWN_SCALE } from "./Scale"
+
+-- X-Event's KnifeSlash (Knives page's second skill), as the original's, seen live 2026-12-23
+-- (observed/XTCross/Knives2). Warned of over his head, he stands WINDUP, then dashes the way he faces,
+-- as XTFrisk's Run does:
+--   reached no one, he is left open MISS_RECOVER;
+--   the one reached is taken out of any knockback, stunned and held before him for a short cutscene, and
+--   as it ends hit once and sent flying.
+-- Past a block, and one with Dodge left is caught and sent flying all the same, the hit coming off
+-- their Dodge. Hit meanwhile, it is all called off, the cutscene too, but the one he caught stays stunned
+-- for what was left of it (the user's word)
+
+const RunService = game:GetService("RunService")
+
+const WINDUP = 0.75
+const MISS_RECOVER = 0.8
+-- The one reached is put this far before him, facing him
+const HOLD_AT = 4
+const LINE = "I AM THE X-EVENT!"
+
+-- Seen: 4.32 on the 150 Defense dummy at his Attack 65
+const HIT: DamageInfo = { Damage: 4.32 * 150 / 65, KR: false, BreakBlock: false, IgnoreBlock: true }
+-- The original's Vel, 4 studs a frame, "Linear" for 0.25 to 0.29 s, then State 1.03
+const THROW: KnockbackInfo = { Strength: 240, AirTime: 0.27, SlideDivide: 1.03, CentreLanding: true }
+
+export function KnifeSlash(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = XTCrossAnimation(Phase, "Knives", "KnifeSlash")
+    const DashAnim = XTCrossAnimation(Phase, "Knives", "KnifeSlashDash")
+    const HitAnim = XTCrossAnimation(Phase, "Knives", "KnifeSlashHit")
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const Finish = (Whole: boolean) => {
+        if(DashAnim) StopAnimations(Character, [DashAnim], 0.1)
+        -- Whole, the strike's plays on to its own end
+        if(not Whole) {
+            if(Anim) StopAnimations(Character, [Anim], 0.1)
+            if(HitAnim) StopAnimations(Character, [HitAnim], 0.1)
+        }
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    const Warning = Warn(Character, WINDUP)
+    if(not WaitUnlessInterrupted(WINDUP, Watch) or Gone()) {
+        Warning.Cancel()
+        Finish(false)
+        return
+    }
+
+    const Way = FlatFacing(Root)
+    if(DashAnim) PlayAnimation(Character, DashAnim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    const Dash = DashToOne(Context, Root, Way, Size, Watch)
+    if(Watch.Interrupted() or Gone()) {
+        Finish(false)
+        return
+    }
+
+    const Victim = Dash.Reached
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or BlockUnbreakable(Victim)) {
+        if(DashAnim) StopAnimations(Character, [DashAnim], 0.1)
+        WaitUnlessInterrupted(MISS_RECOVER, Watch)
+        Finish(false)
+        return
+    }
+
+    -- He is held where the step put him, on the ground there rather than in it
+    let At = Dash.At
+    const HeldCaster = HoldBody(Character, Root)
+    Watch.OnInterrupt(HeldCaster.Release)
+    const Ground = GroundHeight(At)
+    if(Ground ~= nil) At = Vector3.new(At.X, math.max(At.Y, Ground + FootDepth(Character, Root)), At.Z)
+    Root.CFrame = CFrame.lookAt(At, At + Way)
+    const ReleaseVictim = HoldBefore(Root, Way, HOLD_AT * Size, Victim, VictimRoot)
+    -- Beside HoldBefore's, which goes as he is hit: this one stays on them
+    Stun(Victim, CUT_TIME)
+    const RemoveHeart = PutCaughtHeart(Victim, VictimRoot)
+    const SnapSound = XTCrossSound(Phase, "Knives", "KnifeSlashSnap")
+    const Snap = () => {
+        if(SnapSound and VictimRoot.Parent ~= nil) PlaySound(SnapSound, VictimRoot)
+    }
+
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    const HeldFrom = VictimRoot.CFrame
+    if(DashAnim) StopAnimations(Character, [DashAnim], 0.1)
+    if(HitAnim) PlayAnimation(Character, HitAnim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    FireAll("KnifeSlashCutscene", Id, StartedAt, Character, Victim, Root.CFrame, HeldFrom, Size)
+    FireAll("KnifeSlamGlow", Character, true)
+    FireAll("XTCrossSay", Character, LINE, XTCrossSound(Phase, "Knives", "Say"))
+    Snap()
+
+    -- Someone else's knockback takes them away: there is no one left to hit
+    const Lost = () => Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim) or IsKnockedBack(Victim)
+    let Whole = true
+    while(true) {
+        Whole = not Watch.Interrupted() and not Gone() and not Lost()
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        if(not Whole or Time >= CUT_TIME) break
+        VictimRoot.CFrame = HeldAt(HeldFrom, Size, Time)
+        RunService.Heartbeat:Wait()
+    }
+
+    RemoveHeart()
+    ReleaseVictim()
+    HeldCaster.Release()
+    if(Character.Parent ~= nil) FireAll("KnifeSlamGlow", Character, false)
+    if(not Whole) {
+        CancelEffect(Id)
+        Finish(false)
+        return
+    }
+    Snap()
+    const Result = Damage(Character, Victim, HIT)
+    if(not Result.Blocked) {
+        const HitSound = XTCrossSound(Phase, "Knives", "LmbHit")
+        -- A miss is not heard as a hit
+        if(HitSound and not Result.Dodged) PlaySound(HitSound, VictimRoot)
+        Knockback(Victim, Way.X, 0, Way.Z, THROW)
+    }
+    Finish(true)
+}

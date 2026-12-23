@@ -1,0 +1,22 @@
+-- X-Event's Corruption (server/Skills/XTCross/Corruption), as the original's, seen live 2026-12-23
+-- (observed/XTCross/Corruption): what the server times and places its bones by, and every client draws the
+-- friend by (CorruptionEffect). Seconds are from the press, places from the caster's root facing the way he
+-- does (X right, Y up, Z back), at his own scale
+
+export const CorruptionTimeline = {
+    -- His friend comes in up in the air on his right, and drops to the ground
+    FriendAt: [18, 7.95, 3],
+    -- As the workspace's own gravity pulled the original's
+    Gravity: 196.2,
+    -- Its animation's speed (the original's Cross.Point, BoneBarrage's), and when it is gone
+    FriendSpeed: 0.75,
+    FriendGone: 2.71,
+    -- The glitch on its head as it comes in
+    GlitchTime: 0.1,
+}
+
+-- How high the friend's root is Time in, from Top down to Ground
+export function FriendHeight(Top: number, Ground: number, Time: number): number {
+    const Fallen = math.max(Time, 0)
+    return math.max(Top - CorruptionTimeline.Gravity / 2 * Fallen * Fallen, math.min(Ground, Top))
+}

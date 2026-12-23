@@ -1,4 +1,4 @@
-import { BONE_EVERY, BONE_LENGTH, BEHIND, CEILING, BlasterFace, CageRange, CaughtCFrame, CaughtLayout, FLOOR_TOP, LINE, SIDE, StabBone, StabPose, TYPE_TIME, TeleCounterTimes as Times } from "./TeleCounterTimeline"
+import { BONE_EVERY, BONE_LENGTH, CEILING, BlasterFace, CageRange, CaughtCFrame, CaughtLayout, CrackJolt, FLOOR_TOP, LINE, SIDE, StabBone, StabClock, TYPE_TIME, TeleCounterTimes as Times } from "./TeleCounterTimeline"
 import type { CaughtPath } from "./TeleCounterTimeline"
 import { Disc } from "../../Effects/EffectParts"
 import { PlayKnockbackEffect } from "../../Effects/KnockbackEffect"
@@ -9,7 +9,7 @@ import { BASE_FOV } from "../../Camera/Fov"
 import { StartShake, StopShake } from "../../Camera/CameraShaker"
 import type { Shake as CameraShake } from "../../Camera/CameraShaker"
 import { ClassFolder, Assets } from "../../Common/AssetFolders"
-import { Clamp01, Smooth } from "../../Common/Math"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 
 -- Sans's Telekinesis counter (Telekinesis2) as each client sees it, after Sans_Counter.mp4. The
 -- server puts the caster behind the one caught, holds and moves the one caught, deals the hits
@@ -17,22 +17,24 @@ import { Clamp01, Smooth } from "../../Common/Math"
 -- afterimages as it slips round behind the one caught, the one caught moving smoothly along its
 -- path (CaughtCFrame, as the server moves it) with a trail and speed lines while it is thrown
 -- about, the floor and ceiling of bones (Staticbone) thrusting out, a burst at each bounce, and the
--- sharp bone (a spike made here) it is run through on, there at once.
+-- sharp bone (a spike made here) it is run through on, its body folding over it and then hanging
+-- limp, the bone shattering and it blown back in the Blaster's beam.
 -- The caster and the one caught alone also get, as every cutscene (shared/Effects/Cutscene): the
 -- letterbox bars, a red flash as it is caught, the line typed out in the bottom bar, the world
--- blacked out round the cage, white flashes, and the camera's shots
+-- blacked out round it all to the end, its soul cracking, white flashes, and the camera's shots
 
 const Players = game:GetService("Players")
 const RunService = game:GetService("RunService")
 const TweenService = game:GetService("TweenService")
 const Debris = game:GetService("Debris")
 
-const BonesFolder = Assets:WaitForChild("Models"):WaitForChild("Sans"):WaitForChild("Bones")
+const SansModels = Assets:WaitForChild("Models"):WaitForChild("Sans")
+const BonesFolder = SansModels:WaitForChild("Bones")
 const ChatSound = ClassFolder("Sounds", "Sans"):FindFirstChild("Chat") as Sound | nil
 
 -- The soul's blue, for the trail and the bursts as the one caught is thrown about
 const SOUL_BLUE = Color3.fromRGB(0, 60, 255)
--- Run through, slowed: the world red behind, it, the bone and the burst black
+-- Run through, held a moment: the world red behind, it and the bone black
 const STAB_RED = Color3.fromRGB(215, 0, 0)
 const SILHOUETTE = Color3.new(0, 0, 0)
 -- The flash as the swing is caught: the counter's red
@@ -46,32 +48,30 @@ const CAMERA_FOLLOW = 0.2
 -- How far off to the side the camera watches the cage from, following the one caught along it
 -- (at scale 1)
 const CAGE_VIEW = 26
--- How far beside it the camera is once it is run through: the whole bone, then close
-const STAB_VIEW = 16
-const CLOSE_VIEW = 6
--- How far behind the Blaster the camera is as it comes and charges
-const BLASTER_VIEW = 9
--- The view while it is driven on: PUSH_FOV wider at once, PUSH_FOV_RAMP more by the bone; the
--- white for the bone coming up STAB_FLASH_IN before it
+-- How far beside it the camera is as it is run through, and drawn back to, the bone seen whole
+const STAB_VIEW = 10
+const STAB_VIEW_FAR = 13
+-- How long the beam is seen from afar before the camera is on the one in it
+const FIRE_WIDE = 0.65
+-- The view while it is driven on: PUSH_FOV wider at once, PUSH_FOV_RAMP more by the bone
 const PUSH_FOV = 8
 const PUSH_FOV_RAMP = 10
-const STAB_FLASH_IN = 0.06
--- The black round the cage (Times.BlackStart to BlackEnd, for the viewers): a box of black neon,
+-- The black round the cage (from Times.BlackStart on, for the viewers): a box of black neon,
 -- its floor BLACK_FLOOR over the ground, reaching BLACK_MARGIN past the cage's ends, behind it and
 -- past the camera, and BLACK_OVER over its ceiling (at scale 1)
 const BLACK_FLOOR = 0.05
 const BLACK_MARGIN = 20
 const BLACK_OVER = 30
 
--- The sharp bone (at scale 1): its shaft's thickness, and its point's length and how much wider
--- than the shaft its base is (a cone, Assets.Models.Effects.Cone, its tip at its +Y end, its
--- base flat, sunk POINT_SINK of its length into the shaft's end so no seam shows); the knobs at
--- its far end
-const SPIKE_THICK = 1.3
-const SPIKE_POINT = 11
-const POINT_WIDE = 1.25
-const POINT_SINK = 0.35
-const SPIKE_COLOR = Color3.fromRGB(255, 255, 255)
+-- The sharp bone (at scale 1): its shaft's thickness, and its point's length (a cone, Assets.Models.
+-- Effects.Cone, its tip at its +Y end, its base as wide as the shaft, so no step shows)
+const SPIKE_THICK = 1.1
+const SPIKE_POINT = 17
+-- In the beam it breaks into SHARDS pieces, blown along the beam SHARD_FLY studs over SHARD_LIFE
+const SHARDS = 16
+const SHARD_FLY = 55
+const SHARD_LIFE = 0.55
+const SPIKE_COLOR = Color3.new(1, 1, 1)
 const SpikeMesh = Assets:WaitForChild("Models"):WaitForChild("Effects"):FindFirstChild("Cone") as BasePart | nil
 
 -- The caster's afterimages as it slips round behind: DODGE_GHOSTS of them, from where it was to
@@ -95,21 +95,60 @@ const STREAM_LIFE = 0.22
 const STREAM_BACK = 30
 const GHOST_EVERY = 0.05
 const GHOST_TRANSPARENCY = 0.55
--- Run through: STAB_RAYS rays of light bursting out of where it is run through, STAB_RAY_LENGTH
--- long, over STAB_RAY_LIFE (at scale 1)
-const STAB_RAYS = 14
-const STAB_RAY_LENGTH = 9
-const STAB_RAY_LIFE = 0.9
+-- Run through: STAB_RAYS splinters of light bursting out of its front along the bone, up to
+-- STAB_RAY_LENGTH long, over STAB_RAY_LIFE (at scale 1)
+const STAB_RAYS = 16
+const STAB_RAY_LENGTH = 8
+const STAB_RAY_LIFE = 0.45
 
--- How each joint is turned as it is run through (radians, about its torso's right: + takes a
--- limb hanging down forward, the head's top back), R6's and R15's names: its arms flung forward
--- along the bone, its legs drawn up, its head bowed
-const STAB_JOINTS: { [string]: number } = {
-    ["Right Shoulder"]: 1.5, ["Left Shoulder"]: 1.5, RightShoulder: 1.5, LeftShoulder: 1.5,
-    ["Right Hip"]: 0.9, ["Left Hip"]: 0.7, RightHip: 0.9, LeftHip: 0.7,
-    RightKnee: -1.1, LeftKnee: -0.9,
-    Neck: -0.3,
+-- How each joint is turned (radians, in its torso's space), R6's and R15's names: first about the
+-- torso's right (+ takes a limb hanging down forward, the head's top back), then outward
+type Turn = [number, number]
+type BodyPose = { [string]: Turn }
+function MakePose(RightArm: Turn, LeftArm: Turn, RightLeg: Turn, LeftLeg: Turn, Knee: number, Neck: number): BodyPose {
+    return {
+        ["Right Shoulder"]: RightArm, RightShoulder: RightArm, ["Left Shoulder"]: LeftArm, LeftShoulder: LeftArm,
+        ["Right Hip"]: RightLeg, RightHip: RightLeg, ["Left Hip"]: LeftLeg, LeftHip: LeftLeg,
+        RightKnee: [Knee, 0], LeftKnee: [Knee * 0.7, 0],
+        Neck: [Neck, 0],
+    }
 }
+-- Driven on, back first: its limbs left trailing the way it came
+const DRAG_POSE = MakePose([1.5, 0.25], [1.25, 0.15], [1.2, 0.08], [0.95, 0.12], -0.4, -0.3)
+-- Struck: bent double over the bone, everything flung out ahead of it
+const FOLD_POSE = MakePose([1.95, 0.35], [1.75, 0.3], [1.55, 0.15], [1.35, 0.1], -0.2, 0.45)
+-- Hung on it, limp, its head bowed
+const HANG_POSE = MakePose([0.3, 0.1], [0.55, 0.12], [0.3, 0.05], [0.6, 0.08], -0.6, -0.65)
+-- In the beam: everything blown out behind it
+const BLOWN_POSE = MakePose([-1.7, 0.6], [-1.35, 0.7], [-0.75, 0.25], [-0.35, 0.3], -0.5, 0.5)
+
+-- How joint Name is turned at time Cut
+function JointTurn(Name: string, Cut: number): Turn {
+    const Since = StabClock(Cut)
+    const Drag = Smooth((Cut - Times.PushStart) / 0.2)
+    const Fold = EaseOut(Since / 0.1)
+    const Hang = Smooth((Since - 0.1) / 0.55)
+    const Crack = CrackJolt(Cut) * 0.45
+    const Beam = math.max(Cut - Times.FireAt, 0)
+    const Blown = 1 - math.exp(-Beam * 9)
+    const Mix = (Part: number): number => {
+        let Value = Lerp(DRAG_POSE[Name][Part] * Drag, FOLD_POSE[Name][Part], Fold)
+        Value = Lerp(Value, HANG_POSE[Name][Part], Hang)
+        Value = Lerp(Value, FOLD_POSE[Name][Part], Crack)
+        return Lerp(Value, BLOWN_POSE[Name][Part], Blown)
+    }
+    -- Fluttering in the beam, each joint by itself
+    const Flutter = math.sin(Beam * 55 + Name.length * 2.1) * 0.14 * Blown
+    return [Mix(1) + Flutter, Mix(2)]
+}
+
+-- Its soul, for its viewers' closer shot (at scale 1): where it is off its root, how much bigger,
+-- and its halves' distance from its middle, whole and cracked, and their tilt then
+const SOUL_OFFSET = Vector3.new(-0.2, 1.1, -2.7)
+const SOUL_SIZE = 1.1
+const SOUL_WHOLE = 0.2
+const SOUL_CRACKED = 0.29
+const SOUL_TILT = 0.12
 
 -- The bones fade at the end over this
 const FADE_TIME = 0.3
@@ -253,8 +292,8 @@ function PlaceRod(Part: BasePart, A: Vector3, B: Vector3, Thick: number) {
 }
 
 -- The sharp bone, made here: its point at Tip, pointing Way, Length long in all, a cone at its
--- point, the shaft, and a bone's two knobs at its far end. Gives back it, and what puts its point
--- at a new tip along Way: its far end left where it is, the shaft stretched to it (it growing)
+-- point and the shaft, its far end never seen. Gives back it, and what puts its point
+-- at a new tip along Way: its far end left where it is, the shaft stretched to it
 function MakeSpike(Tip: Vector3, Way: Vector3, Length: number, Scale: number): [Model, (Tip: Vector3) => void] {
     const Spike = Instance.new("Model")
     Spike.Name = "TeleCounterSpike"
@@ -270,7 +309,7 @@ function MakeSpike(Tip: Vector3, Way: Vector3, Length: number, Scale: number): [
         Made.Color = SPIKE_COLOR
         Made.Transparency = 0
         Made.CastShadow = false
-        Made.Size = Vector3.new(Thick * POINT_WIDE, Point, Thick * POINT_WIDE)
+        Made.Size = Vector3.new(Thick, Point, Thick)
         Made.Parent = Spike
         Cone = Made
     }
@@ -282,21 +321,9 @@ function MakeSpike(Tip: Vector3, Way: Vector3, Length: number, Scale: number): [
             const Middle = At - Way * Point / 2
             Cone.CFrame = CFrame.fromMatrix(Middle, Side, Way)
         }
-        PlaceRod(Shaft, Base, Cone ? At - Way * Point * (1 - POINT_SINK) : At, Thick)
+        PlaceRod(Shaft, Base, Cone ? At - Way * Point * 0.99 : At, Thick)
     }
     PointAt(Tip)
-    -- The knobs, side by side across the far end
-    for(const Sign of [-1, 1]) {
-        const Knob = Instance.new("Part")
-        Ready(Knob)
-        Knob.Shape = Enum.PartType.Ball
-        Knob.Material = Enum.Material.SmoothPlastic
-        Knob.Color = SPIKE_COLOR
-        Knob.CastShadow = false
-        Knob.Size = Vector3.one * Thick * 1.6
-        Knob.CFrame = CFrame.new(Base + Side * Sign * Thick * 0.55)
-        Knob.Parent = Spike
-    }
     return [Spike, PointAt]
 }
 
@@ -380,52 +407,81 @@ function StreamLine(Path: CaughtPath, At: Vector3, Rng: Random) {
     Debris:AddItem(Part, STREAM_LIFE + 0.05)
 }
 
--- Bursting out of where it is run through, as the flash fades, slowed, black on the red (as it
--- and the bone are): rays out every way across the bone, and a ring round the bone
+-- Bursting out of its front as the bone comes through: splinters of light, thrown the way the
+-- bone points, spreading
 function StabBurst(Path: CaughtPath, Rng: Random) {
     const Scale = Path.Scale
     const Forward = Path.Origin.LookVector
-    const At = Path.Pinned
+    const At = Path.Pinned - Forward * 0.6 * Scale
     for(I = 1, STAB_RAYS) {
-        -- Across the bone, every way round it, a little along it too
         const Angle = (I / STAB_RAYS) * math.pi * 2 + Rng:NextNumber(-0.2, 0.2)
-        const Out = (Path.Origin.RightVector * math.cos(Angle) + Vector3.yAxis * math.sin(Angle) - Forward * Rng:NextNumber(-0.4, 0.6)).Unit
-        const Length = STAB_RAY_LENGTH * Scale * Rng:NextNumber(0.6, 1.2)
+        const Out = (Path.Origin.RightVector * math.cos(Angle) + Vector3.yAxis * math.sin(Angle) - Forward * Rng:NextNumber(0.5, 2)).Unit
+        const Length = STAB_RAY_LENGTH * Scale * Rng:NextNumber(0.4, 1)
         const Part = Instance.new("Part")
         Ready(Part)
         Part.Material = Enum.Material.Neon
-        Part.Color = SILHOUETTE
+        Part.Color = Color3.new(1, 1, 1)
         Part.CastShadow = false
-        const Thin = 0.25 * Scale
-        Part.Size = Vector3.new(Thin, Thin, Length * 0.3)
-        const Start = At + Out * 0.8 * Scale
-        Part.CFrame = CFrame.lookAt(Start + Out * Length * 0.15, Start + Out * Length)
+        const Thin = Rng:NextNumber(0.1, 0.24) * Scale
+        Part.Size = Vector3.new(Thin, Thin, Length * 0.5)
+        Part.CFrame = CFrame.lookAt(At + Out * Length * 0.4, At + Out * Length)
         Part.Parent = EffectsFolder
-        const End = Start + Out * Length * 0.75
-        Tween(Part, STAB_RAY_LIFE, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, {
+        const End = At + Out * Length * 1.5
+        Tween(Part, STAB_RAY_LIFE, Enum.EasingStyle.Quart, Enum.EasingDirection.Out, {
             CFrame: CFrame.lookAt(End, End + Out),
-            Size: Vector3.new(Thin * 0.2, Thin * 0.2, Length),
-            Transparency: 1,
+            Size: Vector3.new(0.02, 0.02, Length),
         })
-        Debris:AddItem(Part, STAB_RAY_LIFE + 0.05)
+        Debris:AddItem(Part, STAB_RAY_LIFE)
     }
-    -- A ring round the bone, opening out
-    const Ring = Instance.new("Part")
-    Ready(Ring)
-    Ring.Shape = Enum.PartType.Cylinder
-    Ring.Material = Enum.Material.Neon
-    Ring.Color = SILHOUETTE
-    Ring.CastShadow = false
-    Ring.Size = Vector3.new(0.15 * Scale, 2 * Scale, 2 * Scale)
-    -- A cylinder's flat faces are across its X: X along the bone
-    Ring.CFrame = CFrame.fromMatrix(At, Forward, Vector3.yAxis)
-    Ring.Transparency = 0.2
-    Ring.Parent = EffectsFolder
-    Tween(Ring, STAB_RAY_LIFE, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, {
-        Size: Vector3.new(0.05 * Scale, 14 * Scale, 14 * Scale),
-        Transparency: 1,
-    })
-    Debris:AddItem(Ring, STAB_RAY_LIFE + 0.05)
+}
+
+-- The sharp bone broken in the beam: pieces of it from its tip back, blown along the beam, turning
+function ShatterSpike(Path: CaughtPath, Rng: Random) {
+    const Scale = Path.Scale
+    const Way = BlasterFace(Path).LookVector
+    const [Tip, Point] = StabBone(Path, Times.FireAt)
+    for(I = 1, SHARDS) {
+        const Part = Instance.new("Part")
+        Ready(Part)
+        Part.Material = Enum.Material.SmoothPlastic
+        Part.Color = SPIKE_COLOR
+        Part.CastShadow = false
+        const Thick = SPIKE_THICK * Scale * Rng:NextNumber(0.35, 0.8)
+        Part.Size = Vector3.new(Thick, Thick, Rng:NextNumber(1, 2.6) * Scale)
+        const At = Tip - Point * (I - 0.5) / SHARDS * 26 * Scale
+        Part.CFrame = CFrame.lookAt(At, At + Point)
+        Part.Parent = EffectsFolder
+        const Off = Vector3.new(Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1)) * 11 * Scale
+        const Turned = CFrame.Angles(Rng:NextNumber(-3, 3), Rng:NextNumber(-3, 3), Rng:NextNumber(-3, 3))
+        Tween(Part, SHARD_LIFE, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, {
+            CFrame: CFrame.new(At + Way * SHARD_FLY * Scale * Rng:NextNumber(0.6, 1.2) + Off) * Turned,
+            Size: Part.Size * 0.2,
+        })
+        Debris:AddItem(Part, SHARD_LIFE)
+    }
+}
+
+-- A mesh or union never drawn yet shows some tenths of a second late the first time (seen in
+-- Studio: the bone's point came 0.4 s after the stab). So the point and the heart's halves are in the
+-- world from the start, tiny, at At (inside the one caught)
+function WarmMeshes(At: Vector3): Folder {
+    const Warm = Instance.new("Folder")
+    Warm.Name = "TeleCounterWarm"
+    const Heart = SansModels:FindFirstChild("TeleHeart")
+    for(const Item of [SpikeMesh, Heart?:FindFirstChild("Heart1"), Heart?:FindFirstChild("Heart2")]) {
+        if(not Item or not Item:IsA("BasePart")) continue
+        const Part = Item:Clone()
+        Part:ClearAllChildren()
+        Ready(Part)
+        Part.Size = Vector3.one * 0.05
+        Part.Transparency = 0
+        -- Unseen on the black once the one caught is thrown away from it
+        Part.Color = Color3.new(0, 0, 0)
+        Part.Position = At
+        Part.Parent = Warm
+    }
+    Warm.Parent = EffectsFolder
+    return Warm
 }
 
 -- Ends each counter still playing, by the server's id
@@ -449,22 +505,26 @@ export function PlayTeleCounter(Id: number, StartedAt: number, CasterName: strin
     const Connections: RBXScriptConnection[] = []
     let RemoveTrail: (() => void) | nil = nil
 
-    -- Its arms and legs flung forward as it is run through (STAB_JOINTS): each joint turned from
-    -- as it was by Share of its angle, put back as it ends
-    type Joint = { Motor: Motor6D, C0: CFrame, Angle: number }
+    -- Its body's pose from when it is driven on (JointTurn), put back as it ends
+    type Joint = { Motor: Motor6D, C0: CFrame }
     const Joints: Joint[] = []
     if(Target) {
         for(const [_, Item] of ipairs(Target:GetDescendants())) {
-            if(not Item:IsA("Motor6D")) continue
-            const Angle = STAB_JOINTS[Item.Name]
-            if(Angle ~= nil) Joints:push({ Motor: Item, C0: Item.C0, Angle: Angle })
+            if(Item:IsA("Motor6D") and DRAG_POSE[Item.Name] ~= nil) Joints:push({ Motor: Item, C0: Item.C0 })
         }
     }
-    const PoseJoints = (Share: number) => {
+    const PoseJoints = (Cut: number) => {
         for(const Joint of Joints) {
             if(Joint.Motor.Parent == nil) continue
-            -- About its torso's right, in the torso's space, round the joint
-            Joint.Motor.C0 = CFrame.new(Joint.C0.Position) * CFrame.Angles(Joint.Angle * Share, 0, 0) * Joint.C0.Rotation
+            const [Pitch, Outward] = JointTurn(Joint.Motor.Name, Cut)
+            const Side = Joint.C0.Position.X < 0 ? -1 : 1
+            -- In the torso's space, round the joint
+            Joint.Motor.C0 = CFrame.new(Joint.C0.Position) * CFrame.Angles(Pitch, 0, Outward * Side) * Joint.C0.Rotation
+        }
+    }
+    const ResetJoints = () => {
+        for(const Joint of Joints) {
+            if(Joint.Motor.Parent ~= nil) Joint.Motor.C0 = Joint.C0
         }
     }
 
@@ -472,7 +532,7 @@ export function PlayTeleCounter(Id: number, StartedAt: number, CasterName: strin
     const Finish = () => {
         if(Ended) return
         Ended = true
-        PoseJoints(0)
+        ResetJoints()
         ReleaseViewer?.()
         Playing[Id] = nil
         ClearCancel(Id)
@@ -483,13 +543,16 @@ export function PlayTeleCounter(Id: number, StartedAt: number, CasterName: strin
     Playing[Id] = Finish
     OnCancel(Id, Finish)
 
+    const Warm = WarmMeshes(Path.Lifted)
+    Made:push(Warm)
+
     -- The caster slipping out of the swing's way and round behind it
     if(Caster and Now() < 0.3) DodgeAfterimages(Caster, CasterFrom, CasterAt, Path.Start, Origin.RightVector * math.sign(SIDE), Path.Scale)
 
     -- The caster and the one caught: the bars, the line, the black and the camera
     if(IsViewer(CasterName, TargetName)) ReleaseViewer = PlayViewer(Now, CasterAt, Path, Target, () => Spike)
 
-    -- The sharp bone: there at once as it is run through on it (under a white flash)
+    -- The sharp bone: bursting out of its front as it is run through on it
     let Spike: Model | nil = nil
     let GrowSpike: ((Tip: Vector3) => void) | nil = nil
     const PutSpike = () => {
@@ -508,11 +571,13 @@ export function PlayTeleCounter(Id: number, StartedAt: number, CasterName: strin
     let Stage = 0
     let HitsShown = 0
     let SpikeShown = false
+    let Shattered = false
+    let LetGo = false
     let Faded = false
     let Cage: BasePart[] = []
     Connections:push(RunService.RenderStepped:Connect((Delta: number) => {
         const Cut = Now()
-        const Place = CaughtCFrame(Path, math.min(Cut, Times.PointAt))
+        const Place = CaughtCFrame(Path, math.min(Cut, Times.End))
         -- The one caught, moved here every frame along the path the server moves it on, until it
         -- is let go
         if(TargetRoot and TargetRoot.Parent ~= nil and Cut < Times.End) TargetRoot.CFrame = Place
@@ -558,7 +623,7 @@ export function PlayTeleCounter(Id: number, StartedAt: number, CasterName: strin
         if(not SpikeShown and Cut >= Times.Stab) {
             SpikeShown = true
             PutSpike()
-            -- The cage gone at once, under the same flash, as the original's
+            -- The cage gone at once, as the original's
             for(const Part of Cage) Part:Destroy()
             Cage = []
             RemoveTrail?.()
@@ -568,11 +633,22 @@ export function PlayTeleCounter(Id: number, StartedAt: number, CasterName: strin
             Ghosts = []
             StabBurst(Path, Rng)
         }
-        -- Run through: the bone going on out of its front, its arms and legs flung forward
-        if(SpikeShown and Cut < Times.End) {
+        if(Cut >= Times.PushStart and Cut < Times.End) PoseJoints(Cut)
+        -- Let go as the beam ends: its knockback's own animation from there
+        if(not LetGo and Cut >= Times.End) {
+            LetGo = true
+            ResetJoints()
+        }
+        if(SpikeShown and not Shattered) {
             const [Tip] = StabBone(Path, Cut)
             if(Spike and Spike.Parent ~= nil) GrowSpike?.(Tip)
-            PoseJoints(StabPose(Cut))
+        }
+        if(Warm.Parent ~= nil and Cut >= Times.CloseAt) Warm:Destroy()
+        -- The bone broken by the beam
+        if(not Shattered and Cut >= Times.FireAt) {
+            Shattered = true
+            Spike?:Destroy()
+            ShatterSpike(Path, Rng)
         }
         if(not Faded and Cut >= Times.End) {
             Faded = true
@@ -639,8 +715,8 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
     const Along = (At: Vector3) => Origin.Position + Forward * (At - Origin.Position):Dot(Forward)
 
     -- Where each shot puts the camera at time Cut: its eye and what it looks at, and its number,
-    -- so a new shot cuts rather than eases
-    type Shot = { Shot: number, Eye: Vector3, Look: Vector3 }
+    -- so a new shot cuts rather than eases; Fov: how much narrower the view is
+    type Shot = { Shot: number, Eye: Vector3, Look: Vector3, Fov?: number }
     const ShotAt = (Cut: number): Shot => {
         const At = TargetAt()
         if(Cut < Times.RiseStart) {
@@ -658,32 +734,45 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
             return { Shot: 2, Eye: Eye, Look: Middle }
         }
         if(Cut < Times.CloseAt) {
-            -- Run through: from straight beside, level, the whole bone across the view, creeping in
-            const Alpha = Smooth((Cut - Times.Stab) / (Times.CloseAt - Times.Stab))
-            const Look = Path.Pinned - Forward * 2 * Scale
-            return { Shot: 3, Eye: Look + Right * (STAB_VIEW - 2 * Alpha) * Scale, Look: Look }
+            -- Run through: from straight beside, level, close as it is struck, then drawn back to
+            -- the whole bone
+            const Alpha = EaseOut((Cut - Times.RedEnd) / (Times.CloseAt - Times.RedEnd))
+            const Look = Path.Pinned - Forward * (1 + 1.5 * Alpha) * Scale
+            return { Shot: 3, Eye: Look + Right * Lerp(STAB_VIEW, STAB_VIEW_FAR, Alpha) * Scale, Look: Look }
         }
         if(Cut < Times.PointAt) {
-            -- Closer in, still from beside: its chest, the bone through it, its head thrown back,
-            -- the point going on out ahead; creeping in
+            -- Closer in, on its front, a little to the side: its bowed head, the bone through it,
+            -- its soul cracking over it; creeping in
             const Alpha = Smooth((Cut - Times.CloseAt) / (Times.PointAt - Times.CloseAt))
-            const Look = Path.Pinned - Forward * 1.5 * Scale + Up * 0.6 * Scale
-            const Eye = Look + Right * (CLOSE_VIEW - 1.2 * Alpha) * Scale - Forward * 1.2 * Scale - Up * 0.4 * Scale
-            return { Shot: 4, Eye: Eye, Look: Look }
+            const Look = Path.Pinned - Forward * 1.3 * Scale + Up * 0.7 * Scale
+            const Eye = Path.Pinned + (Right * (6.4 - 0.9 * Alpha) - Forward * 5 + Up * 0.3) * Scale
+            return { Shot: 4, Eye: Eye, Look: Look, Fov: 14 }
         }
-        if(Cut < Times.BlasterAt + Times.BlasterCharge) {
-            -- Pinned: from behind where the Blaster comes, by it, at it; creeping in as it
-            -- charges
-            const Alpha = Smooth((Cut - Times.PointAt) / (Times.BlasterAt + Times.BlasterCharge - Times.PointAt))
-            const Eye = Blaster - Forward * (BLASTER_VIEW - 2 * Alpha) * Scale + Right * 4 * Scale + Up * 2 * Scale
-            return { Shot: 5, Eye: Eye, Look: Path.Pinned }
+        if(Cut < Times.BlasterAt) {
+            -- The caster, from in front, pointing: what comes next is its doing
+            const Alpha = Smooth((Cut - Times.PointAt) / (Times.BlasterAt - Times.PointAt))
+            const Look = Caster + Up * 0.9
+            const Eye = Caster + (Forward * (7 - Alpha) + Right * 2.6 + Up * 0.1) * Scale
+            return { Shot: 5, Eye: Eye, Look: Look, Fov: 14 }
         }
-        -- The beam: from the side, the Blaster and it both in view, drawing back as it fires
-        const Alpha = Smooth((Cut - Times.BlasterAt - Times.BlasterCharge) / Times.BlasterFire)
-        const Mid = (Blaster + Path.Pinned) / 2
-        const Span = (Path.Pinned - Blaster).Magnitude
-        const Eye = Mid + Right * (Span * 0.9 + 8 * Scale) * (1 + 0.25 * Alpha) + Up * 3 * Scale
-        return { Shot: 6, Eye: Eye, Look: Mid }
+        if(Cut < Times.FireAt) {
+            -- From behind the one pinned, past it: the Blaster coming in out of the dark, its jaws
+            -- opening on it
+            const Alpha = Smooth((Cut - Times.BlasterAt) / Times.BlasterCharge)
+            const Eye = Path.Pinned + (Forward * (6.5 - 1.2 * Alpha) + Right * 9 - Up * 0.6) * Scale
+            const Look = Path.Pinned:Lerp(Blaster, 0.4) + Up * 0.6 * Scale
+            return { Shot: 6, Eye: Eye, Look: Look, Fov: 6 + 6 * Alpha }
+        }
+        const Beam = Cut - Times.FireAt
+        if(Beam < FIRE_WIDE) {
+            -- It fires: from the side, low, the Blaster and it both in view, the beam across the view
+            const Mid = (Blaster + Path.Pinned) / 2 + Forward * 5 * Scale
+            return { Shot: 7, Eye: Mid + (Right * (30 + 6 * EaseOut(Beam / FIRE_WIDE)) - Up * 2) * Scale, Look: Mid }
+        }
+        -- Closer: it alone, black in the light, blown back
+        const Alpha = Clamp01((Beam - FIRE_WIDE) / (Times.BlasterFire - FIRE_WIDE))
+        const Look = TargetAt()
+        return { Shot: 8, Eye: Look + (Right * (13 - 3 * Alpha) - Forward * 3 + Up) * Scale, Look: Look, Fov: 8 }
     }
 
     -- The line in the bottom bar, typed out, a blip every few characters
@@ -707,8 +796,9 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
     let Black: Folder | nil = nil
     const Slabs: BasePart[] = []
     -- Run through, slowed (Times.Stab to CloseAt): the black box red, it and the bone black over
-    -- everything (Highlights, this client's alone; any other on it put out meanwhile)
+    -- everything, and in the beam it alone (Highlights, this client's alone; any other on it put out meanwhile)
     let Red = false
+    let Dark = false
     const PaintBlack = (Color: Color3) => {
         for(const Slab of Slabs) {
             if(Slab.Parent ~= nil) Slab.Color = Color
@@ -716,30 +806,33 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
     }
     const Silhouettes: Highlight[] = []
     const Dimmed: Highlight[] = []
-    const Silhouette = (Model: Model) => {
+    const Silhouette = (Model: Model, OnTop: boolean) => {
         const Made = Instance.new("Highlight")
         Made.Name = "TeleCounterSilhouette"
         Made.FillColor = SILHOUETTE
         Made.FillTransparency = 0
         Made.OutlineTransparency = 1
-        Made.DepthMode = Enum.HighlightDepthMode.Occluded
+        Made.DepthMode = OnTop ? Enum.HighlightDepthMode.AlwaysOnTop : Enum.HighlightDepthMode.Occluded
         Made.Adornee = Model
         Made.Parent = workspace.CurrentCamera
         Silhouettes:push(Made)
     }
     let SpikeDark = false
-    const SetRed = (On: boolean) => {
+    const SetDark = (On: boolean, OnRed: boolean) => {
         -- The bone may come a frame later than the red
-        if(On and not SpikeDark) {
+        if(OnRed and not SpikeDark) {
             const Spike = GetSpike()
             if(Spike) {
                 SpikeDark = true
-                Silhouette(Spike)
+                Silhouette(Spike, false)
             }
         }
-        if(Red == On) return
-        Red = On
-        PaintBlack(On ? STAB_RED : Color3.new(0, 0, 0))
+        if(Red ~= OnRed) {
+            Red = OnRed
+            PaintBlack(OnRed ? STAB_RED : Color3.new(0, 0, 0))
+        }
+        if(Dark == On) return
+        Dark = On
         if(On) {
             if(Target) {
                 for(const [_, Item] of ipairs(Target:GetDescendants())) {
@@ -748,7 +841,8 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
                         Dimmed:push(Item)
                     }
                 }
-                Silhouette(Target)
+                -- Over the beam's glow, which it is inside of
+                Silhouette(Target, not OnRed)
             }
         } else {
             SpikeDark = false
@@ -758,6 +852,59 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
                 if(Item.Parent ~= nil) Item.Enabled = true
             }
             table.clear(Dimmed)
+        }
+    }
+
+    -- The server's heart and blue highlight on it, on this client from when it is run through: the
+    -- highlight's outline alone, so it is seen in its own colours, and the heart hidden for one of
+    -- this client's own in front of its chest, which cracks. Put back as it ends
+    let Soul: Model | nil = nil
+    let RestoreCaught: (() => void) | nil = nil
+    const TakeCaught = () => {
+        const Heart = Target?:FindFirstChild("TeleHeart") as Model | nil
+        const Overlay = Target?:FindFirstChild("TeleOverlay") as Highlight | nil
+        const Fill = Overlay ? Overlay.FillTransparency : 1
+        if(Overlay) Overlay.FillTransparency = 0.92
+        if(Heart) {
+            const Made = Heart:Clone()
+            Made.Name = "TeleCounterSoul"
+            Made:ScaleTo(Made:GetScale() * SOUL_SIZE * Scale)
+            for(const [_, Item] of ipairs(Made:GetDescendants())) {
+                if(Item:IsA("WeldConstraint")) Item:Destroy()
+                if(not Item:IsA("BasePart")) continue
+                Ready(Item)
+                const Half = Item.Name == "Heart1" or Item.Name == "Heart2"
+                Item.Transparency = Half ? 0 : 1
+                if(Half) Item.Color = SOUL_BLUE
+            }
+            Soul = Made
+            SetLocalHidden(Heart, 1)
+        }
+        RestoreCaught = () => {
+            RestoreCaught = nil
+            Soul?:Destroy()
+            Soul = nil
+            if(Overlay and Overlay.Parent ~= nil) Overlay.FillTransparency = Fill
+            if(Heart and Heart.Parent ~= nil) SetLocalHidden(Heart, 0)
+        }
+    }
+    -- Seen in the closer shot alone, facing the camera at Eye
+    const StepSoul = (Cut: number, Eye: Vector3) => {
+        const Made = Soul
+        if(not Made or not TargetRoot) return
+        const Shown = Cut >= Times.CloseAt and Cut < Times.PointAt
+        Made.Parent = Shown ? workspace.CurrentCamera : nil
+        if(not Shown) return
+        const Jolt = CrackJolt(Cut)
+        const Cracked = Cut >= Times.CrackAt ? 1 : 0
+        const Shake = Vector3.new(math.random() - 0.5, math.random() - 0.5, 0) * 0.35 * Jolt
+        const At = (Path.Pinned - Forward * -SOUL_OFFSET.Z * Scale) + (Right * -SOUL_OFFSET.X + Up * (SOUL_OFFSET.Y + math.sin(Cut * 3) * 0.05)) * Scale
+        const Face = CFrame.lookAt(At, Eye) * CFrame.new(Shake * Scale)
+        const Gap = Lerp(SOUL_WHOLE, SOUL_CRACKED + 0.25 * Jolt, Cracked) * SOUL_SIZE * Scale
+        for(const [Name, Side] of pairs({ Heart1: -1, Heart2: 1 })) {
+            const Half = Made:FindFirstChild(Name) as BasePart | nil
+            -- Heart2 is Heart1's shape turned about (as the model has it)
+            if(Half) Half.CFrame = Face * CFrame.new(Side * Gap, 0, 0) * CFrame.Angles(0, 0, -Side * SOUL_TILT * Cracked) * CFrame.Angles(0, Side > 0 ? math.pi : 0, 0)
         }
     }
     const PutBlack = () => {
@@ -805,7 +952,6 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
     const FieldOfView = BASE_FOV
     let Shake: CameraShake | nil = nil
     let PushShake: CameraShake | nil = nil
-    let StabFlashed = false
     let ReleaseCamera: (() => void) | nil = nil
     let Released = false
     const Release = () => {
@@ -817,7 +963,8 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
         if(PushShake) StopShake(PushShake, 0.1)
         PushShake = nil
         if(Subtitle) Subtitle.Text = ""
-        SetRed(false)
+        SetDark(false, false)
+        RestoreCaught?.()
         RemoveBlack()
         CloseScreen(Screen)
     }
@@ -835,23 +982,20 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
     ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta: number) => {
         const Cut = Now()
         if(Cut >= Times.End) {
+            -- The black gone and the camera given back under a flash
+            HeldFlash(Color3.new(1, 1, 1), 0.05, 0.4)
             Release()
             return
         }
         StepSubtitle(Cut)
-        -- The world blacked out round the cage, from the snap until the caster points, each
-        -- change under a white flash
-        const WantBlack = Cut >= Times.BlackStart and Cut < Times.BlackEnd
-        if(WantBlack and not Black) {
+        -- The world blacked out round the cage, from the snap on, under a white flash
+        if(Cut >= Times.BlackStart and not Black) {
             PutBlack()
             HeldFlash(Color3.new(1, 1, 1), 0.06, 0.3)
         }
-        if(not WantBlack and Black) {
-            RemoveBlack()
-            HeldFlash(Color3.new(1, 1, 1), 0.06, 0.3)
-        }
-        -- Run through, slowed: on red, it and the bone black, as the flash fades
-        SetRed(Cut >= Times.Stab and Cut < Times.CloseAt)
+        -- Run through, held: on red, it and the bone black; and in the beam, it alone
+        const OnRed = Cut >= Times.Stab and Cut < Times.RedEnd
+        SetDark(OnRed or Cut >= Times.FireAt, OnRed)
         const Want = ShotAt(Cut)
         if(Want.Shot ~= LastShot) {
             LastShot = Want.Shot
@@ -867,7 +1011,8 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
         FovPunch *= (1 - 0.15) ^ (Delta * 60)
         -- Wider while it is driven on, faster and faster to the bone
         const Pushed = Cut >= Times.PushStart and Cut < Times.Stab ? Clamp01((Cut - Times.PushStart) / (Times.Stab - Times.PushStart)) : 0
-        Camera.FieldOfView = FieldOfView - FovPunch + PUSH_FOV * math.min(Pushed * 4, 1) + PUSH_FOV_RAMP * Pushed * Pushed
+        StepSoul(Cut, Eye)
+        Camera.FieldOfView = FieldOfView - (Want.Fov ?? 0) - FovPunch + PUSH_FOV * math.min(Pushed * 4, 1) + PUSH_FOV_RAMP * Pushed * Pushed
 
         -- Driven on: the view rattling all the way to the bone
         if(not PushShake and Cut >= Times.PushStart and Cut < Times.Stab) PushShake = StartShake(1.2, 22, 0.1, Vector3.new(0.25, 0.25, 0.25), Vector3.new(0.6, 0.6, 0.6))
@@ -875,12 +1020,6 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
             StopShake(PushShake, 0.05)
             PushShake = nil
         }
-        -- The white coming up just before it is run through, so it is run through under it
-        if(not StabFlashed and Cut >= Times.Stab - STAB_FLASH_IN) {
-            StabFlashed = true
-            HeldFlash(Color3.new(1, 1, 1), 0.14, 0.4, math.max(Times.Stab - Cut, 0))
-        }
-
         -- Jolts and flashes: the snap, the cage, each bounce, the bone, and the beam all through
         if(Stage < 1 and Cut >= Times.RiseStart) {
             Stage = 1
@@ -899,12 +1038,25 @@ function PlayViewer(Now: () => number, CasterAt: CFrame, Path: CaughtPath, Targe
         }
         if(Stage < 3 and Cut >= Times.Stab) {
             Stage = 3
-            FovPunch = 10
-            Jolt(5, 0.3)
+            TakeCaught()
+            FovPunch = 14
+            Jolt(5, 0.2)
         }
-        if(Stage < 4 and Cut >= Times.BlasterAt + Times.BlasterCharge) {
+        -- Off the red, the bone seen white through it
+        if(Stage < 4 and Cut >= Times.RedEnd) {
             Stage = 4
-            Shake = StartShake(3, 18, 0, Vector3.new(0.4, 0.4, 0.4), Vector3.new(1, 1, 1))
+            HeldFlash(Color3.new(1, 1, 1), 0.02, 0.22)
+        }
+        if(Stage < 5 and Cut >= Times.CrackAt) {
+            Stage = 5
+            FovPunch = 7
+            Jolt(3, 0.1)
+        }
+        if(Stage < 6 and Cut >= Times.FireAt) {
+            Stage = 6
+            FovPunch = -12
+            HeldFlash(Color3.new(1, 1, 1), 0.04, 0.2)
+            Shake = StartShake(3.5, 18, 0, Vector3.new(0.4, 0.4, 0.4), Vector3.new(1, 1, 1))
         }
     })
     return Release

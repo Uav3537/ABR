@@ -1,4 +1,5 @@
 import { IsCameraSuspended } from "./Camera"
+import { GetBurstSpeed } from "../Knockback/Knockback"
 
 const Players = game:GetService("Players")
 const RunService = game:GetService("RunService")
@@ -38,9 +39,10 @@ export function SetFovEnabled(On: boolean) {
 
 -- What the speed asks for: BASE_FOV still, wider the faster the local character goes
 function SpeedFov(): number {
-    const Root = Players.LocalPlayer.Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
-    if(not Root or Root.Anchored) return BASE_FOV
-    const Speed = Root.AssemblyLinearVelocity.Magnitude
+    const Character = Players.LocalPlayer.Character
+    const Root = Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(not Character or not Root or Root.Anchored) return BASE_FOV
+    const Speed = math.max(Root.AssemblyLinearVelocity.Magnitude, GetBurstSpeed(Character))
     if(Speed <= MIN_SPEED) return BASE_FOV
     return math.clamp(BASE_FOV + Speed * SPEED_FOV_SHARE, BASE_FOV, SPEED_FOV_MAX)
 }

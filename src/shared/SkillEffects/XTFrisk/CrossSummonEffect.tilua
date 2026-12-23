@@ -4,6 +4,7 @@ import { PlaySound } from "../../Common/Sound"
 import { AnimatorOf, CloneStandIn } from "../../Effects/Cutscene"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { StepFriend, XTFriskCrossSummonTimes as Times } from "./CrossSummonTimeline"
+import { Clamp01 } from "../../Common/Math"
 
 -- XTFrisk's CrossSummon (phase 2's Overwrite2) as each client sees it (server/Skills/XTFrisk/
 -- CrossSummon): his friend stand-in (server/Core/StandIn, R6) beside him, playing the original's
@@ -154,7 +155,7 @@ export function PlayCrossSummon(Id: number, StartedAt: number, StandInName: stri
         const Model = Friend
         if(not Model or not Model.PrimaryPart) return
         Model.PrimaryPart.CFrame = At
-        const Fade = math.clamp((Now - Times.Fade) / (Times.Life - Times.Fade), 0, 1)
+        const Fade = Clamp01((Now - Times.Fade) / (Times.Life - Times.Fade))
         if(Fade <= 0) return
         for(const [_, Item] of ipairs(Model:GetDescendants())) {
             if(Item:IsA("ParticleEmitter") or Item:IsA("Beam") or Item:IsA("SurfaceLight")) Item.Enabled = false

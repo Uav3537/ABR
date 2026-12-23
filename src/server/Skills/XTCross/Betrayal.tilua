@@ -1,0 +1,199 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { BetrayalTimes as Times, DUMMY_LINE, HallParts, WARN_TIME } from "../../../shared/SkillEffects/XTCross/BetrayalTimeline"
+import { IsBlocking } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { FootDepth, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Warn } from "../../Combat/Warn"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { HoldBody, HoldScene, InCutscene } from "../../Core/Cutscene"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GetFriendStandIn } from "../../Core/StandIn"
+import { FireAll } from "../../Core/ClientSend"
+import { PutBack } from "../XTFrisk/Reset"
+import { XTCrossAnimation } from "./Animations"
+
+-- X-Event's Betrayal (phase 2, Overwrite page's third skill), as the original's, seen live 2026-12-24
+-- (observed/XTCross/Betrayal), on SkillEffects/XTCross/BetrayalTimeline's clocks; every client shows it
+-- (BetrayalEffect). He stands still, pressing his button, while the locked one is warned for WARN_TIME.
+-- As it ends:
+--   blocking or invulnerable, it misses, as Sans's Ult (the user's word): he is free there and then;
+--   or not (knocked back and with Dodge left too, the user's word), the two are held in a cutscene
+--   (skippable): taken to a Judgement Hall of their own far off (each client puts its copy of
+--   Assets.Models.XTCross.JudgementHall where HallAt says), the victim run through by its bone, HIT
+--   dealt, their friend praying across from him, a line each, and both put back where they were.
+--   Skipped, the hit is dealt if it hasn't been, and both are put back at once.
+-- Hit during the warning, it is all called off (the user's word; the Mana and the cooldown stay taken)
+
+const RunService = game:GetService("RunService")
+const Players = game:GetService("Players")
+
+const LINE = "[Act] = [Control_Player]"
+-- Seen: 12 on the 150 Defense dummy at his Attack 80
+const HIT: DamageInfo = { Damage: 12 * 150 / 80, KR: false, TrueDamage: false, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true }
+-- The halls go somewhere in this square, this high, out of the map, and no two closer than HALL_GAP
+const HALL_SPREAD = 20000
+const HALL_HEIGHT = 3000
+const HALL_GAP = 1000
+-- How high a hall's marker parts stand over its floor: the original's R6 roots, at scale 1
+const MARKER_HEIGHT = 3
+
+type Waited = "On" | "Skipped" | "Gone"
+
+const HallTemplate = AssetModels:WaitForChild("XTCross"):WaitForChild<Model>("JudgementHall")
+-- Where each hall in use is, so a new one is not put on top of it
+const HallsInUse: Vector3[] = []
+
+function PickHall(): CFrame {
+    const Rng = Random.new()
+    let Spot = Vector3.zero
+    for(i = 1, 20) {
+        Spot = Vector3.new(Rng:NextNumber(-HALL_SPREAD, HALL_SPREAD), HALL_HEIGHT, Rng:NextNumber(-HALL_SPREAD, HALL_SPREAD))
+        let Clear = true
+        for(const Other of HallsInUse) {
+            if((Other - Spot).Magnitude < HALL_GAP) Clear = false
+        }
+        if(Clear) break
+    }
+    return CFrame.new(Spot)
+}
+
+-- Where Name's marker part is in a hall at HallAt
+function MarkerAt(HallAt: CFrame, Name: string): CFrame {
+    const Part = HallTemplate:FindFirstChild(Name)
+    if(not Part or not Part:IsA("BasePart")) return HallAt
+    return HallAt * HallTemplate:GetPivot():ToObjectSpace(Part.CFrame)
+}
+
+-- Root put on Marker's floor, facing as it does
+function PutOn(Model: Model, Root: BasePart, Marker: CFrame) {
+    const Lift = FootDepth(Model, Root) - MARKER_HEIGHT
+    Root.CFrame = Marker + Vector3.new(0, Lift, 0)
+    Root.AssemblyLinearVelocity = Vector3.zero
+}
+
+-- The friend praying for Victim, and what Victim says: a player's own friend and its name; a dummy has
+-- none, and the caster's friend comes in its place
+function FriendOf(Caster: Player, Victim: Model): [Model | nil, string] {
+    const Owner = Players:GetPlayerFromCharacter(Victim)
+    const Friend = GetFriendStandIn(Owner ?? Caster, 1)
+    if(not Owner) return [Friend, DUMMY_LINE]
+    const Name = Friend?:GetAttribute("Name")
+    return [Friend, typeof Name == "string" and Name ~= "" ? `... ${Name}.?` : "..."]
+}
+
+function PlayScene(Context: SkillContext, Root: BasePart, Victim: Model, VictimRoot: BasePart) {
+    const Character = Context.Character
+    const Player = Context.Player
+    const [Friend, VictimLine] = FriendOf(Player, Victim)
+    const Hold = HoldScene(Character, Victim, true)
+    const HeldCaster = HoldBody(Character, Root)
+    const HeldVictim = HoldBody(Victim, VictimRoot)
+    const CasterFrom = Root.CFrame
+    const VictimFrom = VictimRoot.CFrame
+    const HallAt = PickHall()
+    HallsInUse:push(HallAt.Position)
+    const Pose = XTCrossAnimation(Context.Phase, "Overwrite", "BetrayalVictim")
+    const Id = NewEffectId()
+    const StartedAt = workspace:GetServerTimeNow()
+    let Moved = false
+    let Hit = false
+    let Finished = false
+
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or Root.Parent == nil or IsDead(Character) or Hold.Scene.Left()
+    const VictimGone = () => Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim)
+    const Strike = () => {
+        Hit = true
+        if(not Damage(Character, Victim, HIT).Dodged) PlayHurtSound(Victim)
+    }
+    const Result = pcall(() => {
+        FireAll("XTCrossBetrayal", Id, StartedAt, Player.Name, Victim.Name, HallAt, Friend ? Friend.Name : "", VictimLine, Context.Phase)
+        const WaitFor = (When: number): Waited => {
+            while(workspace:GetServerTimeNow() - StartedAt < When) {
+                if(CasterGone() or VictimGone()) return "Gone"
+                if(Hold.Scene.Skipped()) return "Skipped"
+                RunService.Heartbeat:Wait()
+            }
+            return CasterGone() or VictimGone() ? "Gone" : "On"
+        }
+        const Steps: [number, () => void][] = [
+            [Times.Move, () => {
+                Moved = true
+                PutOn(Character, Root, MarkerAt(HallAt, HallParts.Caster))
+                PutOn(Victim, VictimRoot, MarkerAt(HallAt, HallParts.Victim))
+            }],
+            [Times.Hit, () => {
+                Strike()
+                if(Pose) PlayAnimation(Victim, Pose, Enum.AnimationPriority.Action4, 0, "Hold", "Restart")
+            }],
+            [Times.FriendGone, () => {
+                if(Pose) StopAnimations(Victim, [Pose], 0)
+            }],
+        ]
+        let State: Waited = "On"
+        for(const [When, Run] of Steps) {
+            State = WaitFor(When)
+            if(State ~= "On") break
+            Run()
+        }
+        if(State == "On") State = WaitFor(Times.End)
+        if(State == "Skipped" and not Hit) Strike()
+        Finished = State == "On"
+    })
+    if(not Result.success) warn("XTCross's Betrayal:", Result.error)
+
+    if(not Finished) CancelEffect(Id)
+    if(Pose and Victim.Parent ~= nil) StopAnimations(Victim, [Pose], 0)
+    -- Put back before they are let go, so neither is ever free in the hall; their clients told, or they
+    -- would take their characters back to where they last had them, in the hall
+    if(Moved) {
+        if(Root.Parent ~= nil) Context.MoveTo(CasterFrom)
+        if(VictimRoot.Parent ~= nil) PutBack(Victim, VictimRoot, VictimFrom)
+    }
+    Hold.Release()
+    HeldCaster.Release()
+    HeldVictim.Release()
+    const Index = HallsInUse:indexOf(HallAt.Position)
+    if(Index ~= nil) table.remove(HallsInUse, Index)
+}
+
+export function Betrayal(Context: SkillContext) {
+    const Character = Context.Character
+    const Victim = Context.Target
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart") or not Victim or not VictimRoot or not VictimRoot:IsA("BasePart")) return
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Finish = () => {
+        ReleaseCaster()
+        Watch.Stop()
+    }
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+
+    FireAll("XTCrossOverwriteSay", Character, LINE)
+    const Press = XTCrossAnimation(Context.Phase, "Overwrite", "Press")
+    if(Press) PlayAnimation(Character, Press, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    const Warning = Warn(Victim, WARN_TIME)
+    if(not WaitUnlessInterrupted(WARN_TIME, Watch) or Gone()) {
+        Warning.Cancel()
+        Finish()
+        return
+    }
+    if(Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim) or IsBlocking(Victim) or IsInvulnerable(Victim) or InCutscene(Victim)) {
+        Finish()
+        return
+    }
+    -- The scene holds him itself from here
+    Watch.Stop()
+    const Result = pcall(() => PlayScene(Context, Root, Victim, VictimRoot))
+    if(not Result.success) warn("XTCross's Betrayal:", Result.error)
+    ReleaseCaster()
+}

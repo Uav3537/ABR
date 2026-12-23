@@ -1,8 +1,8 @@
 import { ShowPart, Swell, WaveRing } from "./UltProps"
-import { MapParams, Puff } from "../Asgore/Ult/Common"
+import { Puff } from "../Asgore/Ult/Common"
 import { InRange, Tween } from "../../Effects/EffectParts"
-import { EffectsFolder } from "../../Common/Folders"
-import { EaseOut } from "../../Common/Math"
+import { EffectsFolder, MapParams } from "../../Common/Folders"
+import { EaseOut, Flat } from "../../Common/Math"
 
 -- How GTGaster's Ult (UltCutscene) breaks the ground up, each client's own: rocks thrown about,
 -- bouncing and lying there; slabs heaved up round a blow, or in a wave running outward; glowing
@@ -262,7 +262,7 @@ export function MakeUltDebris(): UltDebris {
                 const Push = 1 - 0.45 * Share
                 const Speed = Way * Throw.Out * Rng:NextNumber(0.25, 1) * Push + Vector3.new(0, Throw.Up * Rng:NextNumber(0.45, 1) * Push, 0)
                 -- The ground where it comes down
-                const Land = FloorAt(From + Vector3.new(Speed.X, 0, Speed.Z) * (2 * Speed.Y / GRAVITY)) ?? Under
+                const Land = FloorAt(From + Flat(Speed) * (2 * Speed.Y / GRAVITY)) ?? Under
                 const Hot = i % 4 == 0 ? Throw.Hot : nil
                 const Part = PieceOf("UltRock", Under, Vector3.new(Across, Across * Rng:NextNumber(0.45, 0.9), Across * Rng:NextNumber(0.6, 1.2)), i % 3 == 0)
                 if(Hot) {

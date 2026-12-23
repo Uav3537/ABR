@@ -3,6 +3,7 @@ import { PathCFrame, PathLength, Upright } from "./KnockbackPath"
 import { PlayKnockbackEffect } from "../Effects/KnockbackEffect"
 import { StopPush } from "./Knockback"
 import { CommonFolder } from "../Common/AssetFolders"
+import { Clamp01 } from "../Common/Math"
 
 -- A path that reaches this client later than this after launch has missed its burst
 const EFFECT_LATE = 0.5
@@ -16,7 +17,7 @@ const ContentProvider = game:GetService("ContentProvider")
 
 -- The knockback's and the hurt animations, which the server plays, fetched here ahead of time:
 -- one fetched only as it is played shows the standing pose until it arrives
-task.spawn(function() {
+task.spawn(() => {
     const Animations = CommonFolder("Animations")
     const List: Instance[] = []
     for(const Name of ["Knockback", "Hurt"]) {
@@ -49,7 +50,7 @@ const BLEND_MAX = 15
 
 function Placed(Path: Playing, Time: number): CFrame {
     const Target = PathCFrame(Path.Samples, Time, Path.Rotation, Path.Ups)
-    const U = math.clamp((os.clock() - Path.BlendFrom) / BLEND_TIME, 0, 1)
+    const U = Clamp01((os.clock() - Path.BlendFrom) / BLEND_TIME)
     if(U >= 1) return Target
     const Eased = 1 - (1 - U) * (1 - U)
     return CFrame.new(Target.Position + Path.Offset * (1 - Eased)) * Path.FromRotation:Lerp(Target.Rotation, Eased)

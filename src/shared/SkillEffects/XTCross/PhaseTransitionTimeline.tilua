@@ -1,0 +1,32 @@
+-- When each thing of X-Event's change into phase 2 happens, in seconds from its start: what the server
+-- (server/Skills/XTCross/PhaseTransition) and every client (PhaseTransition) go by. All seen live (ABL,
+-- 2026-12-23, two runs, within 0.03 s of each other)
+export const PhaseTransitionTimes = {
+    -- The animation's speed: 13.167 s long at 1
+    Speed: 0.8,
+    -- His heart comes out before his chest, half red and half white, and he speaks
+    Heart: 3.02,
+    -- Its white half fades out, over WhiteFade
+    White: 4.03,
+    WhiteFade: 0.5,
+    -- The red one comes in his hand
+    Hand: 6.37,
+    -- Each piece of it put where the white was
+    Pieces: [7.36, 8.31, 8.87],
+    -- Heart and all gone, and the wave out of him
+    Wave: 10.03,
+    Health: 10.35,
+    -- The purple greatsword in his hand, and he speaks again
+    Knife: 14.02,
+    End: 16.03,
+    -- Skipped, he goes on from Knife: the greatsword out to his side, his last words, held stunned and
+    -- invulnerable this long (the user's)
+    SkipHold: 3,
+} as const
+
+-- The wave, ABR's own. Reach is the original's (a sphere 100 studs wide). Speed is how fast its front goes
+-- out: the client draws it so, and the server sends each one flying as it gets to them
+export const PhaseWave = {
+    Reach: 50,
+    Speed: 160,
+} as const

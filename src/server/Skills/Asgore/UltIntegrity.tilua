@@ -1,5 +1,5 @@
 import type { UltScene } from "./Ult"
-import { INTEGRITY_FLIPS, INTEGRITY_FLIPS_END, INTEGRITY_HITSTOP, INTEGRITY_TIMES, IntegrityFlipHit, IntegrityReal, IntegrityStory, IntegrityTurn } from "../../../shared/SkillEffects/Asgore/UltTimeline"
+import { INTEGRITY_FLIPS, INTEGRITY_FLIPS_END, INTEGRITY_HITSTOPS, INTEGRITY_TIMES, IntegrityFlipHit, IntegrityReal, IntegrityStory, IntegrityTurn } from "../../../shared/SkillEffects/Asgore/UltTimeline"
 import { AnimationLength, PlayAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
 import { FootDepth, Knockback, PlayHurtAnimation } from "../../Combat/Knockback"
@@ -10,7 +10,7 @@ import { AsgoreAnimation, AsgoreSound } from "./Animations"
 import { GroundUnder } from "./Geyser"
 import { ClearAhead, PlaceCaster } from "./UltDetermination"
 import { FireAll } from "../../Core/ClientSend"
-import { Smooth } from "../../../shared/Common/Math"
+import { Smooth, Clamp01 } from "../../../shared/Common/Math"
 
 -- The Soul Ult's Integrity (AsgoreUlt.txt, 3-6), on the server: a chain (its clients draw it) out
 -- of the caster's right hand, swung across from right to left, tears the one pinned out of the
@@ -37,6 +37,7 @@ const DRIFT = 8
 const JOLT_DOWN = 0.8
 const JOLT_PUSH = 0.5
 const JOLT_TIP = 0.5
+const JOLT_GROW = 0.25
 const JOLT_OUT = 0.05
 const JOLT_TIME = 0.2
 -- The caster flips this far behind it and this much higher; it shows this much higher still
@@ -103,21 +104,23 @@ export function PlayIntegrity(Scene: UltScene) {
     -- from the first hit to the last
     const FirstHit = IntegrityFlipHit(1)
     const LastHit = IntegrityFlipHit(INTEGRITY_FLIPS)
-    const Along = (Since: number) => Thrown + FlipWay * Drift * math.clamp((Since - FirstHit) / (LastHit - FirstHit), 0, 1)
+    const Along = (Since: number) => Thrown + FlipWay * Drift * Clamp01((Since - FirstHit) / (LastHit - FirstHit))
     -- Facing the caster
     const Facing = (Position: Vector3) => CFrame.lookAt(Position, Position - FlipWay)
     -- Its own time Now (Scene.Now), stopped at each hit
     const Story = (Now: number) => IntegrityStory(Now - From)
 
     -- The hit stop: Tracks (each a body's animation, and where it is in it) held still from the hit
-    -- landing at Hit, then let go on; false if it had to end meanwhile
+    -- landing at Hit (the Index-th of INTEGRITY_HITSTOPS), then let go on; false if it had to end
+    -- meanwhile
     const Loop = (Time: number, Length: number) => Length > 0 ? Time % Length : Time
-    const HitStop = (Hit: number, Tracks: [Model, Animation | nil, number][]): boolean => {
-        if(Scene.Skipped()) return Scene.WaitUntil(At(Hit) + INTEGRITY_HITSTOP)
+    const HitStop = (Index: number, Hit: number, Tracks: [Model, Animation | nil, number][]): boolean => {
+        const Until = At(Hit) + INTEGRITY_HITSTOPS[Index]
+        if(Scene.Skipped()) return Scene.WaitUntil(Until)
         for(const [Body, Anim, Position] of Tracks) {
             if(Anim) SetAnimationSpeed(Body, Anim, 0, Position)
         }
-        if(not Scene.WaitUntil(At(Hit) + INTEGRITY_HITSTOP)) return false
+        if(not Scene.WaitUntil(Until)) return false
         for(const [Body, Anim, Position] of Tracks) {
             if(Anim) SetAnimationSpeed(Body, Anim, 1, Position)
         }
@@ -135,14 +138,14 @@ export function PlayIntegrity(Scene: UltScene) {
     if(SwingAnim) PlayAnimation(Character, SwingAnim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
     if(not Scene.WaitUntil(At(INTEGRITY_TIMES.Swing))) return
     Struck(SWING_DAMAGE)
-    if(not HitStop(INTEGRITY_TIMES.Swing, [[Character, SwingAnim, INTEGRITY_TIMES.Swing]])) return
+    if(not HitStop(1, INTEGRITY_TIMES.Swing, [[Character, SwingAnim, INTEGRITY_TIMES.Swing]])) return
     if(PinnedAnim) StopAnimations(Target, [PinnedAnim], 0.05)
     if(JuggledAnim) PlayAnimation(Target, JuggledAnim, Enum.AnimationPriority.Action4, 0.05, "None", "Restart")
     -- Out of the ground and off to the left, slowing, bulging up a little more on the way
     const FlyTime = INTEGRITY_TIMES.Flown - INTEGRITY_TIMES.Swing
     const TowardCaster = (Position: Vector3) => CFrame.lookAt(Position, Vector3.new(CasterFrom.X, Position.Y, CasterFrom.Z))
     Scene.Held.Path = (Now: number) => {
-        const Alpha = math.clamp((Story(Now) - INTEGRITY_TIMES.Swing) / FlyTime, 0, 1)
+        const Alpha = Clamp01((Story(Now) - INTEGRITY_TIMES.Swing) / FlyTime)
         const Eased = 1 - (1 - Alpha) * (1 - Alpha)
         const Position = Out:Lerp(Thrown, Eased) + Up * (Rise * 0.4 * math.sin(Alpha * math.pi))
         return TowardCaster(Position):Lerp(Facing(Position), Eased)
@@ -167,18 +170,19 @@ export function PlayIntegrity(Scene: UltScene) {
     if(SwingAnim) StopAnimations(Character, [SwingAnim], 0.05)
     Scene.Caster.Path = (Now: number) => {
         const Since = Story(Now)
-        const Down = math.clamp((Since - INTEGRITY_TIMES.Appear) / DESCEND, 0, 1)
+        const Down = Clamp01((Since - INTEGRITY_TIMES.Appear) / DESCEND)
         const Position = Behind(Since) + Up * (Higher * (1 - Down) * (1 - Down))
         return CFrame.lookAt(Position, Position + FlipWay) * CFrame.Angles(-IntegrityTurn(Since), 0, 0)
     }
 
     -- Each hit, once its stop is over, knocks it down and on, tipped forward, eased back before
-    -- the next
+    -- the next, each harder than the last (JOLT_GROW)
     let HitAt = -math.huge
+    let Power = 1
     Scene.Held.Path = (Now: number) => {
         const Since = Story(Now)
         const Into = Since - HitAt
-        const Jolt = Into < JOLT_OUT ? Smooth(Into / JOLT_OUT) : 1 - Smooth((Into - JOLT_OUT) / JOLT_TIME)
+        const Jolt = Power * (Into < JOLT_OUT ? Smooth(Into / JOLT_OUT) : 1 - Smooth((Into - JOLT_OUT) / JOLT_TIME))
         const Position = Along(Since) + (FlipWay * JOLT_PUSH - Up * JOLT_DOWN) * Jolt
         return Facing(Position) * CFrame.Angles(JOLT_TIP * Jolt, 0, 0)
     }
@@ -186,8 +190,9 @@ export function PlayIntegrity(Scene: UltScene) {
         const Hit = IntegrityFlipHit(i)
         if(not Scene.WaitUntil(At(Hit))) return
         HitAt = Hit
+        Power = 1 + JOLT_GROW * (i - 1)
         Struck(FLIP_DAMAGE)
-        if(not HitStop(Hit, FlipTracks(Hit))) return
+        if(not HitStop(i + 1, Hit, FlipTracks(Hit))) return
     }
 
     -- The last drives it down into the ground, faster and faster, once its stop is over
@@ -198,11 +203,11 @@ export function PlayIntegrity(Scene: UltScene) {
     const Lying = CFrame.new(SlamFloor + Vector3.new(0, LIE_HEIGHT, 0)) * Facing(Vector3.zero) * CFrame.Angles(math.pi / 2, 0, 0)
     const FallTime = INTEGRITY_TIMES.Landed - LastHit
     Scene.Held.Path = (Now: number) => {
-        const Alpha = math.clamp((Story(Now) - LastHit) / FallTime, 0, 1)
+        const Alpha = Clamp01((Story(Now) - LastHit) / FallTime)
         return Falling:Lerp(Lying, Alpha * Alpha)
     }
     Struck(FLIP_DAMAGE)
-    if(not HitStop(LastHit, FlipTracks(LastHit))) return
+    if(not HitStop(INTEGRITY_FLIPS + 1, LastHit, FlipTracks(LastHit))) return
 
     -- The flips over: the caster upright, coming down behind where it hits the ground
     if(not Scene.WaitUntil(At(INTEGRITY_FLIPS_END))) return
@@ -215,7 +220,7 @@ export function PlayIntegrity(Scene: UltScene) {
     const StandAt = CFrame.lookAt(Stand, Stand + FlipWay)
     const DownTime = INTEGRITY_TIMES.CasterLand - INTEGRITY_FLIPS_END
     Scene.Caster.Path = (Now: number) => {
-        const Alpha = math.clamp((Story(Now) - INTEGRITY_FLIPS_END) / DownTime, 0, 1)
+        const Alpha = Clamp01((Story(Now) - INTEGRITY_FLIPS_END) / DownTime)
         return OverAt:Lerp(StandAt, Alpha * Alpha)
     }
 

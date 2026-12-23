@@ -51,7 +51,7 @@ function Play(Phase: number, Name: string, At: Vector3 | BasePart, Elapsed: numb
 }
 
 -- Every emitter in Part lets off its EmitCount, EmitDelay from now, as the original's "Emit"
-function Emit(Part: BasePart) {
+export function Emit(Part: BasePart) {
     for(const [_, Child] of ipairs(Part:GetDescendants())) {
         if(not Child:IsA("ParticleEmitter")) continue
         const Count = Child:GetAttribute("EmitCount")
@@ -109,7 +109,7 @@ export function PlayTrescuchillos(Floor: CFrame, StartedAt: number, Size: number
     }
     Play(Phase, "Trescuchillos", Slash?.PrimaryPart ?? Floor.Position, Elapsed())
 
-    const Connection = RunService.RenderStepped:Connect(function() {
+    const Connection = RunService.RenderStepped:Connect(() => {
         if(Place() < 1) return
         Connection:Disconnect()
         Play(Phase, "TrescuchillosBurst", (Floor * CFrame.new(0, 0, -(LINE_FROM + LENGTH / 2) * Size)).Position, 0)
@@ -121,9 +121,14 @@ export function PlayTrescuchillos(Floor: CFrame, StartedAt: number, Size: number
 
 -- The ground along the line from Floor goes up
 export function PlayTrescuchillosBlast(Floor: CFrame, Size: number) {
+    PlayLineDebris(Floor, Size, LENGTH)
+}
+
+-- The chunks and rows of a line Length long (X-Event's Scream too, shared/SkillEffects/XTCross/ScreamEffect)
+export function PlayLineDebris(Floor: CFrame, Size: number, Length: number) {
     const Rng = Random.new()
     const Along = (Ahead: number, Side: number) => (Floor * CFrame.new(Side * Size, 0, -Ahead * Size)).Position
-    for(Ahead = CHUNK_FROM, LENGTH, CHUNK_EVERY) {
+    for(Ahead = CHUNK_FROM, Length, CHUNK_EVERY) {
         const At = Along(Ahead, 0)
         if(not InRange(At)) continue
         const Ground = GroundPart(At)
@@ -138,6 +143,6 @@ export function PlayTrescuchillosBlast(Floor: CFrame, Size: number) {
         }
     }
     for(const Side of [-ROW_SIDE, ROW_SIDE]) {
-        ChunkLine(Along(LINE_FROM, Side), Along(LINE_FROM + LENGTH, Side), ROW_SIZE * Size, ROW_TIME, ROW_SINK)
+        ChunkLine(Along(LINE_FROM, Side), Along(LINE_FROM + Length, Side), ROW_SIZE * Size, ROW_TIME, ROW_SINK)
     }
 }

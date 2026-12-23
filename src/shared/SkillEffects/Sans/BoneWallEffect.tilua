@@ -1,7 +1,8 @@
 import { MovesFolder } from "../../Common/Folders"
 import { PlayBoneSound } from "./BoneSounds"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
-import { AssetModels } from "../../Common/AssetFolders"
+import { BoneWallTemplate } from "./BoneTemplates"
+import { QuadOut } from "../../Common/Math"
 
 -- Sans's Bone Wall as each client sees it (server/Skills/Sans/BoneWall): it rises out of the ground, its
 -- bones showing as it does, waits, slides the way it faces, then sinks back as its bones fade.
@@ -13,24 +14,13 @@ const TweenService = game:GetService("TweenService")
 
 const SHOW_TIME = 0.1
 
-function GetTemplate(): Model | nil {
-    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("BoneWall")
-    if(Found and Found:IsA("Model") and Found:FindFirstChild("Part")?:IsA("BasePart")) return Found
-    return nil
-}
-
--- Quad Out, 0 to 1
-function QuadOut(U: number): number {
-    return 1 - (1 - U) * (1 - U)
-}
-
 -- Start is where its root stands once up, facing the way it goes; the times are the server's
 -- (server/Skills/Sans/BoneWall). StartedAt in GetServerTimeNow: a late packet only skips the start
 -- Id is what the server calls it off by (its caster interrupted): it sinks from where it is then
 export function PlayBoneWall(Id: number, Start: CFrame, StartedAt: number, Depth: number, RiseTime: number, MoveDelay: number, Speed: number, MoveTime: number, SinkTime: number) {
     const Ends = MoveDelay + MoveTime + SinkTime
     if(workspace:GetServerTimeNow() - StartedAt > Ends) return
-    const Template = GetTemplate()
+    const Template = BoneWallTemplate()
     if(not Template) return
     const Wall = Template:Clone()
     const Root = Wall:FindFirstChild("Part") as BasePart
@@ -75,7 +65,7 @@ export function PlayBoneWall(Id: number, Start: CFrame, StartedAt: number, Depth
         CancelledClock = os.clock()
         SinkBones()
     })
-    const Connection = RunService.RenderStepped:Connect(function() {
+    const Connection = RunService.RenderStepped:Connect(() => {
         const Time = workspace:GetServerTimeNow() - StartedAt
         const Gone = CancelledAt ~= nil ? os.clock() - CancelledClock >= SinkTime : Time >= Ends
         if(Gone or Wall.Parent == nil) {

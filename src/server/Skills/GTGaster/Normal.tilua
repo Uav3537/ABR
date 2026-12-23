@@ -1,7 +1,7 @@
 import type { OnRelease, SkillContext } from "../Skills"
 import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
 import { CommonFolder, FindClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
-import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { MapParams } from "../../../shared/Common/Folders"
 import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
 import { HAND_COUNT } from "../../../shared/SkillEffects/GTGaster/Hands"
 import { Damage } from "../../Combat/Damage"
@@ -18,6 +18,7 @@ import { PlaySound } from "../../Core/Sound"
 import { BringHandsOut, HandsOut } from "./Hands"
 import { FistReach } from "../../../shared/SkillEffects/GTGaster/FistPath"
 import type { FistTimes } from "../../../shared/SkillEffects/GTGaster/FistPath"
+import { Clamp01 } from "../../../shared/Common/Math"
 
 -- Every blast of this page (and Souls' Bravery) needs his hands out: one used with them away
 -- brings them out first
@@ -88,7 +89,7 @@ function BeamHits(Attacker: Model, From: CFrame, FiredAt: number) {
     while(Time < BEAM_TIME) {
         task.wait(math.max(FiredAt + Time - os.clock(), 0))
         if(Attacker.Parent == nil or IsDead(Attacker)) return
-        const Reach = LENGTH * math.clamp((os.clock() - FiredAt) / GROW_TIME, 0, 1)
+        const Reach = LENGTH * Clamp01((os.clock() - FiredAt) / GROW_TIME)
         Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
         const Seen: { [Model]: boolean } = {}
         for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(From * CFrame.new(0, 0, -Reach / 2), Vector3.new(WIDTH, WIDTH, Reach), Params))) {
@@ -188,7 +189,7 @@ const BIG_DAMAGE: DamageInfo = { Damage: 1, KR: false, TrueDamage: false, BreakB
 const BIG_STUN = 0.25
 -- The last hit's knockback along the beam: Vel 3 studs a frame, Linear 0.45 s, slide State 1.03
 -- (seen on the 150DefenseDummy)
-const BIG_KNOCKBACK: KnockbackInfo = { Strength: 180, AirTime: 0.45, SlideDivide: 1.03 }
+const BIG_KNOCKBACK: KnockbackInfo = { Strength: 180, AirTime: 0.45, SlideDivide: 1.03, CentreLanding: true }
 -- The animation's speed, as the original's
 const BIG_ANIMATION_SPEED = 0.8
 
@@ -296,7 +297,7 @@ const FIST_DAMAGE: DamageInfo = { Damage: 1, KR: false, TrueDamage: false, Break
 -- Its knockback, the way the hand punches: Vel 1 stud a frame, Linear 0.49 s, slide State 1.03
 -- (seen on the 150DefenseDummy: 29.5 studs before it fell). Given dodged too, the hit coming off
 -- the miss bar
-const FIST_KNOCKBACK: KnockbackInfo = { Strength: 60, AirTime: 0.5, SlideDivide: 1.03 }
+const FIST_KNOCKBACK: KnockbackInfo = { Strength: 60, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true }
 -- The animation, at the original's speed
 const FIST_ANIMATION_SPEED = 1
 
@@ -394,18 +395,6 @@ const DOWN_REST = 4.686
 -- be none: then the hand goes down to the aim, and nothing shakes)
 const DOWN_GROUND_REACH = 5
 const DOWN_SOUNDS = ["Earthcrumble", "GroundHit2"]
-
--- What the slam lands on: the map, not the entities or what is made at run time
-export function MapParams(): RaycastParams {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    Params.RespectCanCollide = true
-    const Ignored: Instance[] = RuntimeFolders()
-    const Entities = workspace:FindFirstChild("Entities")
-    if(Entities) Ignored:push(Entities)
-    Params.FilterDescendantsInstances = Ignored
-    return Params
-}
 
 -- The ground it slams down on (Ground), shaken as a knockback landing on it, heard from Hand
 -- (where the hand rests), with its own slam over it (shared/SkillEffects/GTGaster/FistSlamEffect)

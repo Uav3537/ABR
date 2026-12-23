@@ -1,7 +1,7 @@
 import type { KnockbackInfo } from "../../../shared/Classes/Stats"
 import type { UltScene } from "./Ult"
 import { EYES_BEHIND, DETERMINATION_TIMES } from "../../../shared/SkillEffects/Asgore/UltTimeline"
-import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { MapParams } from "../../../shared/Common/Folders"
 import { IsDead } from "../../Core/Entity"
 import { PlayAnimation, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
@@ -11,7 +11,7 @@ import { GroundUnder } from "./Geyser"
 import { MoveByServer, OpenTeleportGoal } from "../../Movement/Movement"
 import { PlayerState } from "../../Core/Ingame"
 import { CommonFolder } from "../../../shared/Common/AssetFolders"
-import { Smooth } from "../../../shared/Common/Math"
+import { Smooth, Clamp01 } from "../../../shared/Common/Math"
 
 -- The Soul Ult's Determination (AsgoreUlt.txt, 3-1), on the server: the caster steps up to the
 -- one pinned, pulls it out of the ground by the hand, swings it back and throws it straight
@@ -49,13 +49,7 @@ const Sounds = CommonFolder("Sounds")
 
 -- What is in the way along the ground from From, Distance studs Way: the map, not anyone on it
 export function ClearAhead(From: Vector3, Way: Vector3, Distance: number): number {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    Params.RespectCanCollide = true
-    const Excluded: Instance[] = RuntimeFolders()
-    const Entities = workspace:FindFirstChild("Entities")
-    if(Entities) Excluded:push(Entities)
-    Params.FilterDescendantsInstances = Excluded
+    const Params = MapParams()
     const Hit = workspace:Raycast(From, Way * (Distance + WALL_GAP), Params)
     return Hit ? math.max(Hit.Distance - WALL_GAP, 0) : Distance
 }
@@ -124,7 +118,7 @@ export function PitchFromGround(Scene: UltScene, From: number): Vector3 | nil {
     Scene.Held.Path = (Now: number) => {
         const Since = Now - At(DETERMINATION_TIMES.Held)
         if(Since < WindTime) return Facing(Lifted:Lerp(WindAt, Smooth(Since / WindTime)))
-        const Alpha = math.clamp((Since - WindTime) / SwingTime, 0, 1)
+        const Alpha = Clamp01((Since - WindTime) / SwingTime)
         const Swing = Alpha * Alpha
         return Facing(WindAt:Lerp(ReleaseAt, Swing) + Over * math.sin(Swing * math.pi))
     }
@@ -175,7 +169,7 @@ export function PlayDetermination(Scene: UltScene) {
     const Turns = math.max(math.floor(Distance / ROLL_TURN + 0.5), 1)
     const ThrowAt = Scene.Now()
     const Rolled = (Since: number): CFrame => {
-        const Alpha = math.clamp(Since / DETERMINATION_TIMES.SlideTime, 0, 1)
+        const Alpha = Clamp01(Since / DETERMINATION_TIMES.SlideTime)
         const Along = Distance * (1 - (1 - Alpha) * (1 - Alpha))
         const Flat = ReleaseAt + Forward * Along
         const Ground = GroundUnder(Flat).Y + ROLL_HEIGHT

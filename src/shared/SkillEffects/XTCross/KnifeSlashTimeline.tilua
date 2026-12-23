@@ -1,0 +1,17 @@
+import { RiseAt } from "./KnifeSlamTimeline"
+
+-- X-Event's KnifeSlash (Knives page's second skill): the cutscene on the one his dash reached, as the
+-- original's (observed/XTCross/Knives2). The server holds them along it (server/Skills/XTCross/KnifeSlash)
+-- and every client draws it the same (KnifeSlashEffect)
+
+-- From reaching them to the hit that sends them flying
+export const CUT_TIME = 1.05
+-- They hang still this long, then float up this far
+const RISE_DELAY = 0.18
+const RISE_HEIGHT = 2
+
+-- Where the one held at From is, Time seconds into the cutscene
+export function HeldAt(From: CFrame, Size: number, Time: number): CFrame {
+    const Top = From.Position + Vector3.new(0, RISE_HEIGHT * Size, 0)
+    return CFrame.new(RiseAt(From.Position, Top, Time - RISE_DELAY)) * From.Rotation
+}

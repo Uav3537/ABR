@@ -28,7 +28,7 @@ export function SendChat(Player: Player, Raw: string, Class: ClassType | nil, Ph
     const Name = Player.Name
     const DisplayName = Player.DisplayName
     -- Each in its own thread: every one of these yields
-    for(const Recipient of Players:GetPlayers()) {
+    for(const [_, Recipient] of ipairs(Players:GetPlayers())) {
         task.spawn(() => {
             FireClient(Recipient, "ChatMessage", UserId, Name, DisplayName, Text, Class, Phase)
         })

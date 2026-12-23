@@ -1,5 +1,5 @@
 import type { SkillContext } from "../Skills"
-import { CancelKnockback, IsKnockedBack, Knockback } from "../../Combat/Knockback"
+import { CancelKnockback, IsKnockedBack, Knockback, LAND_SLIDE_SPEED } from "../../Combat/Knockback"
 import type { KnockbackInfo } from "../../../shared/Classes/Stats"
 import { HoldStun, Interruption, WatchInterrupt } from "../../Combat/Stun"
 import { PlaySkillAnimation } from "../../Core/Animation"
@@ -15,6 +15,7 @@ import { PlaySound } from "../../Core/Sound"
 import { Telekinesis2 } from "./TeleCounter"
 import { ColorCaught, HEART_OFFSET, PutOverlay, PutTeleHeart } from "./TeleHeart"
 import { ClassFolder } from "../../../shared/Common/AssetFolders"
+import { Flat } from "../../../shared/Common/Math"
 
 -- Sans's Telekinesis page, on the server: one handler per skill, in the page's order (Sans)
 
@@ -68,13 +69,13 @@ function Telekinesis1Grab(Context: SkillContext, ReleaseCaster: () => void, Watc
     -- Space: ahead, 5 up for each stud of it, 180 a second, flying 0.271 s (0.253 s in a second
     -- measure). On open ground it lands and slides as State 1.03, setting off at about 61 studs/s
     -- (Knockback's LAND_SLIDE_SPEED), for 1.58 s
-    const FLAT_THROW: KnockbackInfo = { Strength: 180, AirTime: 0.276, SlideDivide: 1.03 }
+    const FLAT_THROW: KnockbackInfo = { Strength: 180, AirTime: 0.276, SlideDivide: 1.03, CentreLanding: true }
     const THROWS: { [K in TeleKey]: TeleThrow } = {
         W: { Way: Vector2.new(0, 1), Up: 0, Knockback: FLAT_THROW },
         A: { Way: Vector2.new(-1, 0), Up: 0, Knockback: FLAT_THROW },
         S: { Way: Vector2.new(0, 0), Up: -1, Knockback: FLAT_THROW },
         D: { Way: Vector2.new(1, 0), Up: 0, Knockback: FLAT_THROW },
-        Space: { Way: Vector2.new(0, 1), Up: 5, Knockback: { Strength: 180, AirTime: 0.271, SlideDivide: 1.03 } },
+        Space: { Way: Vector2.new(0, 1), Up: 5, Knockback: { Strength: 180, AirTime: 0.271, SlideDivide: 1.03, CentreLanding: true, LandSpeed: LAND_SLIDE_SPEED } },
     }
 
     const Character = Context.Character
@@ -147,11 +148,11 @@ function Telekinesis1Grab(Context: SkillContext, ReleaseCaster: () => void, Watc
     const CasterRoot = Character:FindFirstChild("HumanoidRootPart")
     if(not CasterRoot or not CasterRoot:IsA("BasePart")) return
     const Look = CasterRoot.CFrame.LookVector
-    let Forward = Vector3.new(Look.X, 0, Look.Z)
+    let Forward = Flat(Look)
     Forward = Forward.Magnitude > 1e-3 ? Forward.Unit : Vector3.new(0, 0, -1)
     const Right = Vector3.new(-Forward.Z, 0, Forward.X)
-    const Flat = Right * Throw.Way.X + Forward * Throw.Way.Y
-    const Way = Flat + Vector3.new(0, Throw.Up, 0)
+    const Level = Right * Throw.Way.X + Forward * Throw.Way.Y
+    const Way = Level + Vector3.new(0, Throw.Up, 0)
     Knockback(Target, Way.X, Way.Y, Way.Z, Throw.Knockback)
 }
 

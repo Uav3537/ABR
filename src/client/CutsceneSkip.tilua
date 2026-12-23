@@ -1,5 +1,6 @@
 import { bridge } from "bridge"
 import type { ServerSend } from "../shared/Network/ServerSend"
+import { TouchOnly } from "../shared/Common/Input"
 
 -- "Press E to Skip", at the bottom right of the screen while this player is in a cutscene that can
 -- be skipped (server/Core/Cutscene, which says when through SetSkipPrompt). E, or a click or a tap
@@ -29,11 +30,6 @@ let Voted = false
 
 function Tween(Item: Instance, Time: number, Goal: { [string]: unknown }) {
     TweenService:Create(Item, TweenInfo.new(Time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Goal as any):Play()
-}
-
--- On a touch screen with no keyboard there is no E to press: it is tapped instead
-function TouchOnly(): boolean {
-    return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 }
 
 function Vote() {
@@ -153,6 +149,7 @@ export function SetSkipPrompt(Open: boolean, Votes: number, Total: number, HasVo
         }
         return
     }
+    -- With no E to press, it is tapped instead
     const Touch = TouchOnly()
     Prompt.Key.Visible = not Touch
     Prompt.Label.Position = UDim2.new(0, Touch ? 14 : 56, 0, 8)

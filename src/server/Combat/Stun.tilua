@@ -13,7 +13,8 @@ const RunService = game:GetService("RunService")
 -- Both hold it still alike; only a hit's interrupts what it casts, and only a hit's leaves it
 -- hanging in the air (Stats.HitStunned): under its own alone, a caster falls as ever
 
-type Spell = { Until: number, Cast: boolean }
+-- Through: no knockback ends it early (StunThrough)
+type Spell = { Until: number, Cast: boolean, Through?: boolean }
 
 -- Each of an entity's stuns: when it runs out, in os.clock, and its kind. Each goes once its
 -- Model is destroyed (InstanceMap)
@@ -165,11 +166,23 @@ export function Stun(Model: Model, Duration: number, Cast: boolean = false) {
     task.delay(Duration, Refresh, Model)
 }
 
--- Drops every stun Model is under, of either kind, at once: a knockback's own hold takes over
--- from them, so none outlasts it. What a HoldStun returned still releases safely after
+-- Stun, but one that runs its whole Duration whatever knockback Model is put in meanwhile (X-Event's
+-- KnifeImpale): got up before then, it is still stunned. As with Stun, a knockback it is in already is
+-- to be ended first
+export function StunThrough(Model: Model, Duration: number) {
+    if(not (Duration > 0) or IsKnockedBack(Model)) return
+    Interrupt(Model)
+    Add(Model, { Until: os.clock() + Duration, Cast: false, Through: true })
+    task.delay(Duration, Refresh, Model)
+}
+
+-- Drops every stun Model is under, of either kind, at once, but a StunThrough's: a knockback's own hold
+-- takes over from them, so no other outlasts it. What a HoldStun returned still releases safely after
 export function ClearStuns(Model: Model) {
-    if(not Stuns[Model]) return
-    Stuns[Model] = nil
+    const List = Stuns[Model]
+    if(not List) return
+    const Kept = List:filter((Spell) => Spell.Through == true)
+    Stuns[Model] = Kept.length > 0 ? Kept : nil
     Refresh(Model)
 }
 

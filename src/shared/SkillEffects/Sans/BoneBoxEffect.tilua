@@ -1,7 +1,7 @@
 import { MovesFolder } from "../../Common/Folders"
 import { PlayBoneSound } from "./BoneSounds"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
-import { AssetModels } from "../../Common/AssetFolders"
+import { BoneBoxTemplate } from "./BoneTemplates"
 
 -- Sans's Bone Box as each client sees it (server/Skills/Sans/BoneBox). It first shows as a warning, heard
 -- as BoxWarn; then, as the original (decompiled/SansBo4): the box's own look fades out over
@@ -33,12 +33,6 @@ const DEPTH = [11, 13]
 const TILT = math.rad(20)
 const DRIFT = 3
 
-function GetTemplate(): Model | nil {
-    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("Bonebox")
-    if(Found and Found:IsA("Model") and Found:FindFirstChild("Box")?:IsA("BasePart")) return Found
-    return nil
-}
-
 function Tween(Part: Instance, Time: number, Style: Enum.EasingStyle, Direction: Enum.EasingDirection, Goal: { [string]: any }) {
     TweenService:Create(Part, TweenInfo.new(Time, Style, Direction), Goal):Play()
 }
@@ -50,7 +44,7 @@ function Tween(Part: Instance, Time: number, Style: Enum.EasingStyle, Direction:
 export function PlayBoneBox(Id: number, Center: CFrame, StartedAt: number, WarnTime: number, HoldTime: number, Seed: number) {
     const Late = workspace:GetServerTimeNow() - StartedAt
     if(Late > WarnTime + HoldTime) return
-    const Template = GetTemplate()
+    const Template = BoneBoxTemplate()
     if(not Template) return
     const Box = Template:Clone()
     const BoxPart = Box:FindFirstChild("Box") as BasePart
@@ -109,7 +103,7 @@ export function PlayBoneBox(Id: number, Center: CFrame, StartedAt: number, WarnT
         for(const Bone of Placed) {
             Tween(Bone.Part, Bone.Time, Enum.EasingStyle.Back, Enum.EasingDirection.In, { CFrame: Bone.Bottom })
         }
-        task.delay(FADE_AFTER, function() {
+        task.delay(FADE_AFTER, () => {
             if(Box.Parent == nil) return
             for(const Bone of Placed) {
                 Tween(Bone.Part, FADE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, { Transparency: 1 })

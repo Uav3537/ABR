@@ -4,7 +4,7 @@ import { TeleCounterTimes as Times, BEHIND, SIDE, PIN_AHEAD, CEILING, MIN_STRETC
 import { RuntimeFolders } from "../../../shared/Common/Folders"
 import { ArmCounter } from "../../Combat/Counter"
 import { Damage } from "../../Combat/Damage"
-import { FootDepth, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { FootDepth, Knockback, LAND_SLIDE_SPEED, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
 import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
 import { OpenTeleportGoal } from "../../Movement/Movement"
 import { PlaySkillAnimation } from "../../Core/Animation"
@@ -17,6 +17,7 @@ import { BlasterSettings, SummonBlaster } from "./Blaster"
 import { PutCaughtHeart } from "./TeleHeart"
 import { ClassFolder } from "../../../shared/Common/AssetFolders"
 import { FireAll } from "../../Core/ClientSend"
+import { Flat } from "../../../shared/Common/Math"
 
 -- Sans's Telekinesis counter (Telekinesis2), on the server, after Sans_Counter.mp4. Used, the
 -- caster stands as it is (no animation of its own), outlined in red (server/Combat/Counter), armed
@@ -63,7 +64,7 @@ const BLASTER: BlasterSettings = {
     -- Left out: the one caught is let go first, then sent flying here (THROW)
 }
 -- Once the beam is over, the one caught flies off along it, as Blaster2's own
-const THROW: KnockbackInfo = { Strength: 75, AirTime: 0.5, SlideDivide: 1.03 }
+const THROW: KnockbackInfo = { Strength: 69, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true, LandSpeed: LAND_SLIDE_SPEED }
 
 const Sounds = ClassFolder("Sounds", "Sans")
 const SnapSound = Sounds:WaitForChild("Telekinesis"):WaitForChild<Sound>("Snap")
@@ -113,8 +114,8 @@ function PlayTeleCounter(Player: Player, Character: Model, Attacker: Model, Move
     const TargetGone = () => Attacker.Parent == nil or TargetRoot.Parent == nil or IsDead(Attacker)
     const Result = pcall(() => {
         -- The way the swinger faces, across the ground (toward the caster, as it swung)
-        let Forward = Vector3.new(TargetRoot.CFrame.LookVector.X, 0, TargetRoot.CFrame.LookVector.Z)
-        if(Forward.Magnitude < 1e-3) Forward = Vector3.new(TargetRoot.Position.X - CasterRoot.Position.X, 0, TargetRoot.Position.Z - CasterRoot.Position.Z)
+        let Forward = Flat(TargetRoot.CFrame.LookVector)
+        if(Forward.Magnitude < 1e-3) Forward = Flat(TargetRoot.Position - CasterRoot.Position)
         if(Forward.Magnitude < 1e-3) Forward = Vector3.new(0, 0, -1)
         Forward = Forward.Unit
         const Right = Forward:Cross(Vector3.yAxis).Unit
@@ -214,6 +215,8 @@ function PlayTeleCounter(Player: Player, Character: Model, Attacker: Model, Move
         BeamWay = Face.LookVector
         SummonBlaster(Character, Face, BLASTER)
         Finished = not CasterGone() and not TargetGone()
+        -- Sent flying from where its clients see the beam has shoved it
+        if(Finished) TargetRoot.CFrame = CaughtCFrame(Path, Times.End)
     })
 
     -- Everything back, however it ended

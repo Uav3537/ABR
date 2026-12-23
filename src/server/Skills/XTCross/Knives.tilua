@@ -1,0 +1,153 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { InstanceMap } from "../../../shared/Common/InstanceMap"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { Stun } from "../../Combat/Stun"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+
+-- X-Event's change between his Normal and Knives pages, as the original's (its Module's OnSwitch and
+-- the server's "Knife" message, seen live 2026-12-22): turning to Knives, he says "Where are the
+-- knives?", is stunned and plays his KnifeSummon, and as the stun ends his greatsword (the original's
+-- Knife model) appears in his right hand with a burst of glitch and a sound. Turning back to Normal
+-- there is no stun and no animation: the sword goes with the same sound and burst. client/Controller
+-- changes his stance (Pages' Anims) and says which page is shown (server/Handler's Page). In phase 2 the
+-- sword is purple (the original's KnifePurple): the change into it leaves him with it in hand, on this page
+-- already (HoldPhaseKnife)
+
+-- Seen live: stunned 1.003 s, the sword in the moment the stun ended, its glitch off 0.1 s on, and
+-- as it goes the sword stays 0.1 s more
+const SUMMON_STUN = 1
+const KNIFE_AT = 1
+export const GLITCH_TIME = 0.1
+const GONE_AT = 0.1
+const SAY = "Where are the knives?"
+
+type Held = {
+    -- Which summon this is: a later page turn makes an earlier one's wait do nothing
+    Id: number,
+    Phase: number,
+    Knife: Model | nil,
+    Summon: Animation | nil
+}
+
+const Holding: { [Model]: Held } = InstanceMap()
+let NextId = 0
+
+export function KnifeGlitch(Knife: Model, On: boolean) {
+    for(const [_, Each] of ipairs(Knife:GetDescendants())) {
+        if(Each:IsA("ParticleEmitter")) Each.Enabled = On
+    }
+}
+
+-- A clone of Template jointed to To, a part of Character's: its own part named Holder holds the Motor6D. At
+-- its own size, not his, and glitching until KnifeGlitch says otherwise. Nil without the model in Studio.
+-- Also his OVERWRITE button (server/Skills/XTCross/Overwrite)
+export function AttachModel(Character: Model, Template: Instance | nil, Holder: string, To: BasePart, Name: string): Model | nil {
+    if(not Template or not Template:IsA("Model")) return nil
+    const Made = Template:Clone()
+    const Joint = Made:FindFirstChild(Holder)?:FindFirstChildOfClass("Motor6D")
+    if(not Joint) {
+        Made:Destroy()
+        return nil
+    }
+    for(const [_, Part] of ipairs(Made:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = false
+        Part.Massless = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+    }
+    Made:PivotTo(To.CFrame)
+    Joint.Part0 = To
+    Made.Name = Name
+    KnifeGlitch(Made, true)
+    Made.Parent = Character
+    return Made
+}
+
+-- The greatsword jointed to Character's right arm, at its own size, not his (the original's is 1 on
+-- his 0.95, seen live): its Main part holds the Motor6D from the arm. Nil without the model in Studio
+-- (Assets.Models.XTCross.Knife, KnifePurple from phase 2)
+export function PutKnife(Character: Model, Phase: number): Model | nil {
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild(Phase >= 2 ? "KnifePurple" : "Knife")
+    const Arm = Character:FindFirstChild("Right Arm")
+    if(not Arm or not Arm:IsA("BasePart")) return nil
+    return AttachModel(Character, Template, "Main", Arm, "Knife")
+}
+
+-- Its red Overlay seen or not
+export function KnifeRed(Knife: Model, On: boolean) {
+    const Overlay = Knife:FindFirstChild("Overlay")?:FindFirstChild("Overlay")
+    if(Overlay and Overlay:IsA("BasePart")) Overlay.Transparency = On ? 0 : 1
+}
+
+-- Knife gone in a burst of glitch
+export function DropKnife(Knife: Model) {
+    KnifeGlitch(Knife, true)
+    task.delay(GLITCH_TIME, KnifeGlitch, Knife, false)
+    task.delay(GONE_AT, () => Knife:Destroy())
+}
+
+-- What Character holds gone at once, with no burst: as the change into phase 2 starts
+export function ClearKnife(Character: Model) {
+    const Now = Holding[Character]
+    if(not Now) return
+    Holding[Character] = nil
+    if(Now.Summon) StopAnimations(Character, [Now.Summon], 0.1)
+    Now.Knife?:Destroy()
+}
+
+-- Character left holding Phase's greatsword, as if it had been summoned: its page turning to Knives then
+-- does nothing more. Anything it held before goes
+export function HoldPhaseKnife(Character: Model, Phase: number): Model | nil {
+    ClearKnife(Character)
+    const Knife = PutKnife(Character, Phase)
+    if(not Knife) return nil
+    NextId++
+    Holding[Character] = { Id: NextId, Phase: Phase, Knife: Knife, Summon: nil }
+    task.delay(GLITCH_TIME, KnifeGlitch, Knife, false)
+    return Knife
+}
+
+-- Character now in Phase: a greatsword held from another one is not this one's
+export function PhaseKnife(Character: Model, Phase: number) {
+    const Now = Holding[Character]
+    if(Now and Now.Phase ~= Phase) ClearKnife(Character)
+}
+
+-- Character's page turned to Knives (On) or off it, in its Phase: nothing if it already is as asked
+export function SetKnivesPage(Character: Model, Phase: number, On: boolean) {
+    const Now = Holding[Character]
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Spawn = XTCrossSound(Phase, "Knives", "Spawn")
+
+    if(not On) {
+        if(not Now) return
+        Holding[Character] = nil
+        if(Now.Summon) StopAnimations(Character, [Now.Summon], 0.1)
+        const Knife = Now.Knife
+        if(not Knife) return
+        if(Spawn) PlaySound(Spawn, Root)
+        DropKnife(Knife)
+        return
+    }
+
+    if(Now) return
+    NextId++
+    const Own: Held = { Id: NextId, Phase: Phase, Knife: nil, Summon: XTCrossAnimation(Phase, "Knives", "Summon") }
+    Holding[Character] = Own
+    Stun(Character, SUMMON_STUN, true)
+    if(Own.Summon) PlayAnimation(Character, Own.Summon, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    FireAll("XTCrossSay", Character, SAY, XTCrossSound(Phase, "Knives", "Say"))
+    task.delay(KNIFE_AT, () => {
+        if(Holding[Character] ~= Own or Character.Parent == nil) return
+        const Knife = PutKnife(Character, Phase)
+        Own.Knife = Knife
+        if(not Knife) return
+        if(Spawn) PlaySound(Spawn, Root)
+        task.delay(GLITCH_TIME, KnifeGlitch, Knife, false)
+    })
+}

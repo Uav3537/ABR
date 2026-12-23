@@ -11,6 +11,7 @@ import { CanHit, GetEntity, IsDead, MarkChanged } from "./Core/Entity"
 import { ClassInfos, RealStat, SwingDamage } from "../shared/Classes/ClassConfig"
 import { AllowPush } from "./Movement/Movement"
 import { FireAll, FireClient } from "./Core/ClientSend"
+import { Flat } from "../shared/Common/Math"
 
 -- AttackDummy, for testing what meets a swing (a counter, a block, a dodge): over and over, once
 -- a player comes within START_RANGE, it turns to the nearest one and swings Asgore's whole combo at it (his
@@ -97,14 +98,14 @@ function Hit(Dummy: Model, Root: BasePart, Victim: Model, Index: number): boolea
     const Result = Damage(Dummy, Victim, SwingDamage(Combo, Index))
     if(Result.Blocked) return true
     const Look = Root.CFrame.LookVector
-    const Flat = Vector3.new(Look.X, 0, Look.Z).Unit
+    const Level = Flat(Look).Unit
     if(Finishing) {
-        const Way = Flat + Vector3.new(0, Combo.Finisher.Up, 0)
+        const Way = Level + Vector3.new(0, Combo.Finisher.Up, 0)
         if(Result.Dodged) Stun(Victim, Combo.Hitbox.Stun)
         else Knockback(Victim, Way.X, Way.Y, Way.Z, Combo.Finisher.Knockback)
     } else if(not IsKnockedBack(Victim)) {
         Stun(Victim, Combo.Hitbox.Stun)
-        const Pushed = Flat * Combo.Hitbox.Knockback
+        const Pushed = Level * Combo.Hitbox.Knockback
         const Player = Players:GetPlayerFromCharacter(Victim)
         if(Player) {
             AllowPush(Player, Combo.Hitbox.Knockback, Combo.Hitbox.KnockbackTime)
@@ -134,8 +135,8 @@ function Chase(Dummy: Model, Root: BasePart, Time: number) {
         const Target = NearestPlayer(Root)
         const TargetRoot = Target?:FindFirstChild("HumanoidRootPart")
         if(not TargetRoot or not TargetRoot:IsA("BasePart")) continue
-        const Flat = Vector3.new(TargetRoot.Position.X, Root.Position.Y, TargetRoot.Position.Z)
-        const Way = Flat - Root.Position
+        const Level = Vector3.new(TargetRoot.Position.X, Root.Position.Y, TargetRoot.Position.Z)
+        const Way = Level - Root.Position
         if(Way.Magnitude < 1e-3) continue
         const Step = math.clamp(Way.Magnitude - LUNGE_SHORT, 0, LUNGE_SPEED * Delta)
         const At = Root.Position + Way.Unit * Step

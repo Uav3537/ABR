@@ -1,0 +1,1013 @@
+import { CastFrame, CasterSeen, CasterUlt, SEAT, SEAT_HEIGHT, SEAT_LEAN, TargetUlt, XTCrossUltCast as Cast, XTCrossUltTimes as Times } from "./UltTimeline"
+import type { RewriteFrame } from "../XTFrisk/RewriteTimeline"
+import { Drive, DropActor, Glitch, NewActor, Ring, Sparks, SpeedLines, Sphere } from "../XTFrisk/RewriteEffect"
+import { WideFov } from "../GTGaster/CounterEffect"
+import { SetLocalHidden } from "../Sans/TeleCounterEffect"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { InRange, Tween } from "../../Effects/EffectParts"
+import { CloseScreen, FlashScreen, IsViewer, OpenScreen, SetBlack, TakeCamera } from "../../Effects/Cutscene"
+import type { CutsceneScreen } from "../../Effects/Cutscene"
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { EffectsFolder, RuntimeFolders } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth, Flat } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+import { StartShake, StopShake } from "../../Camera/CameraShaker"
+
+-- X-Event's Ult as each client sees it, on the server's clock (UltTimeline). The server moves, holds
+-- and hits (server/Skills/XTCross/Ult).
+--   The cast: his own character posed joint by joint over whatever its Animator plays, and the ring of
+--   red knives that becomes the greatsword.
+--   The cutscene: R6 copies of the two (as XTFrisk's Rewrite's), for everyone. The two alone also get the
+--   bars, the camera, a dark stage in place of the map (MakeStage), and the flat pictures over the
+--   screen (Picture): black on red as the first cut opens, white on black as he lands and before the
+--   last cut, then the red cut and the one cut in two. Those are copies of the copies in
+--   ViewportFrames, seen from where the camera is, so they line up with the world
+
+const ContentProvider = game:GetService("ContentProvider")
+const RunService = game:GetService("RunService")
+
+const CAMERA_BIND = "XTCrossUltCamera"
+const RED = Color3.fromRGB(255, 20, 0)
+const WHITE = Color3.new(1, 1, 1)
+const BLACK = Color3.new(0, 0, 0)
+const DUST = Color3.fromRGB(150, 145, 140)
+const RIM = Color3.fromRGB(225, 228, 245)
+const V = Vector3.new
+-- A moment this late (a client that came in late) is not played
+const LATE = 0.15
+
+-- The cast ---------------------------------------------------------------------------------------
+
+-- The ring round his hand: how many knives, how far out, and each one's scale (Assets.Models.XTCross.
+-- KnifeProjectile, 16 studs long at 1)
+const RING_COUNT = 10
+const RING_OUT = 1.25
+const RING_SCALE = 0.085
+const DARK = Color3.fromRGB(40, 40, 44)
+
+type RingKnife = { Model: Model, Parts: BasePart[] }
+
+function MakeRing(): RingKnife[] {
+    const Made: RingKnife[] = []
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("KnifeProjectile")
+    if(not Template or not Template:IsA("Model")) return Made
+    for(_ = 1, RING_COUNT) {
+        const Model = Template:Clone()
+        Model:ScaleTo(RING_SCALE)
+        const Parts: BasePart[] = []
+        for(const [_, Item] of ipairs(Model:GetDescendants())) {
+            if(not Item:IsA("BasePart")) continue
+            Item.Anchored = true
+            Item.CanCollide = false
+            Item.CanQuery = false
+            Item.CanTouch = false
+            Item.CastShadow = false
+            if(Item == Model.PrimaryPart) {
+                Item.Transparency = 1
+                continue
+            }
+            if(Item:IsA("MeshPart")) Item.TextureID = ""
+            Item.Transparency = 0
+            Item.Material = Enum.Material.Neon
+            Item.Color = RED
+            Parts:push(Item)
+        }
+        Made:push({ Model: Model, Parts: Parts })
+    }
+    return Made
+}
+
+export function PlayXTCrossUltCast(Id: number, StartedAt: number, Character: Model) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    -- Its mesh not loaded yet, the greatsword would be missing from the picture as he runs them through
+    const Sword = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("Knife")
+    if(Sword) task.spawn(() => pcall(() => ContentProvider:PreloadAsync([Sword])))
+    const Knives = MakeRing()
+    const Rng = Random.new()
+    const Driven: { [Motor6D]: boolean } = {}
+
+    -- After the Animator, which sets Transform each frame before this
+    const Posing = RunService.PreSimulation:Connect(() => {
+        const Frame = CastFrame(Now())
+        const Scale = Character:GetScale()
+        for(const [_, Item] of ipairs(Character:GetDescendants())) {
+            if(not Item:IsA("Motor6D") or not Item.Part1) continue
+            const Base = Item.C0
+            const Joint = Frame.Joints[Item.Part1.Name]
+            if(Item.Part0 == Root) {
+                Item.Transform = Base:Inverse() * CFrame.new(Frame.At * Scale) * Frame.Turn * Base
+            } else if(Joint) {
+                const Turn = Joint.Turn
+                const Goal = CFrame.new(Base.Position + Joint.Move * Scale) * CFrame.Angles(math.rad(Turn.X), math.rad(Turn.Y), math.rad(Turn.Z)) * Base.Rotation
+                Item.Transform = Base:Inverse() * Goal
+            } else continue
+            Driven[Item] = true
+        }
+    })
+
+    let LastJump = 0
+    let Shift = Vector3.zero
+    const Drawing = RunService.RenderStepped:Connect(() => {
+        const Time = Now()
+        const Arm = Character:FindFirstChild("Right Arm")
+        const Shown = Time < Cast.Sword and Arm ~= nil and Arm:IsA("BasePart")
+        const Glitching = Time >= Cast.Ring and Time < Cast.Dark + 0.04
+        if(Glitching and os.clock() - LastJump > 0.03) {
+            LastJump = os.clock()
+            Shift = Vector3.new(Rng:NextNumber(-0.35, 0.35), Rng:NextNumber(-0.12, 0.12), 0)
+        }
+        if(not Glitching) Shift = Vector3.zero
+        const Closing = Smooth((Time - Cast.Close) / (Cast.Sword - Cast.Close))
+        for(const [i, Knife] of Knives:entries()) {
+            const Out = Time >= Lerp(Cast.Knives, Cast.Ring, (i - 1) / RING_COUNT)
+            if(not Shown or not Out or not Arm or not Arm:IsA("BasePart")) {
+                Knife.Model.Parent = nil
+                continue
+            }
+            const Hand = (Arm.CFrame * CFrame.new(0, -Arm.Size.Y * 0.55, 0)).Position
+            const Turn = math.pi * 2 * (i - 1) / RING_COUNT + Closing * 1.4
+            const Way = Root.CFrame:VectorToWorldSpace(Vector3.new(math.cos(Turn), math.sin(Turn), 0))
+            const Jump = i % 2 == 0 ? Shift : -Shift
+            const At = Hand + Way * RING_OUT * (1 - Closing * 0.8) + Root.CFrame:VectorToWorldSpace(Jump)
+            Knife.Model:PivotTo(CFrame.lookAt(At, At + Way, Root.CFrame.LookVector) * CFrame.Angles(0, 0, math.pi / 2))
+            const Dark = Time >= Cast.Dark and Time < Cast.Close
+            for(const Part of Knife.Parts) {
+                Part.Color = Dark ? DARK : RED
+                Part.Material = Dark ? Enum.Material.SmoothPlastic : Enum.Material.Neon
+            }
+            Knife.Model.Parent = EffectsFolder
+        }
+    })
+
+    let Burst = false
+    const Watching = RunService.RenderStepped:Connect(() => {
+        if(Burst or Now() < Cast.Dash) return
+        Burst = true
+        if(Now() - Cast.Dash > LATE) return
+        const Way = Root.CFrame.LookVector
+        Ring(Root.Position, Way, 2, 15, 1, 0.3, WHITE, 0.3)
+        Ring(Root.Position - Vector3.new(0, 2.6, 0), Vector3.yAxis, 2, 16, 0.6, 0.35, DUST, 0.4)
+    })
+
+    let Ended = false
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        ClearCancel(Id)
+        Posing:Disconnect()
+        Drawing:Disconnect()
+        Watching:Disconnect()
+        for(const Knife of Knives) Knife.Model:Destroy()
+        for(const [Motor] of pairs(Driven)) Motor.Transform = CFrame.identity
+    }
+    OnCancel(Id, Finish)
+    -- Should the server's word never come
+    task.delay(Cast.Dash + 2, Finish)
+}
+
+-- The flat pictures ------------------------------------------------------------------------------
+
+-- Model as it stands, all one Color: no clothes, faces or textures, its parts still
+function FlatCopy(Source: Model, Color: Color3): Model {
+    const Model = Instance.new("Model")
+    for(const [_, Item] of ipairs(Source:GetDescendants())) {
+        if(not Item:IsA("BasePart") or Item.Transparency >= 1 or Item.Name == "HumanoidRootPart") continue
+        const Copy = Item:Clone()
+        for(const [_, Child] of ipairs(Copy:GetChildren())) {
+            if(not Child:IsA("DataModelMesh")) Child:Destroy()
+        }
+        if(Copy:IsA("MeshPart")) Copy.TextureID = ""
+        const Mesh = Copy:FindFirstChildOfClass("SpecialMesh")
+        if(Mesh) {
+            Mesh.TextureId = ""
+            Mesh.VertexColor = Vector3.one
+        }
+        Copy.Anchored = true
+        Copy.Material = Enum.Material.SmoothPlastic
+        Copy.Color = Color
+        Copy.CFrame = Item.CFrame
+        Copy.Parent = Model
+    }
+    return Model
+}
+
+export function Fill(Parent: Instance, Name: string, Color: Color3 | nil): Frame {
+    const Made = Instance.new("Frame")
+    Made.Name = Name
+    Made.Size = UDim2.fromScale(1, 1)
+    Made.BorderSizePixel = 0
+    Made.BackgroundTransparency = Color ? 0 : 1
+    if(Color) Made.BackgroundColor3 = Color
+    Made.ZIndex = 1
+    Made.Parent = Parent
+    return Made
+}
+
+function Viewport(Parent: Instance, Models: Model[], Color: Color3, View: CFrame, Fov: number): ViewportFrame {
+    const Made = Instance.new("ViewportFrame")
+    Made.Size = UDim2.fromScale(1, 1)
+    Made.BackgroundTransparency = 1
+    Made.BorderSizePixel = 0
+    -- Lit the same from everywhere, so nothing but the outline reads
+    Made.Ambient = WHITE
+    Made.LightColor = BLACK
+    Made.ZIndex = 1
+    const Eye = Instance.new("Camera")
+    Eye.CFrame = View
+    Eye.FieldOfView = Fov
+    Eye.Parent = Made
+    Made.CurrentCamera = Eye
+    for(const Model of Models) FlatCopy(Model, Color).Parent = Made
+    Made.Parent = Parent
+    return Made
+}
+
+-- Models all in Color on Back over the whole screen, as the camera has them at View
+export function Picture(Screen: CutsceneScreen | nil, Models: Model[], Color: Color3, Back: Color3, View: CFrame, Fov: number): Frame | nil {
+    if(not Screen or Screen.Closed) return nil
+    const Holder = Fill(Screen.Gui, "Picture", Back)
+    Viewport(Holder, Models, Color, View, Fov)
+    return Holder
+}
+
+-- The red cut down the screen, a curve thick in the middle: Drawn (0 to 1) how far down it has got, Left
+-- (1 to 0) how thick it still is. Laid out in shares of the screen
+const ARC_PIECES = 140
+const ARC_WIDTH = 0.17
+const ARC_FROM = Vector2.new(0.66, -0.12)
+const ARC_BY = Vector2.new(0.63, 0.55)
+const ARC_TO = Vector2.new(0.33, 1.14)
+function MakeArc(Holder: Frame): (Drawn: number, Left: number) => void {
+    const Pieces: Frame[] = []
+    for(i = 1, ARC_PIECES) {
+        const Piece = Fill(Holder, `Arc${i}`, RED)
+        Piece.AnchorPoint = Vector2.new(0.5, 0.5)
+        Pieces:push(Piece)
+    }
+    return (Drawn: number, Left: number) => {
+        const Size = Holder.AbsoluteSize
+        const At = (T: number): Vector2 => ARC_FROM:Lerp(ARC_BY, T):Lerp(ARC_BY:Lerp(ARC_TO, T), T) * Size
+        for(const [i, Piece] of Pieces:entries()) {
+            const From = At((i - 1) / ARC_PIECES * Drawn)
+            const To = At(i / ARC_PIECES * Drawn)
+            const Along = To - From
+            const Wide = math.sin(math.pi * (i - 0.5) / ARC_PIECES) * ARC_WIDTH * Size.X * Left
+            const Middle = From:Lerp(To, 0.5)
+            Piece.Visible = Drawn > 0 and Wide > 0.5
+            Piece.Position = UDim2.fromOffset(Middle.X, Middle.Y)
+            -- Overlapping, as they turn
+            Piece.Size = UDim2.fromOffset(Along.Magnitude * 1.3 + 2, Wide)
+            Piece.Rotation = math.deg(math.atan2(Along.Y, Along.X))
+        }
+    }
+}
+
+-- Model in white on black, cut in two down the middle of the picture: the halves drawn apart, their
+-- edges torn, bits of white between them. Gives back what moves it, Apart from 0 to 1
+const TORN = 13
+const BITS = 16
+function MakeSplit(Holder: Frame, Model: Model, View: CFrame, Fov: number): (Apart: number) => void {
+    const Rng = Random.new(7)
+    const Halves: Frame[] = []
+    for(const Side of [0, 1]) {
+        const Half = Fill(Holder, Side == 0 ? "Left" : "Right", nil)
+        Half.Size = UDim2.fromScale(0.5, 1)
+        Half.ClipsDescendants = true
+        const Seen = Viewport(Half, [Model], WHITE, View, Fov)
+        Seen.Size = UDim2.fromScale(2, 1)
+        Seen.Position = UDim2.fromScale(-Side, 0)
+        -- Black on the black behind: only the bites out of the white show
+        for(i = 1, TORN) {
+            const Tear = Fill(Half, "Tear", BLACK)
+            const Long = Rng:NextNumber(0.03, 0.15)
+            Tear.AnchorPoint = Vector2.new(0.5, 0.5)
+            Tear.SizeConstraint = Enum.SizeConstraint.RelativeYY
+            Tear.Size = UDim2.fromScale(Long * Rng:NextNumber(0.2, 0.5), Long)
+            Tear.Position = UDim2.fromScale(1 - Side, (i - 0.5 + Rng:NextNumber(-0.4, 0.4)) / TORN)
+            Tear.Rotation = (Side == 0 ? 1 : -1) * Rng:NextNumber(12, 60)
+        }
+        Halves:push(Half)
+    }
+    const Bits: { Item: Frame, At: Vector2, Way: Vector2 }[] = []
+    for(_ = 1, BITS) {
+        const Item = Fill(Holder, "Bit", WHITE)
+        const Long = Rng:NextNumber(0.008, 0.03)
+        Item.AnchorPoint = Vector2.new(0.5, 0.5)
+        Item.SizeConstraint = Enum.SizeConstraint.RelativeYY
+        Item.Size = UDim2.fromScale(Long * 0.55, Long)
+        Item.Rotation = Rng:NextNumber(-50, 50)
+        Bits:push({ Item: Item, At: Vector2.new(0.5 + Rng:NextNumber(-0.02, 0.02), Rng:NextNumber(0.22, 0.8)), Way: Vector2.new(Rng:NextNumber(-0.055, 0.055), Rng:NextNumber(-0.05, 0.05)) })
+    }
+    return (Apart: number) => {
+        Halves[1].Position = UDim2.fromScale(-0.034 * Apart, 0.022 * Apart)
+        Halves[2].Position = UDim2.fromScale(0.5 + 0.034 * Apart, -0.022 * Apart)
+        for(const Bit of Bits) {
+            const At = Bit.At + Bit.Way * Apart
+            Bit.Item.Position = UDim2.fromScale(At.X, At.Y)
+        }
+    }
+}
+
+-- In the world -----------------------------------------------------------------------------------
+
+function Bare(Size: Vector3, At: CFrame, Color: Color3): Part {
+    const Part = Instance.new("Part")
+    Part.Size = Size
+    Part.CFrame = At
+    Part.Color = Color
+    Part.Material = Enum.Material.Neon
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Parent = EffectsFolder
+    return Part
+}
+
+-- One gone (or come) as the reference has it: his shape drawn out into thin upright lines
+function UprightLines(At: Vector3, Scale: number) {
+    if(not InRange(At)) return
+    const Rng = Random.new()
+    for(_ = 1, 22) {
+        const Spot = At + Vector3.new(Rng:NextNumber(-1.3, 1.3), Rng:NextNumber(-2, 1.6), Rng:NextNumber(-1.3, 1.3)) * Scale
+        const Part = Bare(Vector3.new(0.07, Rng:NextNumber(1.2, 3.2), 0.07) * Scale, CFrame.new(Spot), WHITE)
+        const Time = Rng:NextNumber(0.14, 0.26)
+        Tween(Part, Time, { Size: Vector3.new(0, 5 * Scale, 0), CFrame: CFrame.new(Spot + Vector3.new(0, Rng:NextNumber(1, 3), 0) * Scale) })
+        task.delay(Time, () => Part:Destroy())
+    }
+}
+
+-- The ground broken round At: red cracks out from it, fading after Hold
+function Cracks(At: Vector3, Long: number, Hold: number) {
+    if(not InRange(At)) return
+    const Rng = Random.new()
+    for(i = 1, 11) {
+        const Turn = CFrame.new(At + Vector3.new(0, 0.04, 0)) * CFrame.Angles(0, math.pi * 2 * i / 11 + Rng:NextNumber(-0.2, 0.2), 0)
+        let From = Turn
+        for(const Share of [0.5, 0.3, 0.2]) {
+            const Length = Long * Share * Rng:NextNumber(0.75, 1.2)
+            From = From * CFrame.Angles(0, Rng:NextNumber(-0.45, 0.45), 0)
+            const Part = Bare(Vector3.new(0.2 * (Share + 0.3), 0.05, Length), From * CFrame.new(0, 0, -Length / 2), RED)
+            From = From * CFrame.new(0, 0, -Length)
+            task.delay(Hold, () => Tween(Part, 0.6, { Transparency: 1 }))
+            task.delay(Hold + 0.65, () => Part:Destroy())
+        }
+    }
+}
+
+-- The greatsword stood in the ground for him to sit on, its flat to the front
+function StandSword(Origin: CFrame, Scale: number): Model | nil {
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("Knife")
+    if(not Template or not Template:IsA("Model")) return nil
+    const Model = Template:Clone()
+    const Main = Model:FindFirstChild("Main")
+    if(not Main or not Main:IsA("BasePart")) {
+        Model:Destroy()
+        return nil
+    }
+    for(const [_, Item] of ipairs(Model:GetDescendants())) {
+        if(Item:IsA("Motor6D")) Item:Destroy()
+        if(Item:IsA("ParticleEmitter")) Item.Enabled = false
+        if(not Item:IsA("BasePart")) continue
+        Item.Anchored = Item == Main
+        Item.CanCollide = false
+        Item.CanQuery = false
+        Item.CanTouch = false
+    }
+    -- The handle's end, from Main: the blade lies along Main's -Z, under it
+    const End = Vector3.new(0, -1.58, 0.6)
+    const Top = Origin * CFrame.new((SEAT + Vector3.new(0, SEAT_HEIGHT, 0)) * Scale)
+    Main.CFrame = Top * CFrame.Angles(math.rad(SEAT_LEAN - 90), 0, 0) * CFrame.Angles(0, 0, math.pi / 2) * CFrame.new(-End)
+    Model.Parent = EffectsFolder
+    return Model
+}
+
+-- A red glint over an eye (Side: -1 their right, 1 their left), for Life
+function EyeGlint(Head: BasePart, Side: number, Size: number, Life: number) {
+    const Gui = Instance.new("BillboardGui")
+    Gui.Name = "UltGlint"
+    const Eye = Instance.new("Attachment")
+    Eye.Position = Vector3.new(0.17 * Side, 0.2, -0.62) * Head.Size.Y
+    Eye.Parent = Head
+    Gui.Adornee = Eye
+    Gui.AlwaysOnTop = true
+    Gui.LightInfluence = 0
+    Gui.Size = UDim2.fromScale(2.6 * Size, 2.6 * Size)
+    for(const [i, Ray] of [Vector2.new(0.95, 0.022), Vector2.new(0.016, 0.24), Vector2.new(0.055, 0.055)]:entries()) {
+        const Item = Fill(Gui, "Ray", i == 3 ? WHITE : RED)
+        Item.AnchorPoint = Vector2.new(0.5, 0.5)
+        Item.Position = UDim2.fromScale(0.5, 0.5)
+        Item.Size = UDim2.fromScale(0, 0)
+        if(i == 3) Item.Rotation = 45
+        Tween(Item, 0.07, { Size: UDim2.fromScale(Ray.X, Ray.Y) })
+        task.delay(Life * 0.55, () => Tween(Item, Life * 0.45, { Size: UDim2.fromScale(Ray.X * 1.4, 0) }))
+    }
+    Gui.Parent = Head
+    task.delay(Life, () => {
+        Gui:Destroy()
+        Eye:Destroy()
+    })
+}
+
+-- A cut of light through At along Way: thick in the middle, drawn to a point at both ends, thinning away
+-- after Hold
+function CutLight(At: Vector3, Way: Vector3, Long: number, Wide: number, Hold: number) {
+    if(not InRange(At)) return
+    for(const [i, Color] of [RED, WHITE]:entries()) {
+        const Share = i == 1 ? 1 : 0.4
+        const Part = Bare(Vector3.new(Wide * Share, Wide * Share, Long * 0.2), CFrame.lookAt(At, At + Way), Color)
+        const Mesh = Instance.new("SpecialMesh")
+        Mesh.MeshType = Enum.MeshType.Sphere
+        Mesh.Parent = Part
+        Tween(Part, 0.05, { Size: Vector3.new(Wide * Share, Wide * Share, Long) })
+        task.delay(Hold, () => Tween(Part, 0.22, { Size: Vector3.new(0, 0, Long * 1.15) }))
+        task.delay(Hold + 0.24, () => Part:Destroy())
+    }
+}
+
+-- A trail of light between two places on Part, for as long as it is on
+function MakeTrail(Part: BasePart, From: Vector3, To: Vector3, Color: Color3, Life: number, See: number): Trail {
+    const Ends: Attachment[] = []
+    for(const Spot of [From, To]) {
+        const End = Instance.new("Attachment")
+        End.Position = Spot
+        End.Parent = Part
+        Ends:push(End)
+    }
+    const Made = Instance.new("Trail")
+    Made.Attachment0 = Ends[1]
+    Made.Attachment1 = Ends[2]
+    Made.Color = ColorSequence.new(Color)
+    Made.LightEmission = 1
+    Made.LightInfluence = 0
+    Made.Lifetime = Life
+    Made.MinLength = 0
+    Made.Transparency = NumberSequence.new(See, 1)
+    Made.Enabled = false
+    Made.Parent = Part
+    return Made
+}
+
+-- The dark stage --------------------------------------------------------------------------------
+
+-- For the two alone it is all played in the dark, as the reference is: a black ball round the place, a
+-- floor in it, a light on them, and streaks of dull light going by. Whatever of the map or of anyone else
+-- stands inside is hidden meanwhile, the two's name tags and damage numbers with it
+const STAGE_RADIUS = 34
+const STAGE_MIDDLE = Vector3.new(0, 0, -4.5)
+const STREAKS = 26
+const STREAK_COLOR = Color3.fromRGB(46, 44, 38)
+type Stage = { Step: (Delta: number) => void, Drop: () => void }
+
+function MakeStage(Origin: CFrame, Scale: number, Mine: (Model | nil)[]): Stage {
+    const Made: Instance[] = []
+    const Radius = STAGE_RADIUS * Scale
+    const Middle = Origin * (STAGE_MIDDLE * Scale)
+    const Void = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("Void")?:Clone()
+    if(Void and Void:IsA("BasePart")) {
+        Void.Anchored = true
+        Void.CanCollide = false
+        Void.CanQuery = false
+        Void.CanTouch = false
+        Void.CastShadow = false
+        Void.Transparency = 0
+        Void.Size = Vector3.one * Radius * 2
+        Void.CFrame = CFrame.new(Middle)
+        Void.Parent = EffectsFolder
+        Made:push(Void)
+    }
+    const Floor = Bare(Vector3.new(0.05, Radius * 2, Radius * 2), CFrame.new(Middle) * CFrame.Angles(0, 0, math.pi / 2), BLACK)
+    Floor.Shape = Enum.PartType.Cylinder
+    Made:push(Floor)
+
+    const Lamp = Bare(Vector3.one * 0.1, Origin * CFrame.new(V(2, 9, -7) * Scale), BLACK)
+    Lamp.Transparency = 1
+    const Light = Instance.new("PointLight")
+    Light.Range = 40 * Scale
+    Light.Brightness = 1.1
+    Light.Shadows = false
+    Light.Parent = Lamp
+    Made:push(Lamp)
+
+    const Rng = Random.new()
+    const Streaks: { Part: BasePart, At: Vector3, Speed: number }[] = []
+    for(i = 1, STREAKS) {
+        const Part = Bare(Vector3.new(Rng:NextNumber(0.1, 0.5), Rng:NextNumber(0.1, 0.4), Rng:NextNumber(9, 22)) * Scale, Origin, STREAK_COLOR)
+        Made:push(Part)
+        Streaks:push({ Part: Part, At: V((i % 2 == 0 ? 1 : -1) * Rng:NextNumber(17, 21), Rng:NextNumber(0.5, 13), Rng:NextNumber(-20, 20)), Speed: Rng:NextNumber(50, 110) })
+    }
+
+    const Hidden: { [Instance]: number } = {}
+    const Guis: { [BillboardGui]: boolean } = {}
+    const HideGuis = (Parent: Instance) => {
+        for(const [_, Item] of ipairs(Parent:GetChildren())) {
+            if(not Item:IsA("BillboardGui") or not Item.Enabled or Item.Name == "UltGlint") continue
+            Guis[Item] = true
+            Item.Enabled = false
+        }
+    }
+    const Filter = OverlapParams.new()
+    Filter.FilterType = Enum.RaycastFilterType.Exclude
+    Filter.FilterDescendantsInstances = RuntimeFolders()
+    for(const Part of workspace:GetPartBoundsInRadius(Middle, Radius, Filter)) {
+        if(Part:IsA("Terrain")) continue
+        const Owner = Part:FindFirstAncestorOfClass("Model")
+        -- The two's own are hidden already, under their copies
+        if(Owner and (Owner == Mine[1] or Owner == Mine[2])) continue
+        Hidden[Part] = Part.LocalTransparencyModifier
+        Part.LocalTransparencyModifier = 1
+        HideGuis(Part)
+        for(const [_, Item] of ipairs(Part:GetChildren())) {
+            if(not Item:IsA("Decal")) continue
+            Hidden[Item] = Item.LocalTransparencyModifier
+            Item.LocalTransparencyModifier = 1
+        }
+    }
+
+    return {
+        Step: (Delta: number) => {
+            for(const Streak of Streaks) {
+                let Z = Streak.At.Z + Streak.Speed * Delta
+                if(Z > 20) Z = -20
+                Streak.At = V(Streak.At.X, Streak.At.Y, Z)
+                Streak.Part.CFrame = Origin * CFrame.new((Streak.At + V(0, 0, STAGE_MIDDLE.Z)) * Scale)
+            }
+            -- Each frame: a damage number's comes as it is dealt
+            for(i = 1, 2) {
+                const Model = Mine[i]
+                if(not Model) continue
+                for(const Name of ["Head", "HumanoidRootPart"]) {
+                    const Part = Model:FindFirstChild(Name)
+                    if(Part) HideGuis(Part)
+                }
+            }
+        },
+        Drop: () => {
+            for(const Item of Made) Item:Destroy()
+            for(const [Item, Was] of pairs(Hidden)) {
+                if(Item:IsA("BasePart") or Item:IsA("Decal")) Item.LocalTransparencyModifier = Was
+            }
+            for(const [Gui] of pairs(Guis)) Gui.Enabled = true
+        },
+    }
+}
+
+-- Drawn round, or what is dark on them would be lost in the dark behind
+function RimLight(Model: Model) {
+    if(Model:FindFirstChild("UltRim")) return
+    const Rim = Instance.new("Highlight")
+    Rim.Name = "UltRim"
+    Rim.FillTransparency = 1
+    Rim.OutlineColor = RIM
+    Rim.OutlineTransparency = 0.25
+    Rim.DepthMode = Enum.HighlightDepthMode.Occluded
+    Rim.Parent = Model
+}
+
+-- What he says at the end, as the reference has it: in a black box edged white, letter by letter
+const WORDS = "PEOPLE LIKE YOU WILL NEVER DESERVE A HAPPY ENDING!!"
+function MakeWords(Screen: CutsceneScreen): TextLabel {
+    const Box = Fill(Screen.Gui, "Words", BLACK)
+    Box.AnchorPoint = Vector2.new(0, 0.5)
+    Box.Position = UDim2.fromScale(0.56, 0.36)
+    Box.Size = UDim2.fromScale(0.34, 0.23)
+    Box.ZIndex = 4
+    const Edge = Instance.new("UIStroke")
+    Edge.Color = WHITE
+    Edge.Thickness = 3
+    Edge.Parent = Box
+    const Text = Instance.new("TextLabel")
+    Text.BackgroundTransparency = 1
+    Text.AnchorPoint = Vector2.new(0.5, 0.5)
+    Text.Position = UDim2.fromScale(0.5, 0.5)
+    Text.Size = UDim2.fromScale(0.9, 0.8)
+    Text.Font = Enum.Font.Arcade
+    Text.TextScaled = true
+    Text.TextColor3 = WHITE
+    Text.TextXAlignment = Enum.TextXAlignment.Left
+    Text.TextYAlignment = Enum.TextYAlignment.Top
+    Text.Text = WORDS
+    Text.MaxVisibleGraphemes = 0
+    Text.ZIndex = 5
+    Text.Parent = Box
+    return Text
+}
+
+-- The cutscene -----------------------------------------------------------------------------------
+
+-- Ends each one still playing, by the server's id
+const Playing: { [number]: () => void } = {}
+
+type Moment = { At: number, Do: () => void }
+
+-- What the two's screen draws of: their copies as they are now, and themselves
+type Seen = { Caster: () => Model | nil, Target: () => Model | nil, Real: (Model | nil)[], Play: (Path: string, Speed?: number) => void }
+
+-- CasterName and TargetName: the two, as the server names them; Caster and Target: their models, if this
+-- client has them. Their copies ("" for none), each one's root its Height over the ground, at its scale.
+-- Origin: the ground under the caster, facing the target. Phase: his, for his sounds
+export function PlayXTCrossUlt(Id: number, StartedAt: number, CasterName: string, TargetName: string, Caster: Model | nil, Target: Model | nil, CasterStandIn: string, CasterHeight: number, Scale: number, TargetStandIn: string, TargetHeight: number, TargetScale: number, Origin: CFrame, Phase: number) {
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    if(Now() > Times.End) return
+    Playing[Id]?.()
+
+    const Viewer = IsViewer(CasterName, TargetName)
+    const Place = (Frame: RewriteFrame, Height: number): CFrame =>
+        Origin * CFrame.new(Frame.At * Scale + Vector3.new(0, Height, 0)) * Frame.Turn
+    const CasterActor = NewActor(CasterStandIn, Scale, Place(CasterUlt(0), CasterHeight), Caster)
+    const TargetActor = NewActor(TargetStandIn, TargetScale, Place(TargetUlt(0), TargetHeight), Target)
+    const TS = TargetScale
+    const Forward = Origin.LookVector
+    const Side = Origin.RightVector
+    const Middle = (): Vector3 => Place(TargetUlt(Now()), TargetHeight).Position
+    const Under = (): Vector3 => {
+        const At = Origin:PointToObjectSpace(Middle())
+        return Origin * Flat(At)
+    }
+
+    let Ended = false
+    let Connection: RBXScriptConnection | nil = nil
+    let ReleaseViewer: (() => void) | nil = nil
+    let Stood: Model | nil = nil
+    let Trails: Trail[] | nil = nil
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        ReleaseViewer?.()
+        Playing[Id] = nil
+        ClearCancel(Id)
+        Connection?:Disconnect()
+        if(Caster) SetLocalHidden(Caster, 0)
+        if(Target) SetLocalHidden(Target, 0)
+        DropActor(CasterActor)
+        DropActor(TargetActor)
+        Stood?:Destroy()
+    }
+    Playing[Id] = Finish
+    OnCancel(Id, Finish)
+
+    const Play = (Path: string, Speed?: number) => {
+        const Found = FindPath(FindClassFolder("Sounds", "XTCross", Phase), Path)
+        if(Found and Found:IsA("Sound")) PlaySound(Found, Under(), 0, Speed)
+    }
+
+    const Moments: Moment[] = [
+        { At: Times.Glint, Do: () => Play("Teleport", 0.8) },
+        { At: Times.Dash, Do: () => {
+            Play("Knives/KnifeSlashSnap", 0.9)
+            Play("Lmb", 0.7)
+        } },
+        { At: Times.Passed, Do: () => {
+            const At = Origin * (Vector3.new(7, 0, -11.2) * Scale)
+            Ring(At, Vector3.yAxis, 2 * Scale, 15 * Scale, 0.6 * Scale, 0.4, DUST, 0.35)
+            Sparks(At, Forward + Vector3.yAxis * 0.4, 14, DUST, Scale)
+        } },
+        { At: Times.Slash, Do: () => {
+            Play("Knives/LmbHit", 0.85)
+            Play("Knives/KnifeImpale")
+            const At = Middle()
+            CutLight(At, Side + Vector3.yAxis * 0.42, 16 * TS, 0.5 * TS, 0.24)
+            Ring(At, Forward, 1 * TS, 14 * TS, 0.7 * TS, 0.35, WHITE, 0.2)
+            Sparks(At, -Forward, 26, RED, 1.3 * TS)
+            Sparks(At, Side, 12, WHITE, 1.2 * TS)
+        } },
+        { At: Times.Vanish, Do: () => {
+            Play("Knives/KnifeSlashSnap")
+            UprightLines(Place(CasterUlt(Times.Vanish - 0.01), CasterHeight).Position, Scale)
+        } },
+        { At: Times.Appear, Do: () => {
+            Play("Knives/KnifeSlashSnap", 1.2)
+            UprightLines(Place(CasterUlt(Times.Appear), CasterHeight).Position, Scale)
+        } },
+        { At: Times.Drop, Do: () => Play("Knives/KnifeSlam") },
+        { At: Times.Slam, Do: () => {
+            Play("Knives/KnifeImpale", 0.8)
+            Play("Knives/LmbHit", 0.7)
+            const At = Under()
+            Cracks(At, 7.5 * Scale, 2.4)
+            Ring(At, Vector3.yAxis, 3 * Scale, 38 * Scale, 1.6 * Scale, 0.5, WHITE, 0.1)
+            Ring(At, Vector3.yAxis, 2 * Scale, 22 * Scale, 2.6 * Scale, 0.65, RED, 0.35)
+            Sparks(At, Vector3.yAxis, 28, WHITE, 1.7 * Scale)
+            Sparks(At, Vector3.yAxis, 18, RED, 1.5 * Scale)
+        } },
+        { At: Times.Rip, Do: () => {
+            Play("Knives/LmbHit", 1.1)
+            const At = Middle()
+            CutLight(At, Vector3.yAxis + Forward * 0.35, 13 * TS, 0.4 * TS, 0.06)
+            Ring(At, Vector3.yAxis, 1 * TS, 13 * TS, 1 * TS, 0.35, WHITE, 0.15)
+            Sparks(At, Vector3.yAxis, 22, RED, 1.3 * TS)
+        } },
+        { At: Times.Crouch, Do: () => {
+            Play("Teleport", 1.1)
+            Ring(Origin.Position, Vector3.yAxis, 14 * Scale, 2 * Scale, 0.4 * Scale, 0.3, RED, 0.3)
+        } },
+        { At: Times.Arc, Do: () => Play("Knives/KnifeSlam", 1.15) },
+        { At: Times.Split, Do: () => {
+            Play("Knives/KnifeImpale", 0.65)
+            Play("Knives/LmbHit", 0.6)
+            const At = Middle()
+            CutLight(At, Vector3.yAxis + Side * 0.25, 22 * TS, 0.8 * TS, 0.12)
+            Ring(At, Forward, 2 * TS, 26 * TS, 1 * TS, 0.4, RED, 0.1)
+            Sparks(At, nil, 30, RED, 1.5 * TS)
+        } },
+        { At: Times.Plant, Do: () => {
+            Play("Knives/KnifeImpale", 0.9)
+            const Made = StandSword(Origin, Scale)
+            Stood = Made
+            if(Made) {
+                if(Viewer) RimLight(Made)
+                -- The one in his hands is this one now
+                const Held = CasterActor.Item.Model?:FindFirstChild("Knife")
+                if(Held) {
+                    for(const [_, Item] of ipairs(Held:GetDescendants())) {
+                        if(Item:IsA("BasePart")) Item.Transparency = 1
+                    }
+                }
+            }
+            const At = Origin * (SEAT * Scale)
+            Cracks(At, 3.6 * Scale, 1.6)
+            Ring(At, Vector3.yAxis, 1 * Scale, 17 * Scale, 0.8 * Scale, 0.4, WHITE, 0.25)
+            Sparks(At, Vector3.yAxis, 14, DUST, Scale)
+        } },
+    ]
+    let Next = 1
+
+    if(Viewer) {
+        ReleaseViewer = PlayViewer(Now, Origin, Scale, TargetHeight / Scale, { Caster: () => CasterActor.Item.Model, Target: () => TargetActor.Item.Model, Real: [Caster, Target], Play: Play })
+    }
+
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Finish()
+            return
+        }
+        while(Next <= Moments.length and Cut >= Moments[Next].At) {
+            const Moment = Moments[Next]
+            Next += 1
+            if(Cut - Moment.At < LATE or Moment.At == Times.Plant) Moment.Do()
+        }
+        if(Caster) SetLocalHidden(Caster, CasterActor.Item.Model ? 1 : 0)
+        if(Target) SetLocalHidden(Target, TargetActor.Item.Model ? 1 : 0)
+
+        -- Locked on a blow: shaking, less and less
+        const Since = Cut < Times.Vanish ? Cut - Times.Slash : Cut - Times.Slam
+        const Shaken = Since > 0 and Cut < Times.Rip ? 0.18 * (1 - Clamp01(Since / 0.45)) : 0
+        const Jitter = (Amount: number, Seed: number): CFrame =>
+            CFrame.new(math.sin(Cut * 97 + Seed) * Amount, math.cos(Cut * 83 + Seed) * Amount * 0.5, math.sin(Cut * 71 + Seed) * Amount * 0.4)
+
+        const His = CasterUlt(Cut)
+        if(CasterSeen(Cut)) Drive(CasterActor, His, Jitter(Cut > Times.Slam ? Shaken * 0.4 * Scale : 0, 1.7) * Place(His, CasterHeight), Scale)
+        else if(CasterActor.Item.Model) CasterActor.Item.Model.Parent = nil
+        const Theirs = TargetUlt(Cut)
+        Drive(TargetActor, Theirs, Jitter(Shaken * TS, 0) * Place(Theirs, TargetHeight), TS)
+
+        const Model = CasterActor.Item.Model
+        if(not Model) return
+        if(not Trails) {
+            const Made: Trail[] = []
+            const Blade = Model:FindFirstChild("Knife")?:FindFirstChild("Main")
+            const Head = Model:FindFirstChild("Head")
+            if(Blade and Blade:IsA("BasePart")) Made:push(MakeTrail(Blade, Vector3.new(0, -1.58, -1.4) * Scale, Vector3.new(0, -1.58, -4.7) * Scale, WHITE, 0.16, 0.35))
+            if(Head and Head:IsA("BasePart")) Made:push(MakeTrail(Head, Vector3.new(0.17, 0.2, -0.6) * Scale, Vector3.new(0.17, 0.08, -0.6) * Scale, RED, 0.3, 0))
+            Trails = Made
+        }
+        const Swinging = (Cut > Times.Dash and Cut < Times.Passed + 0.1) or (Cut > Times.Drop + 0.02 and Cut < Times.Slam + 0.04) or (Cut > Times.Rip - 0.02 and Cut < Times.Crouch)
+        for(const Item of Trails) Item.Enabled = Swinging
+    })
+}
+
+-- What the two see besides: the bars, the dark stage, the camera and the pictures over it, all gone by
+-- Times.End. TargetHeight: how high the target's root stands, at scale 1. Gives back what puts it all
+-- back sooner (called off, or skipped)
+function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, TargetHeight: number, Seen: Seen): () => void {
+    const Look = (From: Vector3, To: Vector3, Roll: number = 0): CFrame =>
+        CFrame.lookAt(Origin * (From * Scale), Origin * (To * Scale)) * CFrame.Angles(0, 0, math.rad(Roll))
+    const Camera = workspace.CurrentCamera
+    const Screen = OpenScreen(false)
+    const Stage = MakeStage(Origin, Scale, Seen.Real)
+    -- The picture up now
+    let Up: Frame | nil = nil
+    let Arc: ((Drawn: number, Left: number) => void) | nil = nil
+    let Split: ((Apart: number) => void) | nil = nil
+    let Words: TextLabel | nil = nil
+    const Clear = () => {
+        Up?:Destroy()
+        Up = nil
+        Arc = nil
+        Split = nil
+    }
+
+    let ReleaseCamera: (() => void) | nil = nil
+    let Released = false
+    const Release = () => {
+        if(Released) return
+        Released = true
+        ReleaseCamera?.()
+        Clear()
+        Words?.Parent?:Destroy()
+        Stage.Drop()
+        CloseScreen(Screen)
+    }
+    const Jolt = (Magnitude: number, Time: number) => {
+        const Made = StartShake(Magnitude, 16, 0, Vector3.new(0.3, 0.3, 0.3), Vector3.new(1, 1, 1))
+        task.delay(Time, () => StopShake(Made, 0.2))
+    }
+    const Both = (): Model[] => {
+        const Made: Model[] = []
+        for(const Model of [Seen.Caster(), Seen.Target()]) {
+            if(Model and Model.Parent ~= nil) Made:push(Model)
+        }
+        return Made
+    }
+
+    -- A blow's punch-in (0 to 1): at once, held, then easing off
+    const Punch = (Since: number, Held: number): number => {
+        if(Since < 0) return 0
+        if(Since < 0.03) return Since / 0.03
+        return 1 - Smooth((Since - 0.03 - Held) / 0.4)
+    }
+    -- His face from Side of it and Out in front, both in heads
+    const FaceShot = (Side: number, Up: number, Out: number, Aim: Vector3, Fov: number, Roll: number): [CFrame, number] | nil => {
+        const Head = Seen.Caster()?:FindFirstChild("Head")
+        if(not Head or not Head:IsA("BasePart")) return nil
+        -- Upright whatever his neck does
+        const Way = Origin:VectorToObjectSpace(Head.CFrame.LookVector)
+        const Level = CFrame.lookAt(Head.Position, Head.Position + Origin:VectorToWorldSpace(V(Way.X, 0, Way.Z)))
+        const From = Level * (V(Side, Up, -Out) * Scale)
+        return [CFrame.lookAt(From, Level * (Aim * Scale)) * CFrame.Angles(0, 0, math.rad(Roll)), WideFov(Fov)]
+    }
+
+    const Low = (Cut: number): [CFrame, number] => {
+        -- He low and near on the left, they high and far on the right, slowly closing in
+        const Rise = Smooth((Cut - Times.Rip) / (Times.Crouch - Times.Rip))
+        const In = Clamp01((Cut - Times.Crouch) / (Times.White - Times.Crouch))
+        return [Look(V(11.4 - 1.2 * In, Lerp(1.6, 1.2, Rise), Lerp(-1.4, 0.4, Rise)), V(0, Lerp(1.8, 4.3, Rise), Lerp(-3.4, -3.5, Rise)), -4 * Rise), WideFov(56 - 3 * In)]
+    }
+    const Front = (): [CFrame, number] => {
+        const At = TargetUlt(Times.Split).At + V(0, TargetHeight, 0)
+        return [Look(At + V(0, 0.2, 10.5), At, -5), WideFov(39)]
+    }
+    const Shot = (Cut: number): [CFrame, number] => {
+        if(Cut < Times.Facing) {
+            const Alpha = EaseOut(Cut / Times.Facing)
+            const Made = FaceShot(-1.1, -0.35, 3.5 - 0.5 * Alpha, V(-0.15, 0.05, 0), 40 - 5 * Alpha, -6)
+            if(Made) return Made
+        }
+        if(Cut < Times.Vanish + 0.15) {
+            -- On them, from the side he comes from; he goes by the lens and is past them before it is seen
+            const Drift = Clamp01((Cut - Times.Facing) / (Times.Vanish - Times.Facing))
+            const Hit = Punch(Cut - Times.Slash, 0.2)
+            return [Look(V(-1.5 + 0.3 * Drift, 1.7, 4.2 - 0.9 * Drift), V(1.5 - 0.7 * Hit, 2.6 + 0.6 * Hit, -4.8), 3 + 5 * Hit), WideFov(50 - 6 * Hit)]
+        }
+        if(Cut < Times.Slam) {
+            -- From the ground beyond them: their face as they look round, then up over them at him
+            const Tilt = Smooth((Cut - Times.Appear + 0.16) / 0.26)
+            const Down = Smooth((Cut - Times.Drop) / (Times.Slam - Times.Drop))
+            const From = V(2.6, 1.1, -11.4):Lerp(V(3, 0.5, -11.8), Tilt)
+            return [Look(From, V(0, Lerp(Lerp(3.2, 5.7, Tilt), 3.4, Down), -4), 4 * Tilt), WideFov(Lerp(44, 60, Tilt) - 8 * Down)]
+        }
+        if(Cut < Times.Rip) {
+            -- Close and side on, the blade standing out of them
+            const Hold = EaseOut((Cut - Times.Slam) / (Times.Rip - Times.Slam))
+            return [Look(V(9.6 - 1.4 * Hold, 1.5, -5.4 + 1.2 * Hold), V(0, 1.9, -3.6), -6), WideFov(54 - 8 * Punch(Cut - Times.Slam, 0.15))]
+        }
+        if(Cut < Times.Cut) return Low(Cut)
+        if(Cut < Times.Fallen) return Front()
+        if(Cut < Times.Face) {
+            const Alpha = Clamp01((Cut - Times.Fallen) / (Times.Face - Times.Fallen))
+            const Hit = Punch(Cut - Times.Plant, 0.1)
+            return [Look(SEAT + V(4.4 - 0.8 * Alpha, 0.8, -8), SEAT + V(0.2, 2.5, 1), 4), WideFov(54 - 6 * Hit)]
+        }
+        -- His face on the left, room for his words on the right
+        const Alpha = Smooth((Cut - Times.Face) / (Times.Blink - Times.Face))
+        return FaceShot(0.9, -0.1, 4.6 - 0.6 * Alpha, V(-1.35, -0.15, 0), 42, 3) ?? [Look(SEAT + V(1, 4, -6), SEAT + V(0, 4, 0)), WideFov(42)]
+    }
+
+    const Glints = (Size: number, Life: number) => {
+        const Head = Seen.Caster()?:FindFirstChild("Head")
+        if(not Head or not Head:IsA("BasePart")) return
+        EyeGlint(Head, -1, Size, Life)
+        EyeGlint(Head, 1, Size, Life)
+    }
+    const Moments: Moment[] = [
+        { At: 0, Do: () => Glitch(Screen, RED, 0.12) },
+        { At: Times.Glint, Do: () => {
+            Glints(0.5, Times.Facing - Times.Glint)
+            Jolt(2, 0.1)
+        } },
+        { At: Times.Dash + 0.02, Do: () => SpeedLines(Screen, 0.16) },
+        { At: Times.Slash, Do: () => {
+            const [View, Fov] = Shot(Times.SlashShown)
+            Up = Picture(Screen, Both(), BLACK, RED, View, Fov)
+            if(Up) {
+                -- The cut itself, right across them
+                const Line = Fill(Up, "Line", WHITE)
+                Line.AnchorPoint = Vector2.new(0.5, 0.5)
+                Line.Position = UDim2.fromScale(0.42, 0.48)
+                Line.Size = UDim2.fromScale(0, 0.03)
+                Line.Rotation = -24
+                Line.ZIndex = 2
+                Tween(Line, 0.05, { Size: UDim2.fromScale(1.5, 0.012) })
+            }
+            Jolt(7, 0.25)
+        } },
+        { At: Times.SlashShown, Do: () => {
+            Clear()
+            SpeedLines(Screen, 0.25)
+        } },
+        { At: Times.Vanish, Do: () => Glitch(Screen, WHITE, 0.12) },
+        { At: Times.Slam, Do: () => {
+            const [View, Fov] = Shot(Times.SlamShown)
+            Up = Picture(Screen, Both(), WHITE, BLACK, View, Fov)
+            Jolt(11, 0.35)
+        } },
+        { At: Times.SlamShown, Do: () => {
+            Clear()
+            FlashScreen(Screen, WHITE, 0.25, 0.2)
+            SpeedLines(Screen, 0.3)
+        } },
+        { At: Times.Rip, Do: () => Jolt(5, 0.15) },
+        { At: Times.Drain, Do: () => {
+            const [View, Fov] = Low(Times.White)
+            Clear()
+            Up = Picture(Screen, Both(), WHITE, BLACK, View, Fov)
+        } },
+        { At: Times.Cut, Do: () => {
+            Clear()
+            if(not Screen or Screen.Closed) return
+            Up = Fill(Screen.Gui, "Picture", WHITE)
+            Arc = MakeArc(Up)
+            Arc(0, 0)
+        } },
+        { At: Times.Split, Do: () => {
+            Clear()
+            const Model = Seen.Target()
+            if(not Screen or Screen.Closed or not Model) return
+            Up = Fill(Screen.Gui, "Picture", BLACK)
+            const [View, Fov] = Front()
+            Split = MakeSplit(Up, Model, View, Fov)
+            -- What is left of the cut, for a moment
+            const Line = Fill(Up, "Line", RED)
+            Line.AnchorPoint = Vector2.new(0.5, 0.5)
+            Line.Position = UDim2.fromScale(0.5, 0.5)
+            Line.Size = UDim2.fromScale(0.022, 1.2)
+            Line.ZIndex = 2
+            Tween(Line, 0.25, { Size: UDim2.fromScale(0, 1.2) })
+            Jolt(8, 0.2)
+        } },
+        { At: Times.Fallen, Do: Clear },
+        { At: Times.Plant, Do: () => Jolt(5, 0.12) },
+        { At: Times.Say, Do: () => {
+            if(Screen and not Screen.Closed) Words = MakeWords(Screen)
+        } },
+        { At: Times.Said, Do: () => Glints(0.5, 0.7) },
+        { At: Times.Blink, Do: () => {
+            Words?.Parent?:Destroy()
+            Words = nil
+            SetBlack(Screen, true)
+        } },
+        { At: Times.Open, Do: () => SetBlack(Screen, false) },
+        { At: Times.Shut, Do: () => SetBlack(Screen, true) },
+    ]
+    let Next = 1
+    let Typed = 0
+
+    ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta) => {
+        const Cut = Now()
+        if(Cut >= Times.End) {
+            Release()
+            return
+        }
+        const [View, Fov] = Shot(Cut)
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = View
+        Camera.FieldOfView = Fov
+        Stage.Step(Delta)
+        for(const Model of Both()) RimLight(Model)
+        while(Next <= Moments.length and Cut >= Moments[Next].At) {
+            Moments[Next].Do()
+            Next += 1
+        }
+        -- The colour running out: the picture coming in over the same shot
+        if(Up and Cut >= Times.Drain and Cut < Times.Cut) {
+            const Gone = 1 - Clamp01((Cut - Times.Drain) / (Times.White - Times.Drain))
+            Up.BackgroundTransparency = Gone
+            const Level = Up:FindFirstChildOfClass("ViewportFrame")
+            if(Level) Level.ImageTransparency = Gone
+        }
+        Arc?.(EaseOut((Cut - Times.Arc) / 0.12), 1 - Smooth((Cut - Times.Arc - 0.13) / (Times.Split - Times.Arc - 0.13)))
+        Split?.(EaseOut((Cut - Times.Split) / 0.22) + 0.5 * Clamp01((Cut - Times.Split) / (Times.Fallen - Times.Split)))
+        if(Words) {
+            const Shown = math.floor(WORDS.length * Clamp01((Cut - Times.Say) / (Times.Said - Times.Say)))
+            -- Every other letter, or it is one long noise
+            if(Shown // 2 > Typed // 2) Seen.Play("Knives/Say")
+            Typed = Shown
+            Words.MaxVisibleGraphemes = Shown
+        }
+    })
+    return Release
+}

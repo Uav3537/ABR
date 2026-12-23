@@ -245,7 +245,7 @@ RunService.Heartbeat:Connect((Delta: number) => {
     if(SinceSend < SEND_EVERY) return
     SinceSend = 0
     const At = Now()
-    for(const Player of Players:GetPlayers()) {
+    for(const [_, Player] of ipairs(Players:GetPlayers())) {
         const Summary = Summarize(Player, At)
         const Parts: string[] = [Summary.Mode]
         for(const Link of Summary.Links) Parts:push(`${Link.Player.UserId}:${Link.Stage}`)

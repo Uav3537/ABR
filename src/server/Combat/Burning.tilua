@@ -26,11 +26,6 @@ export const Burning: { [Model]: Flame } = InstanceMap()
 
 export const BURNING_ATTRIBUTE = "Burning"
 
--- Whether Victim is on fire now
-export function IsBurning(Victim: Model): boolean {
-    return Burning[Victim] ~= nil
-}
-
 -- Puts Victim's fire out, if it burns: its next hit doesn't come
 export function Extinguish(Victim: Model) {
     if(not Burning[Victim]) return

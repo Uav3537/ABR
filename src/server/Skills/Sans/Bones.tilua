@@ -8,9 +8,11 @@ import { BoneWallSettings, RaiseBoneWall } from "./BoneWall"
 import { BoneBoxSettings, RaiseBoneBox } from "./BoneBox"
 import { BoneStomp, BoneStompSettings } from "./BoneStomp"
 import { IsDead } from "../../Core/Entity"
-import { LiveAim } from "./Aim"
+import { MapUnder } from "../../Core/Cutscene"
+import { FollowAim } from "./Aim"
 import { PlaySound } from "../../Core/Sound"
 import { ClassFolder } from "../../../shared/Common/AssetFolders"
+import { LAND_SLIDE_SPEED } from "../../Combat/Knockback"
 
 -- Sans's Bones page, on the server: one handler per skill, in the page's order (Sans)
 
@@ -103,7 +105,7 @@ function Bones1(Context: SkillContext, OnRelease: OnRelease) {
                 Spread:NextNumber(SPREAD_Z[1], SPREAD_Z[2])
             )
             Stun(Character, BONE_CASTER_STUN, true)
-            Ids:push(FireBone(Character, (Own.CFrame * APPEAR).Position, (Own.CFrame * Offset).Position, () => LiveAim(Context), BONE))
+            Ids:push(FireBone(Character, (Own.CFrame * APPEAR).Position, (Own.CFrame * Offset).Position, () => FollowAim(Context), BONE))
         }
         task.wait()
     }
@@ -142,7 +144,7 @@ function Bones2(Context: SkillContext) {
     if(not Root or not Root:IsA("BasePart")) return
     -- Interrupted, the trail stops where it has got to
     const Watch = WatchInterrupt(Character)
-    RaiseStaticBones(Character, Root.CFrame, () => LiveAim(Context), STATIC_BONE, Watch)
+    RaiseStaticBones(Character, Root.CFrame, () => FollowAim(Context), STATIC_BONE, Watch)
     Watch.Stop()
 }
 
@@ -184,12 +186,24 @@ function Bones3(Context: SkillContext) {
     Watch.Stop()
 }
 
+-- Where Bones4's box is aimed from From: the aim is brought in to this far from the caster along the
+-- line to it, as Blaster3's
+const BONE_BOX_RANGE = 100
+function BoneBoxAim(From: Vector3, Aim: Vector3): Vector3 {
+    const ToAim = Aim - From
+    return ToAim.Magnitude > BONE_BOX_RANGE ? From + ToAim.Unit * BONE_BOX_RANGE : Aim
+}
+
+-- Bones4 isn't used with no map under where its box would be (Skills' SkillChecks)
+export function CanBones4(Character: Model, Aim: Vector3): boolean {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    return Root ~= nil and Root:IsA("BasePart") and MapUnder(BoneBoxAim(Root.Position, Aim)) ~= nil
+}
+
 -- Bones shooting up, standing, inside a box on the ground where the caster aims, held
 -- there a while, after a warning: whoever is in it is hit every Interval (server/Skills/Sans/BoneBox). Measured on the original
 -- (decompiled/SansBo4)
 function Bones4(Context: SkillContext) {
-    -- The aim is brought in to this far from the caster along the line to it, as Blaster3's
-    const BONE_BOX_RANGE = 100
     -- The caster is stunned this long from the moment it is used, before the bones come
     const BONE_BOX_CASTER_STUN = 0.35
     const BONE_BOX: BoneBoxSettings = {
@@ -215,8 +229,7 @@ function Bones4(Context: SkillContext) {
     const Root = Character:FindFirstChild("HumanoidRootPart")
     if(not Root or not Root:IsA("BasePart")) return
     const From = Root.Position
-    const ToAim = Context.Aim - From
-    const Aim = ToAim.Magnitude > BONE_BOX_RANGE ? From + ToAim.Unit * BONE_BOX_RANGE : Context.Aim
+    const Aim = BoneBoxAim(From, Context.Aim)
     RaiseBoneBox(Character, Aim, Aim - From, BONE_BOX, Watch)
     Watch.Stop()
 }
@@ -238,7 +251,7 @@ function Bones5(Context: SkillContext) {
         -- Strike). Thrown 60 studs a second along the bone, flying 0.556 s
         -- Balanced (2026-12-13, hand-tuned, about 1.2x the 2026-12-11 damage: every match about 4.5 to 5 combos): x1.1 of the original's, as every Sans skill
         Damage: { Damage: 1.1, KR: true, TrueDamage: true, BreakBlock: true },
-        Knockback: { Strength: 60, AirTime: 0.556, SlideDivide: 1.03 },
+        Knockback: { Strength: 60, AirTime: 0.556, SlideDivide: 1.03, CentreLanding: true, LandSpeed: LAND_SLIDE_SPEED },
         -- 0.551 s in, 31.5 degrees up from the ground ahead, thrust over 0.25 s, faded over 1 s.
         -- How far it thrusts wasn't measured: a placeholder
         FunnyAt: 0.551,
@@ -249,7 +262,7 @@ function Bones5(Context: SkillContext) {
         -- 1 KR, as the stomp's; thrown 60 studs a second along it, flying 0.38 s, then the fall
         -- and the slide
         FunnyDamage: { Damage: 1.1, KR: true, TrueDamage: true, BreakBlock: true },
-        FunnyKnockback: { Strength: 60, AirTime: 0.38, SlideDivide: 1.03 },
+        FunnyKnockback: { Strength: 60, AirTime: 0.38, SlideDivide: 1.03, CentreLanding: true, LandSpeed: LAND_SLIDE_SPEED },
     }
 
     const Character = Context.Character

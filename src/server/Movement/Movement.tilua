@@ -3,6 +3,7 @@ import type { ClassConfig } from "../../shared/Classes/ClassConfig"
 import { AntiCheatType, Punish } from "./Punish"
 import { IsDead } from "../Core/Entity"
 import { LUNGE_DISTANCE } from "../../shared/Classes/ClassConfig"
+import { Flat } from "../../shared/Common/Math"
 
 const Players = game:GetService("Players")
 
@@ -10,7 +11,8 @@ const Players = game:GetService("Players")
 -- HISTORY_TIME seconds (Places), and a running Budget: the studs it could have gone so far, its
 -- speed over time (walk, run, dash, or a stun's) and every push and lunge it was given. Where
 -- it is now has to be within reach of every place kept:
---   across the ground, no further than the Budget grew since (times RATE_MARGIN);
+--   across the ground, no further than the Budget grew since (times RATE_MARGIN), and
+--     START_EXTRA besides;
 --   up, no more than that and one jump;
 --   down, no more than that and a fall under gravity from how fast it was falling there.
 -- Updates come late, and bunched: each place's Budget is taken from SlackTime (SLACK_TIME and a
@@ -20,12 +22,17 @@ const Players = game:GetService("Players")
 -- Speed is only pulled back, as lag can look like it. A torso all inside a wall is certain, and
 -- punished
 
--- How long back where the character was is kept
-const HISTORY_TIME = 3
+-- How long back where the character was is kept. SLACK_TIME and START_EXTRA are let once over this
+-- long, so raising them without it lets a steady speed hack go faster
+const HISTORY_TIME = 5
 -- What the speed allows, past the Budget itself (the physics overshooting a little)
 const RATE_MARGIN = 1.05
 -- How late, besides a round trip, the client's updates can arrive bunched
-const SLACK_TIME = 0.3
+const SLACK_TIME = 0.5
+-- Studs let across the ground whatever the speed, but not while held still (STUNNED_SPEED).
+-- SLACK_TIME is worth only what the speed before was, next to nothing for one standing, walking
+-- or just done blocking: a run or a dash started from there, its word a little late, needs this
+const START_EXTRA = 12
 -- A jump's height is let this much over, and a little more besides
 const JUMP_MARGIN = 1.1
 const JUMP_EXTRA = 1
@@ -133,15 +140,15 @@ export type MovementState = {
     IgnoreUntil: number,
     Anchors: Vector3[],
     AnchorBudget: number,
-    -- The server's tick() a dash is over by
+    -- The server's os.clock() a dash is over by
     DashUntil: number,
-    -- The server's tick() a dash and a run were last seen at, each kept for SPEED_HOLD on its own:
+    -- The server's os.clock() a dash and a run were last seen at, each kept for SPEED_HOLD on its own:
     -- a run that goes on past a dash's hold still counts as a run
     DashSeen: number,
     RunSeen: number,
     Swings: number,
     LastSwing: number,
-    -- The server's tick() a stun's limit (STUNNED_SPEED) starts at, nil while not stunned
+    -- The server's os.clock() a stun's limit (STUNNED_SPEED) starts at, nil while not stunned
     StunnedFrom: number | nil,
     -- Studs it could have gone so far, as of BudgetAt, and its speed then
     Budget: number,
@@ -150,7 +157,7 @@ export type MovementState = {
     Grants: Grant[],
     -- Oldest first, over the last HISTORY_TIME; empty until it is first seen
     Places: Place[],
-    -- The server's tick() the torso was first found all inside a wall, nil while it's out
+    -- The server's os.clock() the torso was first found all inside a wall, nil while it's out
     InWallSince: number | nil,
     -- Once caught, the player is on the way out, and isn't caught again
     Punished: boolean
@@ -169,7 +176,7 @@ export function NewMovement(): MovementState {
         LastSwing: 0,
         StunnedFrom: nil,
         Budget: 0,
-        BudgetAt: tick(),
+        BudgetAt: os.clock(),
         Rate: 0,
         Grants: [],
         Places: [],
@@ -273,7 +280,7 @@ export function OpenTeleportGoal(Character: Model, Root: BasePart, Goal: CFrame)
 
 -- Starts the places kept over from Position alone, as of now
 function StartPlaces(Move: MovementState, Position: Vector3) {
-    Move.Places = [{ At: tick(), Position: Position, Budget: Move.Budget, Rate: Move.Rate, Fall: 0 }]
+    Move.Places = [{ At: os.clock(), Position: Position, Budget: Move.Budget, Rate: Move.Rate, Fall: 0 }]
 }
 
 -- Keeps where it is now, dropping what is older than HISTORY_TIME (the oldest left stands for
@@ -284,7 +291,7 @@ function Record(Move: MovementState, Position: Vector3, Root: BasePart, Now: num
     while(Move.Places.length > 1 and Move.Places[2].At < Now - HISTORY_TIME) table.remove(Move.Places, 1)
 }
 
--- The Budget as it was at At (the server's tick()), between the places kept, or back from the
+-- The Budget as it was at At (the server's os.clock()), between the places kept, or back from the
 -- first at its Rate
 function BudgetAt(Move: MovementState, At: number, Now: number): number {
     const Places = Move.Places
@@ -315,7 +322,8 @@ function JumpRise(Character: Model): number {
 function InReach(Move: MovementState, Place: Place, Position: Vector3, Now: number, Slack: number, Jump: number): boolean {
     const Reach = (Move.Budget - BudgetAt(Move, Place.At - Slack, Now)) * RATE_MARGIN
     const Offset = Position - Place.Position
-    if(Vector3.new(Offset.X, 0, Offset.Z).Magnitude > Reach) return false
+    const Extra = Move.Rate > STUNNED_SPEED ? START_EXTRA : 0
+    if(Flat(Offset).Magnitude > Reach + Extra) return false
     if(Offset.Y > Reach + Jump) return false
     const Time = Now - Place.At + Slack
     const Fall = Place.Fall * Time + workspace.Gravity * Time * Time / 2
@@ -326,7 +334,7 @@ function InReach(Move: MovementState, Place: Place, Position: Vector3, Now: numb
 -- (where the check goes on from once IgnoreUntil is past)
 function IgnoreFor(Player: Player, Move: MovementState, Anchors: Vector3[]) {
     Moves[Player] = Move
-    Move.IgnoreUntil = tick() + Player:GetNetworkPing() * 2 + IGNORE_PADDING
+    Move.IgnoreUntil = os.clock() + Player:GetNetworkPing() * 2 + IGNORE_PADDING
     Move.Anchors = Anchors
     Move.AnchorBudget = Move.Budget
     StartPlaces(Move, Anchors[Anchors.length])
@@ -341,7 +349,7 @@ export function MoveByServer(Player: Player, Move: MovementState, Root: BasePart
     IgnoreFor(Player, Move, [Before, Goal.Position])
 }
 
--- A new character, as LoadCharacter left it: where it stands now is the server's, before its
+-- A new character, as LoadCharacterAsync left it: where it stands now is the server's, before its
 -- client has had the chance to move it
 export function Spawned(Player: Player, Move: MovementState, Character: Model) {
     const Root = Character:FindFirstChild("HumanoidRootPart")
@@ -358,7 +366,7 @@ function HoldToAnchors(Player: Player, Move: MovementState, Root: BasePart) {
     const Allowed = (Move.Budget - Move.AnchorBudget) * RATE_MARGIN + Move.Rate * SlackTime(Player)
     for(const [i, Anchor] of Move.Anchors:entries()) {
         const Offset = Position - Anchor
-        if(Vector3.new(Offset.X, 0, Offset.Z).Magnitude <= Allowed) {
+        if(Flat(Offset).Magnitude <= Allowed) {
             -- Only near the server's own last place does the check go on from there. Near an
             -- older one the client just hasn't heard of the move yet: taken, but the check still
             -- goes on from the server's place, so a client that hears of it late (one still
@@ -381,17 +389,17 @@ function Caught(Player: Player, Move: MovementState, Type: AntiCheatType) {
 }
 
 export function StartDash(Move: MovementState, Duration: number) {
-    Move.DashUntil = tick() + Duration + DASH_PADDING
+    Move.DashUntil = os.clock() + Duration + DASH_PADDING
 }
 
 export function StopDash(Move: MovementState) {
-    Move.DashUntil = math.min(Move.DashUntil, tick())
+    Move.DashUntil = math.min(Move.DashUntil, os.clock())
 }
 
 -- A swing's lunge is allowed only as often as Controller lets a combo swing: LUNGE_DISTANCE on
 -- top of the speed, over its SwingTime
 export function StartSwing(Move: MovementState, Combo: ClassConfig["Combo"]) {
-    const Now = tick()
+    const Now = os.clock()
     const Since = Now - Move.LastSwing
     if(Move.Swings >= Combo.Amount) {
         if(Since < Combo.Debounce - SWING_TOLERANCE) return
@@ -434,7 +442,7 @@ function ExpectedSpeed(Player: Player, Move: MovementState, Speeds: ClassConfig[
 -- Adds to the Budget what the speed and the grants allow since BudgetAt
 function Accrue(Player: Player, Move: MovementState, Speeds: ClassConfig["Speed"], Running: boolean, Stunned: boolean, HitStunned: boolean, Blocking: boolean) {
     Moves[Player] = Move
-    const Now = tick()
+    const Now = os.clock()
     const Rate = ExpectedSpeed(Player, Move, Speeds, Running, Stunned, HitStunned, Blocking, Now)
     const Delta = math.clamp(Now - Move.BudgetAt, 0, MAX_GAP)
     let Gained = Rate * Delta
@@ -459,7 +467,7 @@ export function SampleSpeed(Player: Player, Move: MovementState, Speeds: ClassCo
 export function CheckMovement(Player: Player, Move: MovementState, Speeds: ClassConfig["Speed"], Running: boolean, Stunned: boolean, HitStunned: boolean, Blocking: boolean) {
     if(Move.Punished) return
     Accrue(Player, Move, Speeds, Running, Stunned, HitStunned, Blocking)
-    const Now = tick()
+    const Now = os.clock()
 
     const Character = Player.Character
     const Root = Character?:FindFirstChild("HumanoidRootPart") as BasePart | nil

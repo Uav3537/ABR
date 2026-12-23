@@ -1,9 +1,10 @@
 import type { AsgoreUltStage } from "../UltTimeline"
-import type { Shake as CameraShake } from "../../../Camera/CameraShaker"
 import { SOULS } from "../UltTimeline"
 import type { CutsceneScreen } from "../../../Effects/Cutscene"
+import { FlashScreen } from "../../../Effects/Cutscene"
+import type { PoseRig } from "../../../Effects/PoseSequence"
 import { StartShake, StopShake } from "../../../Camera/CameraShaker"
-import { EffectsFolder } from "../../../Common/Folders"
+import { EffectsFolder, MapParams } from "../../../Common/Folders"
 import { FindClassFolder } from "../../../Common/AssetFolders"
 
 -- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): what the souls'
@@ -77,17 +78,17 @@ type Drag = { PuffAt: number, Last: Vector3 | nil }
 -- What was hidden, each put back by one of these
 export type Concealed = (() => void)[]
 
--- A copy of the caster drawn round the one up there for one hit (Bravery)
+-- A copy of the caster (Bravery), posed joint by joint in code
 export type CloneBody = {
     Model: Model,
     Root: BasePart,
     -- Its own parts and its gloves'
     Parts: BasePart[],
     Gloves: Model | nil,
-    -- Ult.PunchL, Ult.PunchR (either nil if Studio doesn't have it)
-    Tracks: (AnimationTrack | nil)[],
-    -- The time (local clock) of the hit it is drawn for, or nil while it is free
-    HitAt: number | nil,
+    Rig: PoseRig,
+    Scale: number,
+    -- How much of it shows now (0 to 1)
+    Seen: number,
 }
 
 export type BraveryState = {
@@ -99,7 +100,8 @@ export type BraveryState = {
     Clones: CloneBody[],
     HeldSpear: Concealed | nil,
     Caster: Concealed | nil,
-    Shake: CameraShake | nil,
+    -- Where the one thrown hangs (its root), once it is up there
+    Top: Vector3 | nil,
 }
 
 export type JusticeState = {
@@ -178,6 +180,8 @@ export type Playing = {
     Gui: ScreenGui | nil,
     ReleaseCamera: (() => void) | nil,
     Fov: number,
+    -- How much closer in the view is for a hit just landed (degrees off the shot's), dying down
+    Punch: number,
     CameraAt: CFrame | nil,
     LastShot: string,
     Shoulder: number,
@@ -204,31 +208,12 @@ export function Now(): number {
     return workspace:GetServerTimeNow()
 }
 
-export function RootOf(Model: Model | nil): BasePart | nil {
-    const Root = Model?:FindFirstChild("HumanoidRootPart")
-    return Root and Root:IsA("BasePart") ? Root : nil
-}
-
 export function PartOf(Model: Model | nil, Name: string): BasePart | nil {
     const Part = Model?:FindFirstChild(Name)
     return Part and Part:IsA("BasePart") ? Part : nil
 }
 
 -- Dragged along the ground (Determination) ----------------------------------------------------
-
--- What dust and grooves go on: the map, not anyone on it or what is made at run time
-export function MapParams(): RaycastParams {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    Params.RespectCanCollide = true
-    const Ignored: Instance[] = [EffectsFolder]
-    for(const Name of ["Entities", "Sounds", "Moves"]) {
-        const Folder = workspace:FindFirstChild(Name)
-        if(Folder) Ignored:push(Folder)
-    }
-    Params.FilterDescendantsInstances = Ignored
-    return Params
-}
 
 export function Puff(At: Vector3, Color: Color3, Size: number, Away: Vector3) {
     const Part = Instance.new("Part")
@@ -378,10 +363,23 @@ export function LightBall(Name: string, Color: Color3, Size: number, At: Vector3
 }
 
 -- The shot this moment: its name, where the camera goes, its field of view, and how fast it eases
--- there (0: it is put there, cutting to it from whatever was before)
-export type Shot = { Name: string, At: CFrame, Fov: number, Rate: number }
+-- there (0: it is put there, cutting to it from whatever was before). Cut: one that eases still
+-- cuts to it from a shot of another name
+export type Shot = { Name: string, At: CFrame, Fov: number, Rate: number, Cut?: boolean }
 
 export function Shake(Strength: number, Time: number) {
     const Item = StartShake(Strength, 15, 0, Vector3.new(0.25, 0.25, 0.25), Vector3.new(4, 1, 4))
     task.delay(0.1, () => StopShake(Item, Time))
+}
+
+-- How see-through a hit's flash starts: a tint, not a white-out
+const FLASH_FROM = 0.55
+const FLASH_TIME = 0.25
+
+-- A hit as its two feel it: the camera shaken, the view punched in by Punch degrees and, for the
+-- few heaviest, a flash of Flash. Never for hits in quick succession: no strobing
+export function Impact(Play: Playing, Strength: number, Time: number, Punch: number, Flash?: Color3) {
+    Shake(Strength, Time)
+    Play.Punch = math.max(Play.Punch, Punch)
+    if(Flash) FlashScreen(Play.Screen, Flash, FLASH_FROM, FLASH_TIME)
 }

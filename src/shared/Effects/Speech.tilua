@@ -60,3 +60,59 @@ export function SayOver(Character: Model, Text: string, Color: Color3, Sound: So
         if(Label) Label.Visible = false
     })
 }
+
+-- The original's ChatModule's glitch: what a letter may turn into, how long one garbling lasts, how many of
+-- them garble (one in), and how many letters of it do (one in)
+const GLITCHES = ["x", "0", "-", "*", "%", "$", "#", "@"]
+const GLITCH_MIN = 0.01
+const GLITCH_MAX = 0.15
+const GLITCH_CHANCE = 4
+const GLITCH_LETTERS = 3
+-- And how long a line said all at once is held, and fades
+const GLITCHED_HOLD = 2
+const GLITCHED_FADE = 2
+
+-- Says Text over Character's head all at once and without a sound, letters of it garbling until it is gone
+-- (the original's lines sent with no time between letters). Text is ASCII: a garbled letter is one byte
+export function SayGlitched(Character: Model, Text: string, Color: Color3) {
+    const Head = Character:FindFirstChild("Head") as BasePart | nil
+    const Label = Head?:FindFirstChild("Speech")?:FindFirstChild("Label") as TextLabel | nil
+    if(not Head or not Label) return
+
+    NextSpeech++
+    const Id = NextSpeech
+    Speaking[Character] = Id
+    Label.Text = Text
+    Label.TextColor3 = Color
+    Label.TextTransparency = 0
+    Label.TextStrokeTransparency = 0
+    Label.MaxVisibleGraphemes = -1
+    Label.Visible = true
+    const Current = () => Speaking[Character] == Id and Head.Parent ~= nil
+
+    task.spawn(() => {
+        while(Current()) {
+            if(math.random(1, GLITCH_CHANCE) == 1) {
+                Label.Text = Text:gsub(".", (Letter: string) => math.random(1, GLITCH_LETTERS) == 1 ? GLITCHES[math.random(1, GLITCHES.length)] : Letter)
+            }
+            else Label.Text = Text
+            task.wait(GLITCH_MIN + math.random() * (GLITCH_MAX - GLITCH_MIN))
+        }
+    })
+    task.delay(GLITCHED_HOLD, () => {
+        if(not Current()) return
+        const Fade = TweenService:Create(Label, TweenInfo.new(GLITCHED_FADE), { TextTransparency: 1, TextStrokeTransparency: 1 })
+        Fade:Play()
+        const Started = os.clock()
+        while(os.clock() - Started < GLITCHED_FADE) {
+            -- A newer line shows at once: the fade must not go on over it
+            if(not Current()) {
+                Fade:Cancel()
+                return
+            }
+            task.wait()
+        }
+        Speaking[Character] = nil
+        Label.Visible = false
+    })
+}

@@ -1,0 +1,229 @@
+import { MovesFolder } from "../../Common/Folders"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { AssetModels, FindClassFolder } from "../../Common/AssetFolders"
+import type { XBlasterGlow } from "./XBlasterGlow"
+import { MakeXBlasterGlow } from "./XBlasterGlow"
+import type { XBlasterTimes } from "./XBlasterTimeline"
+import { XBlasterKinds, XBlasterTimeline } from "./XBlasterTimeline"
+import { Clamp01 } from "../../Common/Math"
+
+-- X-Event's Blaster as each client sees it (Normal page's Blast1, and Corruption). The server only says where it
+-- stands, where it aims as it follows, and when it started (server/Skills/XTCross/Blast1, Corruption): the model is
+-- cloned and moved here every frame. Its hits are the server's alone
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+const Template = AssetModels:WaitForChild("XTCross"):WaitForChild<Model>("Blaster")
+-- Blast1's beam as the original draws it (seen live; Corruption's is XBlasterGlow): its hitbox Part, clear, with the three Beams and the
+-- emitters on its two attachments (B1 from just inside its near end to B2 at its far end). Copied
+-- from the original's own as it fired
+const BeamTemplate = AssetModels:WaitForChild("XTCross"):WaitForChild<BasePart>("BlasterBeam")
+-- B1 sits this far in from the Part's near end
+const BEAM_TAIL = 9.35
+const GLOW_COLOR = Color3.new(1, 0, 0)
+
+type Aim = { From: CFrame, To: CFrame, ChangedAt: number, Length: number }
+
+const Aims: { [number]: Aim } = {}
+
+function Quart(Alpha: number): number {
+    return TweenService:GetValue(Clamp01(Alpha), Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+}
+
+-- Only its light: the model's own Beams and mouth emitters stay as they are (clear and off) while it fires,
+-- as the original's do (seen live): its beam is drawn from the hitbox Part's own
+function SetBeamsEnabled(Root: BasePart, On: boolean) {
+    const Light = Root:FindFirstChildOfClass("SpotLight")
+    if(Light) Light.Enabled = On
+}
+
+function SetEmitters(Parent: Instance, On: boolean) {
+    for(const [_, Child] of ipairs(Parent:GetDescendants())) {
+        if(Child:IsA("ParticleEmitter")) Child.Enabled = On
+    }
+}
+
+-- Where the aim has got to: eased across AimTween from the one before it
+function AimNow(Aim: Aim): CFrame {
+    const Alpha = Clamp01((os.clock() - Aim.ChangedAt) / XBlasterTimeline.AimTween)
+    return Aim.From:Lerp(Aim.To, Alpha)
+}
+
+-- Face is where it stands, looking where it aims; Length how far its beam reaches from there, as
+-- the server found it against the map (told again with each aim); Kind which one it is
+export function PlayXBlaster(Id: number, Face: CFrame, StartedAt: number, Length: number, Kind: string) {
+    const Timeline: XBlasterTimes = XBlasterKinds[Kind] ?? XBlasterTimeline
+    const Model = Template:Clone()
+    const Root = Model:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) {
+        Model:Destroy()
+        return
+    }
+    const Orb = Model:FindFirstChild("Orb")
+    const Orb2 = Model:FindFirstChild("Orb2")
+    const Fade: BasePart[] = []
+    for(const [_, Part] of ipairs(Model:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = Part == Root or Part == Orb or Part == Orb2
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        Part.Massless = true
+        if(Part.Transparency < 1 and Part ~= Orb and Part ~= Orb2) Fade:push(Part)
+    }
+    const Looks: { Part: BasePart, Transparency: number }[] = []
+    for(const Part of Fade) Looks:push({ Part: Part, Transparency: Part.Transparency })
+    SetBeamsEnabled(Root, false)
+    const Head = Model:FindFirstChild("Head")
+    if(Head) SetEmitters(Head, true)
+
+    Root.CFrame = Face
+    Model.Parent = MovesFolder
+
+    -- Its own animations open the mouth: the head tilts up and the jaws drop. Loaded only once the
+    -- model is in the world: a track loaded before that stays at Length 0 and never moves anything
+    const Folder = FindClassFolder("Animations", "XTCross", 1)?:FindFirstChild("Normal")
+    const Animator = Model:FindFirstChild("AnimationController")?:FindFirstChildOfClass("Animator")
+    const Load = (Name: string): AnimationTrack | nil => {
+        const Anim = Folder?:FindFirstChild(Name)
+        return Anim and Anim:IsA("Animation") and Animator ? Animator:LoadAnimation(Anim) : nil
+    }
+    const OpenTrack = Load("XBlasterOpen")
+    const HoldTrack = Load("XBlasterHold")
+    const CloseTrack = Load("XBlasterClose")
+    let Opened = false
+    let Held = false
+    let Closed = false
+
+    const Aim: Aim = { From: Face, To: Face, ChangedAt: os.clock() - Timeline.AimTween, Length: Length }
+    Aims[Id] = Aim
+
+    let Beam: BasePart | nil = nil
+    let Glow: XBlasterGlow | nil = nil
+
+    const Charge = Root:FindFirstChild("Charge")
+    const Fire = Root:FindFirstChild("Fire")
+    let Charged = false
+    let Fired = false
+    let Over = false
+    let HeadStopped = false
+    let Connection: RBXScriptConnection | nil = nil
+
+    const Remove = () => {
+        if(Connection) Connection:Disconnect()
+        Connection = nil
+        Aims[Id] = nil
+        ClearCancel(Id)
+        Model:Destroy()
+        if(Beam) Beam:Destroy()
+        Glow?.Destroy()
+    }
+    OnCancel(Id, Remove)
+
+    const FiredAt = Timeline.ChargeTime
+    const BeamEnds = FiredAt + Timeline.FireTime
+    const FadeStarts = BeamEnds + Timeline.HeadFadeAfter
+    const GoneAt = FadeStarts + Timeline.HeadFadeTime
+
+    Connection = RunService.RenderStepped:Connect(() => {
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        if(Time >= GoneAt or Model.Parent == nil) {
+            Remove()
+            return
+        }
+        -- The server's last aim is sent before it fires and eased in over AimTween, so it settles just after
+        Root.CFrame = AimNow(Aim)
+        if(Time >= 0 and not Charged) {
+            Charged = true
+            if(Charge and Charge:IsA("Sound")) Charge:Play()
+        }
+        if(Time >= FiredAt - Timeline.OpenBefore and not Opened) {
+            Opened = true
+            if(OpenTrack) OpenTrack:Play(0.1, 1, Timeline.MouthSpeed)
+        }
+        if(Time >= FiredAt - Timeline.OpenBefore + Timeline.OpenTime and not Held) {
+            Held = true
+            if(HoldTrack) HoldTrack:Play(0.1)
+        }
+        if(Time >= BeamEnds and not Closed) {
+            Closed = true
+            if(HoldTrack) HoldTrack:Stop(0.1)
+            if(CloseTrack) CloseTrack:Play(0.1, 1, Timeline.MouthSpeed)
+        }
+        if(Time > 0.15 and Head and not HeadStopped) {
+            HeadStopped = true
+            SetEmitters(Head, false)
+        }
+
+        -- It fires before they are full size: they shrink from the size they had got to, most of it at once
+        const OrbAlpha = Quart((math.min(Time, FiredAt) - Timeline.OrbAt) / Timeline.OrbTime)
+        const Grown = OrbAlpha * (1 - Quart((Time - FiredAt) / Timeline.OrbShrinkTime))
+        if(Orb and Orb:IsA("BasePart")) {
+            Orb.CFrame = Root.CFrame
+            Orb.Size = Vector3.one * math.max(Timeline.OrbSize * Grown, 0.001)
+            Orb.Transparency = 1 - Grown
+        }
+        if(Orb2 and Orb2:IsA("BasePart")) {
+            Orb2.CFrame = Root.CFrame
+            Orb2.Size = Vector3.one * math.max(Timeline.Orb2Size * Grown, 0.001)
+            Orb2.Transparency = 1 - (1 - Timeline.Orb2Transparency) * Grown
+        }
+        const Particle = Orb?:FindFirstChild("Attachment")?:FindFirstChild("Charge")
+        if(Particle and Particle:IsA("ParticleEmitter")) Particle.Enabled = Time >= Timeline.OrbAt and Time < FiredAt
+
+        if(Time >= FiredAt and Time < BeamEnds) {
+            if(not Fired) {
+                Fired = true
+                SetBeamsEnabled(Root, true)
+                if(Fire and Fire:IsA("Sound")) {
+                    Fire.PlaybackSpeed = 0.5
+                    Fire:Play()
+                }
+                if(Timeline.Glow ~= nil) Glow = MakeXBlasterGlow(Root.Position, GLOW_COLOR, Timeline.Glow, Timeline.Width, Timeline.FireTime)
+            }
+            if(not Beam and Timeline.Glow == nil) {
+                Beam = BeamTemplate:Clone()
+                Beam.Anchored = true
+                Beam.CanCollide = false
+                Beam.CanQuery = false
+                Beam.CanTouch = false
+                Beam.Parent = MovesFolder
+            }
+        }
+        const Long = math.min(Aim.Length, math.max((Time - FiredAt) * Timeline.BeamSpeed, 0.001))
+        -- On past BeamEnds, as it fades by itself. Its reach is the hitbox's length, from the root
+        Glow?.Step(Root.CFrame, Time - FiredAt, Long, Long >= Aim.Length and Aim.Length < Timeline.MaxLength)
+        if(Beam and Time < BeamEnds) {
+            Beam.Size = Vector3.new(Long, Timeline.Width, Timeline.Width)
+            -- Its length runs along the way the Blaster fires
+            Beam.CFrame = Root.CFrame * CFrame.new(0, 0, -(Timeline.BeamStart + Long / 2)) * CFrame.Angles(0, math.rad(90), 0)
+            const Near = Beam:FindFirstChild("B1")
+            const Far = Beam:FindFirstChild("B2")
+            if(Near and Near:IsA("Attachment")) Near.Position = Vector3.new(BEAM_TAIL - Long / 2, 0, 0)
+            if(Far and Far:IsA("Attachment")) Far.Position = Vector3.new(Long / 2, 0, 0)
+        } else if(Time >= BeamEnds and not Over) {
+            Over = true
+            SetBeamsEnabled(Root, false)
+            if(Beam) Beam:Destroy()
+            Beam = nil
+        }
+
+        if(Time >= FadeStarts) {
+            const Alpha = Clamp01((Time - FadeStarts) / Timeline.HeadFadeTime)
+            const Eased = TweenService:GetValue(Alpha, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            for(const Look of Looks) Look.Part.Transparency = Look.Transparency + (1 - Look.Transparency) * Eased
+        }
+    })
+}
+
+-- The server turned the Blaster toward where it aims now: it follows, over AimTween
+export function AimXBlaster(Id: number, Face: CFrame, Length: number) {
+    const Aim = Aims[Id]
+    if(not Aim) return
+    Aim.Length = Length
+    const Now = AimNow(Aim)
+    Aim.From = Now
+    Aim.To = Face
+    Aim.ChangedAt = os.clock()
+}

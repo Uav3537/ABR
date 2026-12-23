@@ -1,6 +1,7 @@
 import { GetTemplate, InRange, Spawn, Tween } from "../../Effects/EffectParts"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
-import { PoseHand, UnposeHand } from "./Hands"
+import { PoseHand, UnposeHand, FindHand } from "./Hands"
+import { Clamp01 } from "../../Common/Math"
 
 -- One beam of GTGaster's SmallBlast as each client sees it (server/Skills/GTGaster/Normal).
 -- The server says which hand, where the beam starts and when; here the hand is brought out (by
@@ -13,7 +14,7 @@ const Players = game:GetService("Players")
 const RunService = game:GetService("RunService")
 
 const RED = Color3.fromRGB(255, 0, 0)
-const WHITE = Color3.fromRGB(255, 255, 255)
+const WHITE = Color3.new(1, 1, 1)
 -- The ChargeSpot lit, and put out once its hand goes back, as the original's tweens
 const LIGHT_TIME = 0.2
 const DARK_TIME = 0.35
@@ -27,11 +28,6 @@ export type SmallBlastTimes = {
     Hold: number,
     Beam: number,
     Grow: number,
-}
-
-function FindHand(Character: Model, Index: number): Model | nil {
-    const Hand = Character:FindFirstChild("GasterHands")?:FindFirstChild(`Hand${Index}`)
-    return Hand and Hand:IsA("Model") ? Hand : nil
 }
 
 -- A Ball for the beam, for show, in Color and Transparency. CounterEffect's too
@@ -61,11 +57,11 @@ export function DrawBeam(From: CFrame, FiredAt: number, Times: SmallBlastTimes, 
     const Mouth = Width * 1.35
 
     let Reach = 0
-    const Connection = RunService.RenderStepped:Connect(function() {
+    const Connection = RunService.RenderStepped:Connect(() => {
         const Time = workspace:GetServerTimeNow() - FiredAt
-        Reach = Length * math.clamp(Time / Times.Grow, 0, 1)
+        Reach = Length * Clamp01(Time / Times.Grow)
         -- Each wobbles a little, as the original's
-        const Wave = tick() * 25
+        const Wave = os.clock() * 25
         const Across = Width * 1.5 + math.cos(Wave)
         const Body = From * CFrame.new(0, 0, -Reach / 2)
         Outer.CFrame = Body

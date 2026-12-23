@@ -1,31 +1,122 @@
-import { BIG_SPEAR_SCALE, BRAVERY_TIMES, SpearTip } from "../UltTimeline"
-import { StartShake, StopShake } from "../../../Camera/CameraShaker"
+import { BIG_SPEAR_SCALE, BRAVERY_TIMES, BraveryGap, BraveryHitAt, BraveryHitWay, SOULS, SpearTip } from "../UltTimeline"
+import { RigOf, UseMotors } from "../../../Effects/PoseSequence"
 import { EffectsFolder } from "../../../Common/Folders"
-import { FindClassFolder, Assets } from "../../../Common/AssetFolders"
-import { Smooth } from "../../../Common/Math"
-import { LAND_PUFFS, Now, RootOf, PartOf, Conceal, Reveal, FadeGloves, DustRing, Shake } from "./Common"
-import type { CloneBody, BraveryState, Playing } from "./Common"
+import { CommonFolder, Assets } from "../../../Common/AssetFolders"
+import { PlaySound } from "../../../Common/Sound"
+import { Clamp01, Lerp, Smooth } from "../../../Common/Math"
+import { LAND_PUFFS, FindSound, Now, PartOf, Conceal, Reveal, FadeGloves, DustRing, ImpaleBurst, LightBall, Impact } from "./Common"
+import type { CloneBody, BraveryState, Playing, Shot } from "./Common"
+import { RootOf } from "../../../Common/Instances"
 
--- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Bravery's part
+-- Asgore's Soul Ult as each client sees it (shared/SkillEffects/Asgore/UltCutscene): Bravery's part.
+-- Up in the air its story goes: one copy of the caster shows, its guard up; copies crouch and dash
+-- out of the picture at the one up there, a shot each, each shorter; then the camera stays on that
+-- one and closes in as they hit it faster and faster, to one last blow that is held
 
 const TweenService = game:GetService("TweenService")
+const COLOR = SOULS[2].Color
 
--- The copies of the caster, each drawn for one hit: this far from the one hit (from anywhere round
--- it, this far under to this far over it, degrees), there this long before its hit, seen until
--- CLONE_HOLD after it and fading out over CLONE_FADE; this many made, used in turn
-const CLONE_REACH = 3.6
-
-const CLONE_LOW = -25
-
-const CLONE_HIGH = 40
-
-const CLONE_LEAD = 0.08
-
-const CLONE_HOLD = 0.05
-
-const CLONE_FADE = 0.15
-
+-- This many copies made, used in turn: enough that the hits at their fastest never need one
+-- still seen
 const CLONE_POOL = 8
+
+-- A copy that dashes in: from this far off, toward the one up there (X the caster's right, Y up,
+-- Z ahead), stopping this short of it. The first is the one that showed
+const DASH_FROM = 26
+const DASH_STOP = 3
+const DASH_WAYS = [Vector3.new(-1, 0.05, 0).Unit, Vector3.new(-0.6, 0.1, 0.8).Unit, Vector3.new(-0.6, 0.25, -0.8).Unit, Vector3.new(-0.7, 0.7, 0).Unit]
+-- The share of its shot it crouches for, before it goes; and the camera beside it, closer each time
+const DASH_CROUCH = 0.5
+const DASH_CAMERA = [7, 6, 5.2, 4.4]
+
+-- A copy that hits: its root this far from the one hit as it lands, come in from HIT_FROM further
+-- out; there from HIT_LEAD of the time since the hit before (no longer than the second, no
+-- shorter than the first); held on the blow for HIT_HOLD, then through it and gone over HIT_FADE
+const HIT_REACH = 2.9
+const HIT_FROM = 10
+const HIT_LEAD = 0.9
+const HIT_LEADS = [0.1, 0.24]
+const HIT_HOLD = 0.05
+const HIT_FADE = 0.14
+const HIT_BURSTS = [3, 5]
+const LAST_BURST = 11
+
+-- The copies' poses: degrees about the torso's axes (X pitch, Y yaw, Z roll), as
+-- animations/AsgoreUltAnims.luau has them. M moves the torso (studs)
+type PoseSpec = { M?: Vector3, T?: Vector3, H?: Vector3, RA?: Vector3, LA?: Vector3, RL?: Vector3, LL?: Vector3 }
+type ClonePose = { M: Vector3, T: Vector3, H: Vector3, RA: Vector3, LA: Vector3, RL: Vector3, LL: Vector3 }
+const V = Vector3.new
+
+function Posed(Spec: PoseSpec): ClonePose {
+    const Zero = Vector3.zero
+    return { M: Spec.M ?? Zero, T: Spec.T ?? Zero, H: Spec.H ?? Zero, RA: Spec.RA ?? Zero, LA: Spec.LA ?? Zero, RL: Spec.RL ?? Zero, LL: Spec.LL ?? Zero }
+}
+
+const GUARD = Posed({ T: V(-6, -20, 0), H: V(6, 18, 0), RA: V(60, 0, -12), LA: V(82, 0, -14), RL: V(-10, 0, 8), LL: V(16, 0, 6) })
+const CROUCH = Posed({ M: V(0, -0.6, 0.3), T: V(-32, -12, 0), H: V(32, 10, 0), RA: V(-45, 0, 22), LA: V(-30, 0, 22), RL: V(-12, 0, 6), LL: V(78, 0, 4) })
+const LAUNCH = Posed({ T: V(-66, 0, 0), H: V(52, 0, 0), RA: V(-12, 0, 16), LA: V(-12, 0, 16), RL: V(-8, 0, 4), LL: V(28, 0, 4) })
+
+-- Each way a copy strikes: drawn back, landing, and through it
+type Strike = { Coil: ClonePose, Hit: ClonePose, Through: ClonePose }
+const STRIKES: Strike[] = [
+    -- The right fist straight
+    {
+        Coil: Posed({ M: V(0, 0, 0.4), T: V(6, -48, 0), H: V(0, 42, 0), RA: V(-35, 0, 18), LA: V(85, 0, -8), RL: V(-25, 0, 4), LL: V(32, 0, 4) }),
+        Hit: Posed({ M: V(0, 0, -0.6), T: V(-12, 35, 0), H: V(10, -32, 0), RA: V(102, 0, -10), LA: V(-45, 0, 22), RL: V(-42, 0, 4), LL: V(38, 0, 4) }),
+        Through: Posed({ M: V(0, -0.1, -1), T: V(-24, 58, 0), H: V(16, -45, 0), RA: V(88, 0, -32), LA: V(-60, 0, 30), RL: V(-52, 0, 6), LL: V(45, 0, 4) }),
+    },
+    -- The left, round from the side
+    {
+        Coil: Posed({ T: V(0, 55, 0), H: V(0, -48, 0), LA: V(62, 0, 78), RA: V(75, 0, -8), LL: V(-20, 0, 8), RL: V(26, 0, 4) }),
+        Hit: Posed({ M: V(0, 0, -0.5), T: V(-6, -38, 0), H: V(6, 32, 0), LA: V(95, 0, 4), RA: V(30, 0, 20), LL: V(-30, 0, 8), RL: V(34, 0, 4) }),
+        Through: Posed({ M: V(0, 0, -0.7), T: V(-10, -82, 0), H: V(8, 55, 0), LA: V(92, 0, -30), RA: V(10, 0, 30), LL: V(-36, 0, 10), RL: V(38, 0, 6) }),
+    },
+    -- The right leg swung up into it
+    {
+        Coil: Posed({ T: V(-10, -30, 0), H: V(10, 25, 0), RA: V(45, 0, 30), LA: V(60, 0, 25), RL: V(-60, 0, 6), LL: V(20, 0, 4) }),
+        Hit: Posed({ M: V(0, 0, -0.4), T: V(32, 20, 0), H: V(-24, -18, 0), RA: V(-40, 0, 45), LA: V(20, 0, 50), RL: V(60, 0, 0), LL: V(-38, 0, 4) }),
+        Through: Posed({ M: V(0, 0.2, -0.7), T: V(48, 28, 0), H: V(-32, -22, 0), RA: V(-55, 0, 55), LA: V(5, 0, 60), RL: V(82, 0, -4), LL: V(-48, 0, 6) }),
+    },
+]
+-- The last: up from under it
+const LAST_STRIKE: Strike = {
+    Coil: Posed({ M: V(0, -0.7, 0.2), T: V(-34, -38, 0), H: V(38, 32, 0), RA: V(-30, 0, 14), LA: V(80, 0, -8), RL: V(45, 0, 6), LL: V(18, 0, 4) }),
+    Hit: Posed({ M: V(0, 0.2, -0.6), T: V(10, 28, 0), H: V(18, -24, 0), RA: V(120, 0, -10), LA: V(-45, 0, 28), RL: V(-40, 0, 6), LL: V(20, 0, 4) }),
+    Through: Posed({ M: V(0, 0.9, -0.7), T: V(24, 45, 0), H: V(24, -35, 0), RA: V(168, 0, -6), LA: V(-60, 0, 34), RL: V(-50, 0, 8), LL: V(5, 0, 6) }),
+}
+
+function BlendPose(A: ClonePose, B: ClonePose, Alpha: number): ClonePose {
+    return {
+        M: A.M:Lerp(B.M, Alpha), T: A.T:Lerp(B.T, Alpha), H: A.H:Lerp(B.H, Alpha),
+        RA: A.RA:Lerp(B.RA, Alpha), LA: A.LA:Lerp(B.LA, Alpha), RL: A.RL:Lerp(B.RL, Alpha), LL: A.LL:Lerp(B.LL, Alpha),
+    }
+}
+
+-- Side: 1 for a right limb, -1 for a left
+function LimbTurn(Turn: Vector3, Side: number): CFrame {
+    return CFrame.Angles(math.rad(Turn.X), 0, 0) * CFrame.Angles(0, 0, math.rad(Turn.Z) * Side) * CFrame.Angles(0, math.rad(Turn.Y) * Side, 0)
+}
+
+function BodyTurn(Turn: Vector3): CFrame {
+    return CFrame.fromEulerAnglesYXZ(math.rad(Turn.X), math.rad(Turn.Y), -math.rad(Turn.Z))
+}
+
+-- The copy stood at At in Pose. Each turn is in the parent part's axes, about the joint, so it goes
+-- between the C0's place and its turn
+function PoseClone(Clone: CloneBody, At: CFrame, Pose: ClonePose) {
+    const Set = (Name: string, Offset: CFrame) => {
+        const Motor = Clone.Rig.Motors[Name]
+        const Base = Clone.Rig.Base[Name]
+        if(Motor and Base) Motor.C0 = CFrame.new(Base.Position) * Offset * Base.Rotation
+    }
+    Set("Torso", CFrame.new(Pose.M * Clone.Scale) * BodyTurn(Pose.T))
+    Set("Head", BodyTurn(Pose.H))
+    Set("Right Arm", LimbTurn(Pose.RA, 1))
+    Set("Left Arm", LimbTurn(Pose.LA, -1))
+    Set("Right Leg", LimbTurn(Pose.RL, 1))
+    Set("Left Leg", LimbTurn(Pose.LL, -1))
+    Clone.Root.CFrame = At
+}
 
 -- How many of each glove's sparks burst out as it comes on
 const GLOVE_BURST = 15
@@ -72,7 +163,7 @@ function BurstGloves(Gloves: Model | nil) {
 }
 
 -- A copy of Caster as it looks (no spear, scripts, sparks or name), gloves on, unseen until it is
--- drawn for a hit
+-- used
 function MakeClone(Caster: Model): CloneBody | nil {
     const Was = Caster.Archivable
     Caster.Archivable = true
@@ -92,6 +183,7 @@ function MakeClone(Caster: Model): CloneBody | nil {
         Copy:Destroy()
         return nil
     }
+    UseMotors(Copy)
     const Parts: BasePart[] = []
     for(const [_, Item] of ipairs(Copy:GetDescendants())) {
         if(Item:IsA("BasePart")) {
@@ -121,31 +213,82 @@ function MakeClone(Caster: Model): CloneBody | nil {
             }
         }
     }
-    let Animator = Humanoid:FindFirstChildOfClass("Animator")
-    if(not Animator) {
-        Animator = Instance.new("Animator")
-        Animator.Parent = Humanoid
-    }
-    const Tracks: (AnimationTrack | nil)[] = []
-    for(const Name of ["PunchL", "PunchR"]) {
-        const Anim = FindClassFolder("Animations", "Asgore")?:FindFirstChild("Fire")?:FindFirstChild("Ult")?:FindFirstChild(Name)
-        Tracks:push(Anim and Anim:IsA("Animation") ? Animator:LoadAnimation(Anim) : nil)
-    }
-    return { Model: Copy, Root: Root, Parts: Parts, Gloves: Gloves, Tracks: Tracks, HitAt: nil }
+    return { Model: Copy, Root: Root, Parts: Parts, Gloves: Gloves, Rig: RigOf(Copy), Scale: Copy:GetScale(), Seen: 0 }
 }
 
 function SetSeen(Clone: CloneBody, Seen: number) {
+    if(Clone.Seen == Seen) return
+    Clone.Seen = Seen
     for(const Part of Clone.Parts) Part.LocalTransparencyModifier = 1 - Seen
 }
 
--- Where the copy for the Index-th hit stands, the same on every client: anywhere round Center,
--- facing it
-function CloneSpot(Play: Playing, Index: number, Center: Vector3): CFrame {
-    const Pick = Random.new(Play.Id * 1000 + Index)
-    const Turn = Pick:NextNumber(0, math.pi * 2)
-    const Rise = math.rad(Pick:NextNumber(CLONE_LOW, CLONE_HIGH))
-    const Way = Vector3.new(math.cos(Turn) * math.cos(Rise), math.sin(Rise), math.sin(Turn) * math.cos(Rise))
-    return CFrame.lookAt(Center + Way * CLONE_REACH, Center)
+-- Where the Index-th dash starts from, and the way it goes
+function DashOf(Bravery: BraveryState, Top: Vector3, Index: number): { From: Vector3, Way: Vector3 } {
+    const Local = DASH_WAYS[Index]
+    const Away = Bravery.Floor:VectorToWorldSpace(Vector3.new(Local.X, Local.Y, -Local.Z))
+    return { From: Top + Away * DASH_FROM, Way: -Away }
+}
+
+function DashEnd(Index: number): number {
+    return Index < BRAVERY_TIMES.Dashes.length ? BRAVERY_TIMES.Dashes[Index + 1] : BRAVERY_TIMES.DashesEnd
+}
+
+-- A copy as it is this moment
+type CloneMove = { At: CFrame, Pose: ClonePose, Seen: number }
+
+-- The one that shows first, then the Index-th dash: crouched back, then off, faster and faster
+function DashMove(Bravery: BraveryState, Top: Vector3, Index: number, Since: number): CloneMove | nil {
+    const Start = BRAVERY_TIMES.Dashes[Index]
+    const Dash = DashOf(Bravery, Top, Index)
+    const Facing = (At: Vector3) => CFrame.lookAt(At, At + Dash.Way)
+    if(Since < Start) {
+        if(Index > 1 or Since < BRAVERY_TIMES.Gather) return nil
+        return { At: Facing(Dash.From), Pose: GUARD, Seen: Clamp01((Since - BRAVERY_TIMES.Gather) / 0.08) }
+    }
+    const Alpha = (Since - Start) / (DashEnd(Index) - Start)
+    if(Alpha >= 1) return nil
+    if(Alpha < DASH_CROUCH) {
+        const Down = Smooth(Alpha / DASH_CROUCH * 1.3)
+        return { At: Facing(Dash.From - Dash.Way * Down), Pose: BlendPose(GUARD, CROUCH, Down), Seen: 1 }
+    }
+    const Off = (Alpha - DASH_CROUCH) / (1 - DASH_CROUCH)
+    const Along = -1 + (DASH_FROM - DASH_STOP + 1) * Off * Off
+    return { At: Facing(Dash.From + Dash.Way * Along), Pose: BlendPose(CROUCH, LAUNCH, Smooth(Off * 4)), Seen: 1 }
+}
+
+-- The copy that lands the Index-th hit: dashing in drawn back, the blow, held, and through it
+function HitMove(Play: Playing, Top: Vector3, Index: number, Since: number): CloneMove | nil {
+    const HitAt = BraveryHitAt(Index)
+    const Lead = math.clamp(BraveryGap(math.max(Index - 1, 1)) * HIT_LEAD, HIT_LEADS[1], HIT_LEADS[2])
+    if(Since < HitAt - Lead) return nil
+    const Last = Index == BRAVERY_TIMES.Hits
+    const Hold = Last ? BRAVERY_TIMES.HitHold : HIT_HOLD
+    const After = Since - HitAt - Hold
+    if(After >= HIT_FADE) return nil
+    const Way = BraveryHitWay(Play.Id, Index, Play.Forward)
+    const Facing = (Out: number) => CFrame.lookAt(Top + Way * Out, Top)
+    const Strike = Last ? LAST_STRIKE : STRIKES[(Index - 1) % STRIKES.length + 1]
+    if(Since < HitAt) {
+        const Alpha = 1 - (HitAt - Since) / Lead
+        const Pose = Alpha < 0.6 ? BlendPose(LAUNCH, Strike.Coil, Smooth(Alpha / 0.6)) : BlendPose(Strike.Coil, Strike.Hit, ((Alpha - 0.6) / 0.4) ^ 2)
+        return { At: Facing(HIT_REACH + HIT_FROM * (1 - Alpha) ^ 1.5), Pose: Pose, Seen: Clamp01(Alpha * 3) }
+    }
+    if(After < 0) return { At: Facing(HIT_REACH), Pose: Strike.Hit, Seen: 1 }
+    const Through = After / HIT_FADE
+    return { At: Facing(HIT_REACH - 0.4 * Through), Pose: BlendPose(Strike.Hit, Strike.Through, 1 - (1 - Through) ^ 2), Seen: 1 - Smooth(Through) }
+}
+
+-- A streak of light left along a dash, thinning out
+function Streak(From: Vector3, To: Vector3) {
+    const Length = (To - From).Magnitude
+    const Part = LightBall("BraveryStreak", COLOR, 1, (From + To) / 2)
+    Part.Shape = Enum.PartType.Cylinder
+    Part.Transparency = 0.35
+    Part.Size = Vector3.new(Length, 0.7, 0.7)
+    -- The cylinder's length is its X
+    Part.CFrame = CFrame.lookAt((From + To) / 2, To) * CFrame.Angles(0, math.pi / 2, 0)
+    TweenService:Create(Part, TweenInfo.new(0.22, Enum.EasingStyle.Quad), { Size: Vector3.new(Length, 0.02, 0.02), Transparency: 1 }):Play()
+    task.delay(0.22, () => Part:Destroy())
 }
 
 -- Assets.Models.Asgore.Spear, BIG_SPEAR_SCALE times its size, under the ground at Floor
@@ -177,7 +320,7 @@ export function StartBravery(Play: Playing, Floor: CFrame, Height: number): Brav
         Clones: [],
         HeldSpear: nil,
         Caster: nil,
-        Shake: nil,
+        Top: nil,
     }
     if(not Caster) return Bravery
     -- Made as it looks now, before anything of it is hidden
@@ -213,11 +356,24 @@ function ShowCaster(Bravery: BraveryState) {
     }
 }
 
-function StopJuggleShake(Bravery: BraveryState, FadeTime: number) {
-    const Juggling = Bravery.Shake
-    if(not Juggling) return
-    Bravery.Shake = nil
-    StopShake(Juggling, FadeTime)
+-- Every copy where it is this moment, those with nothing to do unseen
+function StepClones(Play: Playing, Bravery: BraveryState, Top: Vector3, Since: number) {
+    const Pool = Bravery.Clones
+    if(Pool.length == 0) return
+    const Dashes = BRAVERY_TIMES.Dashes.length
+    const Used: { [number]: boolean } = {}
+    for(i = 1, Dashes + BRAVERY_TIMES.Hits) {
+        const Move = i <= Dashes ? DashMove(Bravery, Top, i, Since) : HitMove(Play, Top, i - Dashes, Since)
+        if(not Move) continue
+        const Slot = (i - 1) % Pool.length + 1
+        const Clone = Pool[Slot]
+        Used[Slot] = true
+        PoseClone(Clone, Move.At, Move.Pose)
+        SetSeen(Clone, Move.Seen)
+    }
+    for(const [Slot, Clone] of ipairs(Pool)) {
+        if(not Used[Slot]) SetSeen(Clone, 0)
+    }
 }
 
 -- Bravery as everyone sees it, by how long since it started
@@ -255,48 +411,37 @@ export function StepBravery(Play: Playing) {
     if(Once("Hide", BRAVERY_TIMES.Hide) and Caster) HideCaster(Bravery, Caster)
     if(Once("Appear", BRAVERY_TIMES.Appear)) ShowCaster(Bravery)
 
-    -- A copy of the caster for each hit, from anywhere round it
-    const Clock = os.clock()
+    -- The copies: the one that shows, the dashes, then one a hit. Where it hangs is taken once,
+    -- before the hits knock it about
     const TargetRoot = RootOf(Target)
-    if(TargetRoot and Bravery.Clones.length > 0) {
-        for(i = 1, BRAVERY_TIMES.Hits) {
-            const HitTime = BRAVERY_TIMES.Juggle + (i - 1) * BRAVERY_TIMES.HitEvery
-            if(Since < HitTime - CLONE_LEAD) break
-            const Key = `Clone${i}`
-            if(Play.Done[Key]) continue
-            Play.Done[Key] = true
-            -- Too late for it (come in partway)
-            if(Since > HitTime + CLONE_HOLD) continue
-            -- A free one, else the one whose hit was longest ago
-            let Clone = Bravery.Clones[1]
-            for(const Each of Bravery.Clones) {
-                if(Each.HitAt == nil) {
-                    Clone = Each
-                    break
-                }
-                if((Each.HitAt as number) < (Clone.HitAt ?? math.huge)) Clone = Each
-            }
-            Clone.Root.CFrame = CloneSpot(Play, i, TargetRoot.Position)
-            Clone.HitAt = Clock + (HitTime - Since)
-            for(const Track of Clone.Tracks) Track?:Stop(0)
-            const Track = Clone.Tracks[i % 2 + 1]
-            if(Track) {
-                Track:Play(0)
-                Track.TimePosition = math.max(Since - (HitTime - CLONE_LEAD), 0)
-            }
-            SetSeen(Clone, 1)
+    const Top = Bravery.Top ?? ((TargetRoot and Since >= BRAVERY_TIMES.Gather) ? TargetRoot.Position : nil)
+    if(Top) {
+        Bravery.Top = Top
+        StepClones(Play, Bravery, Top, Since)
+        if(Once("CloneShown", BRAVERY_TIMES.Gather) and Since < BRAVERY_TIMES.Dashes[1]) {
+            const Spot = DashOf(Bravery, Top, 1)
+            ImpaleBurst(Spot.From, Spot.Way, COLOR, 7)
+            BurstGloves(Bravery.Clones[1]?.Gloves)
         }
-    }
-    for(const Clone of Bravery.Clones) {
-        const HitAt = Clone.HitAt
-        if(HitAt == nil) continue
-        const Fade = Smooth((Clock - HitAt - CLONE_HOLD) / CLONE_FADE)
-        if(Fade >= 1) {
-            Clone.HitAt = nil
-            SetSeen(Clone, 0)
-            for(const Track of Clone.Tracks) Track?:Stop(0)
-        } else {
-            SetSeen(Clone, 1 - Fade)
+        for(const [Index, Start] of ipairs(BRAVERY_TIMES.Dashes)) {
+            const Off = Lerp(Start, DashEnd(Index), DASH_CROUCH)
+            if(not Once(`Dash${Index}`, Off) or Since > DashEnd(Index)) continue
+            const Dash = DashOf(Bravery, Top, Index)
+            Streak(Dash.From, Dash.From + Dash.Way * (DASH_FROM - DASH_STOP))
+            const Whoosh = FindSound(["Fire", "WindTwirl"])
+            if(Whoosh) PlaySound(Whoosh, Dash.From, 0, Whoosh.PlaybackSpeed * (1 + 0.15 * Index))
+        }
+        const Punch = CommonFolder("Sounds"):FindFirstChild("Punch")
+        for(i = 1, BRAVERY_TIMES.Hits) {
+            const HitAt = BraveryHitAt(i)
+            if(Since < HitAt) break
+            -- Too late for it (come in partway): marked, not shown
+            if(not Once(`Hit${i}`, HitAt) or Since > HitAt + 0.15) continue
+            const Last = i == BRAVERY_TIMES.Hits
+            const Share = (i - 1) / (BRAVERY_TIMES.Hits - 1)
+            const Way = BraveryHitWay(Play.Id, i, Play.Forward)
+            ImpaleBurst(Top + Way, Way, COLOR, Last ? LAST_BURST : Lerp(HIT_BURSTS[1], HIT_BURSTS[2], Share))
+            if(Punch and Punch:IsA("Sound")) PlaySound(Punch, Top, 0, Punch.PlaybackSpeed * (Last ? 0.7 : 0.9 + 0.4 * Share))
         }
     }
 
@@ -317,18 +462,83 @@ export function StepBraveryView(Play: Playing) {
         Play.Done[Name] = true
         return true
     }
-    if(Once("ViewLand", BRAVERY_TIMES.Land)) Shake(1.5, 0.25)
-    if(Once("ViewSpear", BRAVERY_TIMES.Spear)) Shake(3, 0.4)
-    if(Once("ViewJuggle", BRAVERY_TIMES.Juggle)) Bravery.Shake = StartShake(1.2, 18, 0.1, Vector3.new(0.15, 0.15, 0.15), Vector3.new(1.5, 0.5, 1.5))
-    if(Once("ViewAppear", BRAVERY_TIMES.Appear)) StopJuggleShake(Bravery, 0.15)
-    if(Once("ViewSmash", BRAVERY_TIMES.Smash)) Shake(2.5, 0.3)
-    if(Once("ViewLanded", BRAVERY_TIMES.Landed)) Shake(6, 0.7)
-    if(Once("ViewCasterDown", BRAVERY_TIMES.CasterLand)) Shake(2, 0.3)
+    if(Once("ViewLand", BRAVERY_TIMES.Land)) Impact(Play, 1.5, 0.25, 4)
+    if(Once("ViewSpear", BRAVERY_TIMES.Spear)) Impact(Play, 3, 0.4, 6)
+    for(i = 1, BRAVERY_TIMES.Hits) {
+        if(not Once(`ViewHit${i}`, BraveryHitAt(i))) continue
+        const Share = (i - 1) / (BRAVERY_TIMES.Hits - 1)
+        if(i == BRAVERY_TIMES.Hits) {
+            Impact(Play, 6, 0.5, 10, COLOR)
+        } else {
+            Impact(Play, 1.2 + Share, 0.12, 3)
+        }
+    }
+    if(Once("ViewSmash", BRAVERY_TIMES.Smash)) Impact(Play, 5, 0.35, 10)
+    if(Once("ViewLanded", BRAVERY_TIMES.Landed)) Impact(Play, 8, 0.8, 12, COLOR)
+    if(Once("ViewCasterDown", BRAVERY_TIMES.CasterLand)) Impact(Play, 2, 0.3, 4)
+}
+
+-- The camera, once it has landed (Since into Bravery; T: where its root is now)
+export function BraveryShot(Play: Playing, Since: number, T: Vector3): Shot {
+    const Bravery = Play.Bravery
+    const Floor = Bravery?.Floor.Position ?? T
+    const Up = Vector3.yAxis
+    const Forward = Play.Forward
+    const Right = Forward:Cross(Up)
+    const Times = BRAVERY_TIMES
+    const Top = Bravery?.Top
+    if(Since < Times.Gather or not Bravery or not Top) {
+        -- Low beside it on the ground, then going up with it
+        const From = T + Right * 14
+        return { Name: "BraveryUp", At: CFrame.lookAt(Vector3.new(From.X, math.max(T.Y - 1.5, Floor.Y + 1.5), From.Z), T), Fov: Play.Fov, Rate: 10, Cut: true }
+    }
+    if(Since < Times.Dashes[1]) {
+        -- The one that shows: in front of it, low, pushed in
+        const Dash = DashOf(Bravery, Top, 1)
+        const Push = Smooth((Since - Times.Gather) / (Times.Dashes[1] - Times.Gather))
+        const Side = Dash.Way:Cross(Up).Unit
+        const From = Dash.From + Dash.Way * (8 - 3 * Push) + Side * 3 - Up * 1
+        return { Name: "BraveryClone", At: CFrame.lookAt(From, Dash.From + Up * 0.6), Fov: 60 - 12 * Push, Rate: 0 }
+    }
+    if(Since < Times.DashesEnd) {
+        -- Each dash: beside the crouched copy, still, so it goes out of the picture; from the other
+        -- side and closer each time
+        let Index = 1
+        for(const [i, Start] of ipairs(Times.Dashes)) {
+            if(Since >= Start) Index = i
+        }
+        const Dash = DashOf(Bravery, Top, Index)
+        const Side = Dash.Way:Cross(Up).Unit * (Index % 2 == 1 ? 1 : -1)
+        const From = Dash.From + Side * DASH_CAMERA[Index] + Dash.Way * 2.5 - Up * 0.8
+        return { Name: `BraveryDash${Index}`, At: CFrame.lookAt(From, Dash.From + Dash.Way * 1.2), Fov: 62, Rate: 0 }
+    }
+    const LastHit = BraveryHitAt(Times.Hits)
+    if(Since < Times.Appear) {
+        -- On the one hit alone, closing in as the hits quicken
+        const In = Clamp01((Since - Times.Juggle) / (LastHit - Times.Juggle))
+        const Turn = -0.3 + 0.55 * In
+        const Out = Lerp(13, 6.5, In)
+        const Way = Right * math.cos(Turn) + Forward * math.sin(Turn)
+        return { Name: "BraveryHits", At: CFrame.lookAt(Top + Way * Out - Up * 0.8, Top), Fov: Lerp(Play.Fov, 46, In), Rate: 0 }
+    }
+    if(Since < Times.Smash + Times.SmashHold) {
+        -- The caster over it, hands raised: from under the two
+        const Push = Smooth((Since - Times.Appear) / (Times.Smash - Times.Appear))
+        const From = Top + Right * (9 - Push) + Forward * 3.5 - Up * 2.5
+        return { Name: "BraveryOver", At: CFrame.lookAt(From, Top + Up * 2.6), Fov: 64, Rate: 0 }
+    }
+    if(Since < Times.Landed - 0.15) {
+        -- Driven down: from beside the caster, looking down after it
+        return { Name: "BraveryFall", At: CFrame.lookAt(Top + Up * 5 + Right * 5, T), Fov: Play.Fov, Rate: 0 }
+    }
+    -- From the ground beside where it lands: it, then the caster after it
+    const Push = Smooth((Since - Times.Landed) / (Times.End - Times.Landed))
+    const From = Floor + Right * (13 - 3 * Push) + Forward * 5 + Up * 2
+    return { Name: "BraveryCrash", At: CFrame.lookAt(From, Floor - Forward + Up * 2.4), Fov: 62, Rate: 0 }
 }
 
 -- Everything of Bravery put back or taken away, however it ended
 export function EndBravery(Bravery: BraveryState) {
-    StopJuggleShake(Bravery, 0.2)
     ShowCaster(Bravery)
     const HeldSpear = Bravery.HeldSpear
     if(HeldSpear) Reveal(HeldSpear)

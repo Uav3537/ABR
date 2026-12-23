@@ -5,6 +5,7 @@ import type { ServerSend } from "../shared/Network/ServerSend"
 import { IsMobile } from "../shared/Classes/MobileControls"
 import { AssetUIs } from "../shared/Common/AssetFolders"
 import { DUEL_ID_ATTRIBUTE } from "../shared/State/DuelState"
+import { FindPart } from "../shared/Common/Instances"
 
 -- The game's own player list, in place of Roblox's: every player in the server with their kills
 -- and deaths (shared/State/RecordState, from server/Core/Record), most kills first. Clicking a
@@ -133,14 +134,6 @@ type Board = {
     Action: TextButton,
 }
 
--- Child of Parent by path, if it is of ClassName
-function Find<T extends Instance>(Parent: Instance, Path: string[], ClassName: string): T | nil {
-    let Found: Instance | nil = Parent
-    for(const Name of Path) Found = Found?:FindFirstChild(Name)
-    if(Found and Found:IsA(ClassName as any)) return Found as T
-    return nil
-}
-
 const PART_NAMES = [
     "Toggle", "Board", "List", "Detail", "Avatar", "DisplayName", "UserName", "Close",
     "Totals", "Classes", "Actions", "Entry", "Class", "Action",
@@ -154,20 +147,20 @@ function LoadBoard(): Board | nil {
     const Gui = Template:Clone()
     const Parts = {
         Gui: Gui,
-        Toggle: Find<GuiButton>(Gui, ["Toggle"], "GuiButton"),
-        Board: Find<GuiObject>(Gui, ["Board"], "GuiObject"),
-        List: Find<GuiObject>(Gui, ["Board", "List"], "GuiObject"),
-        Detail: Find<GuiObject>(Gui, ["Detail"], "GuiObject"),
-        Avatar: Find<ImageLabel>(Gui, ["Detail", "Top", "Avatar"], "ImageLabel"),
-        DisplayName: Find<TextLabel>(Gui, ["Detail", "Top", "DisplayName"], "TextLabel"),
-        UserName: Find<TextLabel>(Gui, ["Detail", "Top", "UserName"], "TextLabel"),
-        Close: Find<GuiButton>(Gui, ["Detail", "Top", "Close"], "GuiButton"),
-        Totals: Find<TextLabel>(Gui, ["Detail", "Totals"], "TextLabel"),
-        Classes: Find<GuiObject>(Gui, ["Detail", "Classes"], "GuiObject"),
-        Actions: Find<GuiObject>(Gui, ["Detail", "Actions"], "GuiObject"),
-        Entry: Find<TextButton>(Gui, ["Templates", "Entry"], "TextButton"),
-        Class: Find<Frame>(Gui, ["Templates", "Class"], "Frame"),
-        Action: Find<TextButton>(Gui, ["Templates", "Action"], "TextButton"),
+        Toggle: FindPart<GuiButton>(Gui, ["Toggle"], "GuiButton"),
+        Board: FindPart<GuiObject>(Gui, ["Board"], "GuiObject"),
+        List: FindPart<GuiObject>(Gui, ["Board", "List"], "GuiObject"),
+        Detail: FindPart<GuiObject>(Gui, ["Detail"], "GuiObject"),
+        Avatar: FindPart<ImageLabel>(Gui, ["Detail", "Top", "Avatar"], "ImageLabel"),
+        DisplayName: FindPart<TextLabel>(Gui, ["Detail", "Top", "DisplayName"], "TextLabel"),
+        UserName: FindPart<TextLabel>(Gui, ["Detail", "Top", "UserName"], "TextLabel"),
+        Close: FindPart<GuiButton>(Gui, ["Detail", "Top", "Close"], "GuiButton"),
+        Totals: FindPart<TextLabel>(Gui, ["Detail", "Totals"], "TextLabel"),
+        Classes: FindPart<GuiObject>(Gui, ["Detail", "Classes"], "GuiObject"),
+        Actions: FindPart<GuiObject>(Gui, ["Detail", "Actions"], "GuiObject"),
+        Entry: FindPart<TextButton>(Gui, ["Templates", "Entry"], "TextButton"),
+        Class: FindPart<Frame>(Gui, ["Templates", "Class"], "Frame"),
+        Action: FindPart<TextButton>(Gui, ["Templates", "Action"], "TextButton"),
     }
     -- By name: pairs never reaches a field that is nil
     for(const Name of PART_NAMES) {
@@ -237,8 +230,8 @@ export function SetLeaderBoardVisible(Wanted: boolean) {
 -- Builds the board in PlayerGui, for as long as the client runs
 function Start() {
     -- Roblox's own list, which this replaces. SetCore-like: it fails until the CoreScripts are in
-    task.spawn(function() {
-        while(not pcall(function() {
+    task.spawn(() => {
+        while(not pcall(() => {
             StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
         }).success) {
             task.wait(0.1)
@@ -316,12 +309,12 @@ function Start() {
             Button.Name = Text
             Button.Text = Text
             Button.LayoutOrder = Order
-            Button.Activated:Connect(function() {
+            Button.Activated:Connect(() => {
                 if(Shown ~= Target) return
                 Action.Run(Target)
                 -- What the action changed (a friend request) shows a moment later
                 const Draw = DetailDraw
-                task.delay(ACTION_REFRESH, function() {
+                task.delay(ACTION_REFRESH, () => {
                     if(Draw == DetailDraw and Shown == Target) DrawDetail()
                 })
             })
@@ -423,7 +416,7 @@ function Start() {
         )
         Slide = Tween
         -- Out of sight, out of the way of clicks
-        Tween.Completed:Connect(function(State: Enum.PlaybackState) {
+        Tween.Completed:Connect((State: Enum.PlaybackState) => {
             if(Slide == Tween and State == Enum.PlaybackState.Completed and not Open) Parts.Board.Visible = false
         })
         Tween:Play()
@@ -431,7 +424,7 @@ function Start() {
 
     Parts.Toggle.Activated:Connect(() => SetOpen(not Open))
     Parts.Close.Activated:Connect(() => OpenDetail(nil))
-    UserInputService.InputBegan:Connect(function(Input: InputObject, Processed: boolean) {
+    UserInputService.InputBegan:Connect((Input: InputObject, Processed: boolean) => {
         if(Processed or Input.KeyCode ~= Enum.KeyCode.Tab) return
         SetOpen(not Open)
     })
@@ -439,7 +432,7 @@ function Start() {
     Players.PlayerAdded:Connect(DrawList)
     -- Deferred: the player is still in GetPlayers while it fires
     Players.PlayerRemoving:Connect(() => task.defer(DrawList))
-    RecordChanged:Connect(function(UserId: number) {
+    RecordChanged:Connect((UserId: number) => {
         DrawList()
         if(Shown and Shown.UserId == UserId) DrawDetail()
     })

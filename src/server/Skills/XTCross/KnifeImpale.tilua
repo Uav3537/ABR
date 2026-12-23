@@ -1,0 +1,184 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { InstanceMap } from "../../../shared/Common/InstanceMap"
+import { Upright } from "../../../shared/Knockback/KnockbackPath"
+import { CARRY_TIME, CarriedAt } from "../../../shared/SkillEffects/XTCross/KnifeImpaleTimeline"
+import { CheckGuard } from "../../Combat/Block"
+import { CancelKnockback, FootDepth, IsKnockedBack, Knockback } from "../../Combat/Knockback"
+import { HoldStun, StunThrough, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { GroundHeight, HoldBody, InCutscene } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { OpenTeleportGoal } from "../../Movement/Movement"
+import { FindInBall, FlatFacing } from "../XTFrisk/Catch"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+import { OWN_SCALE } from "./Scale"
+
+-- X-Event's KnifeImpale (Knives page's fourth skill), as the original's, seen live 2026-12-23
+-- (observed/XTCross/Knives4). At HIT_AT he runs his greatsword through one in the ball before him:
+--   missed, or taken by a block, he is left open until MISS_END;
+--   caught, they are taken out of any knockback, stunned MarkTime with a glitching X over their face,
+--   carried on the blade over his head, and as CARRY_TIME ends slammed straight down before him.
+-- It deals no damage, so one with Dodge left is caught the same, nothing coming off it. The stun outlasts
+-- the knockback, and any other they are put in meanwhile (Stun's StunThrough).
+-- The user's word on it: they get up away from him (the original's always go one way in the world), and
+-- hit while he carries them, it ends there and then, but their stun and mark run on
+--
+-- Phase 2's Impale (Normal page's second skill) is the same but for its Kind below, the user's word and
+-- seen live 2026-12-23 (observed/XTCross/Impale)
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+-- From the press, in seconds
+const HIT_AT = 0.337
+const MISS_END = 0.949
+-- The ball it catches in: its radius, centred this far before his root
+const RADIUS = 4
+const FORWARD = 4
+
+interface Kind {
+    -- From the catch: how long they are stunned and marked
+    MarkTime: number
+    -- What shows and sounds on them as they are caught
+    HitMessage: "KnifeSlamHit" | "RapidHitsColor"
+    HitSounds: string[]
+}
+const PHASE1: Kind = { MarkTime: 5, HitMessage: "KnifeSlamHit", HitSounds: ["KnifeSlam", "LmbHit"] }
+const PHASE2: Kind = { MarkTime: 6, HitMessage: "RapidHitsColor", HitSounds: ["KnifeSlam"] }
+
+-- They are slammed down this far before him
+const SLAM_AHEAD = 5
+
+const GUARD: DamageInfo = { Damage: 0, KR: false, BreakBlock: false }
+-- The original's Vel, 10 studs a frame straight down, "Linear" until it meets the ground
+const SLAM: KnockbackInfo = { Strength: 600, AirTime: 2, SlideDivide: 1.03 }
+
+-- The mark on each one's face, and which catch put it there: a later one's takes over
+const Marks: { [Model]: { Emitters: Instance[] } } = InstanceMap()
+
+-- Assets.Models.XTCross.ImpaleMark's emitters (the original's Effects.Glitch and GlitchX) on Victim's head
+function PutMark(Victim: Model, Time: number) {
+    const Before = Marks[Victim]
+    if(Before) {
+        for(const Each of Before.Emitters) Each:Destroy()
+    }
+    const Own: { Emitters: Instance[] } = { Emitters: [] }
+    Marks[Victim] = Own
+    const Head = Victim:FindFirstChild("Head")
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("ImpaleMark")
+    if(not Head or not Template) return
+    for(const [_, Each] of ipairs(Template:GetChildren())) {
+        const Emitter = Each:Clone()
+        Emitter.Parent = Head
+        Own.Emitters:push(Emitter)
+    }
+    task.delay(Time, () => {
+        for(const Each of Own.Emitters) Each:Destroy()
+        if(Marks[Victim] == Own) Marks[Victim] = nil
+    })
+}
+
+export function KnifeImpale(Context: SkillContext) {
+    Cast(Context, PHASE1)
+}
+
+export function Impale(Context: SkillContext) {
+    Cast(Context, PHASE2)
+}
+
+function Cast(Context: SkillContext, Kind: Kind) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const Anim = XTCrossAnimation(Phase, "Knives", "KnifeImpale")
+
+    const StartedAt = os.clock()
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const WaitFor = (At: number): boolean => WaitUnlessInterrupted(StartedAt + At - os.clock(), Watch) and not Gone()
+    const Finish = (Whole: boolean) => {
+        -- Whole, it plays on to its own end
+        if(Anim and not Whole) StopAnimations(Character, [Anim], 0.1)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action2, 0.1, "None", "Restart")
+    if(not WaitFor(HIT_AT)) {
+        Finish(false)
+        return
+    }
+
+    const ThrustSound = XTCrossSound(Phase, "Knives", "KnifeImpale")
+    if(ThrustSound) PlaySound(ThrustSound, Root)
+    const Victim = FindInBall(Character, Root.CFrame, FORWARD * Size, RADIUS * Size, Context.Target)
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    -- The block alone is asked, not Damage: dealing nothing, it would show one with Dodge left as a miss
+    const Guard = Victim ? CheckGuard(Character, Victim, GUARD) : "Open"
+    if(Victim and Guard == "Blocked") FireAll("DamageNumber", Victim.Name, 0, "Blocked")
+    if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or Guard ~= "Open") {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        WaitFor(MISS_END)
+        Finish(false)
+        return
+    }
+
+    const Way = FlatFacing(Root)
+    if(IsKnockedBack(Victim)) CancelKnockback(Victim)
+    StunThrough(Victim, Kind.MarkTime)
+    PutMark(Victim, Kind.MarkTime)
+    const VictimPlayer = Players:GetPlayerFromCharacter(Victim)
+    if(VictimPlayer) FireClient(VictimPlayer, "KnifeImpaleScreen")
+    FireAll(Kind.HitMessage, Victim)
+    for(const Name of Kind.HitSounds) {
+        const Sound = XTCrossSound(Phase, "Knives", Name)
+        if(Sound) PlaySound(Sound, VictimRoot)
+    }
+
+    const HeldCaster = HoldBody(Character, Root)
+    Watch.OnInterrupt(HeldCaster.Release)
+    const HeldVictim = HoldBody(Victim, VictimRoot)
+    const From = CFrame.lookAt(Root.Position, Root.Position + Way)
+    Root.CFrame = From
+    const Id = NewEffectId()
+    const CaughtAt = workspace:GetServerTimeNow()
+    FireAll("KnifeImpaleCarry", Id, CaughtAt, Character, Victim, From, Size)
+
+    -- Someone else's knockback or cutscene takes them away: there is no one left to slam down
+    const Lost = () => Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim) or IsKnockedBack(Victim) or InCutscene(Victim)
+    let Whole = true
+    while(true) {
+        Whole = not Watch.Interrupted() and not Gone() and not Lost()
+        const Time = workspace:GetServerTimeNow() - CaughtAt
+        if(not Whole or Time >= CARRY_TIME) break
+        VictimRoot.CFrame = CarriedAt(From, Size, Time)
+        RunService.Heartbeat:Wait()
+    }
+
+    CancelEffect(Id)
+    if(not Lost()) {
+        const Ahead = From.Position + Way * SLAM_AHEAD * Size
+        const Here = Upright(VictimRoot.CFrame).Position
+        const Ground = GroundHeight(Here)
+        -- Let go partway, they are left where they are, but not in the ground
+        const Place = Whole ? Ahead : Vector3.new(Here.X, math.max(Here.Y, Ground ~= nil ? Ground + FootDepth(Victim, VictimRoot) : Here.Y), Here.Z)
+        -- On the blade they may be in a wall or the floor: looked for back toward him instead, who is in neither
+        VictimRoot.CFrame = CFrame.lookAt(From.Position, From.Position - Way)
+        VictimRoot.CFrame = OpenTeleportGoal(Victim, VictimRoot, CFrame.lookAt(Place, Place - Way))
+        if(Whole) Knockback(Victim, 0, -1, 0, { Strength: SLAM.Strength, AirTime: SLAM.AirTime, SlideDivide: SLAM.SlideDivide, GetupWay: Way })
+    }
+    -- After the knockback has its own hold on them, so they are not let go in between
+    HeldVictim.Release()
+    HeldCaster.Release()
+    Finish(Whole)
+}

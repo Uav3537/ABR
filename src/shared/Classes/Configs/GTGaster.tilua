@@ -39,7 +39,7 @@ export const GTGasterInfo = {
         { Attack: 80, Defense: 200, Health: 220, Mana: 195, Stamina: 180, Dodge: 0 },
     ],
     -- A glass cannon: hits hard, goes down fast (tools/balance/roster.py)
-    Scale: { Attack: 0.95, Defense: 0.45 },
+    Scale: { Attack: 0.7, Defense: 0.45 },
 } as const satisfies ClassInfo
 
 -- Each soul's colour, the original's colour of its page (his Module's Pages' Color): the
@@ -52,7 +52,7 @@ export const SOUL_COLORS = {
     Kindness: Color3.new(0, 1, 0),
     Patience: Color3.new(0, 1, 0.917647),
     Perseverance: Color3.new(1, 0, 0.901961),
-} as const 
+} as const
 
 export const GTGasterConfig = {
     Anims: {
@@ -166,7 +166,8 @@ export const GTGasterConfig = {
             Knockback: {
                 Strength: 60,
                 AirTime: 0.5,
-                SlideDivide: 1.03
+                SlideDivide: 1.03,
+                CentreLanding: true
             }
         }
     },

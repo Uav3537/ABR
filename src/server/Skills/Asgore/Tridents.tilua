@@ -2,7 +2,7 @@ import type { OnRelease, SkillContext } from "../Skills"
 import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
 import { HoldStun, Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
 import { Damage } from "../../Combat/Damage"
-import { CancelKnockback, IsKnockedBack, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { CancelKnockback, IsJustGettingUp, IsKnockedBack, Knockback, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
 import { GetEntityOf, GetTargets, PickOne } from "../../../shared/Common/Hitbox"
 import { CanHit, IsDead } from "../../Core/Entity"
 import { Burn } from "../../Combat/Burn"
@@ -10,15 +10,16 @@ import { IgniteByAction, IsSpearLit, LightSpear, SPEAR_FIRE } from "./FireCharge
 import { IsInvulnerable, MakeInvulnerable } from "../../Combat/Invulnerable"
 import { PlayAnimation, PlaySkillAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
-import { LiveAim } from "../Sans/Aim"
+import { FollowAim } from "../Sans/Aim"
 import { ThrowSpear } from "./Spear"
 import type { SpearSettings } from "./Spear"
 import { AsgoreAnimation, AsgoreSound } from "./Animations"
 import { Warn } from "../../Combat/Warn"
 import { AllowPush, HoldByServer, OpenTeleportGoal } from "../../Movement/Movement"
-import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { MapParams } from "../../../shared/Common/Folders"
 import { Face, Knockback as Push } from "../../../shared/Knockback/Knockback"
 import { FireAll, FireClient } from "../../Core/ClientSend"
+import { Flat } from "../../../shared/Common/Math"
 
 const Players = game:GetService("Players")
 
@@ -65,9 +66,10 @@ function SpearThrow(Context: SkillContext, OnRelease: OnRelease) {
     -- (server/Combat/Damage: Damage * 0.6 / 2)
     const PLAIN_DAMAGE: DamageInfo = { Damage: 2.52, KR: false, BreakBlock: true }
     const CHARGED_DAMAGE: DamageInfo = { Damage: 15.11, KR: false, BreakBlock: true }
-    -- Either throws them back about 67 studs: 0.33 s in the air at about 62 studs a second,
-    -- then the slide
-    const THROW: KnockbackInfo = { Strength: 62, AirTime: 0.33, SlideDivide: 1.03 }
+    -- Either throws them back the same. Measured on the original (2026-12-23, ABL, 8 throws from 9
+    -- degrees down to 20 up): its Vel is 1 stud a frame, it goes from Linear to Fall after 14 or
+    -- 15 frames, and it slides off at the speed it had across the ground
+    const THROW: KnockbackInfo = { Strength: 60, AirTime: 0.24, SlideDivide: 1.03, CentreLanding: true }
     -- Charged, they burn (FireCharge's SPEAR_FIRE)
     -- Charged, it flies twice as fast, as long: 418 studs a second (measured as the plain one:
     -- 417.99 held to the end, 418.86 lit). With the spear lit (SpearFireCharge), it is thrown
@@ -117,7 +119,7 @@ function SpearThrow(Context: SkillContext, OnRelease: OnRelease) {
 
     -- From the right hand's side, toward the locked target where it is now, else the aim
     const From = (Root.CFrame * CFrame.new(1.5, 0.5, -1)).Position
-    const Toward = LiveAim(Context)
+    const Toward = FollowAim(Context)
     const Damages = Charged ? CHARGED_DAMAGE : PLAIN_DAMAGE
     const Settings: SpearSettings = Charged ? {
         Speed: CHARGED_SPEED,
@@ -334,7 +336,7 @@ function SpearCharge(Context: SkillContext) {
 
     -- The charge, the way it faces now, across the ground
     const Look = Root.CFrame.LookVector
-    let Forward = Vector3.new(Look.X, 0, Look.Z)
+    let Forward = Flat(Look)
     Forward = Forward.Magnitude > 1e-3 ? Forward.Unit : Vector3.new(0, 0, -1)
     const Start = Root.Position
     const Facing = CFrame.lookAt(Vector3.zero, Forward)
@@ -344,13 +346,7 @@ function SpearCharge(Context: SkillContext) {
     AllowPush(Player, STEP * STEPS, STEP_EVERY * STEPS)
     FireClient(Player, "Knockback", Start + Forward * 1000, Forward * (STEP * STEPS), STEP_EVERY * STEPS, false, true)
 
-    const WallParams = RaycastParams.new()
-    WallParams.FilterType = Enum.RaycastFilterType.Exclude
-    WallParams.RespectCanCollide = true
-    const Ignored: Instance[] = RuntimeFolders()
-    const Entities = workspace:FindFirstChild("Entities")
-    if(Entities) Ignored:push(Entities)
-    WallParams.FilterDescendantsInstances = Ignored
+    const WallParams = MapParams()
     const BodyRadius = math.max(Root.Size.X, Root.Size.Z) / 2
 
     const Params = OverlapParams.new()
@@ -459,6 +455,7 @@ function SpearTele(Context: SkillContext) {
     -- The original showed 0.9714 against Defense 150 from Attack 60 (server/Combat/Damage:
     -- Damage * 0.6 / 1.5)
     const HIT: DamageInfo = { Damage: 2.43, KR: false, BreakBlock: true }
+    const RISING_HIT: DamageInfo = { Damage: HIT.Damage, KR: false, BreakBlock: true, IgnoreInvulnerable: true }
     -- Whoever is hit: pushed away from the caster at 3 studs a second for PUSH_TIME, facing it,
     -- and stunned (unable to turn, on the original) for HIT_STUN
     const PUSH_TIME = 0.69
@@ -503,13 +500,13 @@ function SpearTele(Context: SkillContext) {
     -- cursor, followed through the windup by its AimTime), at the caster's height, pulled back
     -- to RANGE
     const From = Root.Position
-    const Aim = LiveAim(Context)
-    let Flat = Vector3.new(Aim.X - From.X, 0, Aim.Z - From.Z)
-    if(Flat.Magnitude > RANGE) Flat = Flat.Unit * RANGE
-    const Place = From + Flat
+    const Aim = FollowAim(Context)
+    let Level = Flat(Aim - From)
+    if(Level.Magnitude > RANGE) Level = Level.Unit * RANGE
+    const Place = From + Level
     -- Facing back the way it came; not moved, the way it faced
     const Look = Root.CFrame.LookVector
-    const Back = Flat.Magnitude > 1e-3 ? -Flat.Unit : Vector3.new(Look.X, 0, Look.Z)
+    const Back = Level.Magnitude > 1e-3 ? -Level.Unit : Flat(Look)
     const Facing = Back.Magnitude > 1e-3 ? CFrame.lookAt(Place, Place + Back) : CFrame.new(Place)
     const Goal = OpenTeleportGoal(Character, Root, Facing)
     -- Put there by the server: the movement check is told of the jump (anchored to both spots
@@ -528,13 +525,16 @@ function SpearTele(Context: SkillContext) {
 
     -- The thrust: one in the ball in front of where it landed, the caster's lock if it is in
     -- it, else the one nearest its middle (Hitbox's PickOne). Part is the part of it found
-    const Thrust = Vector3.new(Goal.LookVector.X, 0, Goal.LookVector.Z)
+    const Thrust = Flat(Goal.LookVector)
     const Strike = (Victim: Model, Part: BasePart) => {
         -- Knocked back, at any point of it (flying, lying, getting up): stood up where it is,
-        -- its knockback over, no getup, and hit standing (as SpearHits). Not one still
-        -- untouchable from getting up: the thrust doesn't land on it either
-        if(IsKnockedBack(Victim) and not IsInvulnerable(Victim)) CancelKnockback(Victim)
-        const Result = Damage(Character, Victim, HIT)
+        -- its knockback over, no getup, and hit standing (as SpearHits). Not one untouchable
+        -- from getting up, unless it has only just begun to: as the original, the thrust lands on
+        -- that one, stunned but left invulnerable for the rest of its getup (2026-12-23, ABL: hit
+        -- 0.17 s into it, it stayed so for 0.54 s more; at about 0.3 s it was missed)
+        const Rising = IsJustGettingUp(Victim)
+        if(Rising or (IsKnockedBack(Victim) and not IsInvulnerable(Victim))) CancelKnockback(Victim, Rising)
+        const Result = Damage(Character, Victim, Rising ? RISING_HIT : HIT)
         if(Result.Blocked) return
         -- Its fire is set dodged or not (its burns come off Dodge as any hit)
         IgniteByAction(Character, Victim, "SpearTele")
@@ -573,7 +573,7 @@ function SpearTele(Context: SkillContext) {
         Params.FilterType = Enum.RaycastFilterType.Include
         Params.FilterDescendantsInstances = Targets
         const Center = (Goal * CFrame.new(0, 0, -REACH)).Position
-        const Picked = PickOne(workspace:GetPartBoundsInRadius(Center, RADIUS, Params), Center, Context.Target)
+        const Picked = PickOne(workspace:GetPartBoundsInRadius(Center, RADIUS, Params), Center, Context.GetTarget())
         if(Picked) Strike(Picked.Victim, Picked.Part)
     }
 

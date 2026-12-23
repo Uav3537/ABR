@@ -12,8 +12,9 @@ import type { BurnSettings } from "../../Combat/Burn"
 import { PlayAnimation, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
 import { CanHit, IsDead } from "../../Core/Entity"
+import { MapUnder } from "../../Core/Cutscene"
 import { HoldByServer, OpenTeleportGoal } from "../../Movement/Movement"
-import { LiveAim } from "../Sans/Aim"
+import { FollowAim } from "../Sans/Aim"
 import { AsgoreAnimation, AsgoreSound } from "./Animations"
 import { CancelFireball, ThrowFireball } from "./Fireball"
 import type { FireballSettings } from "./Fireball"
@@ -21,6 +22,7 @@ import { BurstGeyser, CancelGeyser, GroundUnder, WarnGeyser } from "./Geyser"
 import type { GeyserSettings } from "./Geyser"
 import { CommonFolder } from "../../../shared/Common/AssetFolders"
 import { FireAll, FireClient } from "../../Core/ClientSend"
+import { Flat } from "../../../shared/Common/Math"
 
 const Players = game:GetService("Players")
 
@@ -93,7 +95,7 @@ function FireGroup(Context: SkillContext) {
                 Spread:NextNumber(SPREAD_Y[1], SPREAD_Y[2]),
                 Spread:NextNumber(SPREAD_Z[1], SPREAD_Z[2])
             )
-            Ids:push(ThrowFireball(Character, (Root.CFrame * Offset).Position, () => LiveAim(Context), FIREBALL))
+            Ids:push(ThrowFireball(Character, (Root.CFrame * Offset).Position, () => FollowAim(Context), FIREBALL))
         }
         task.wait()
     }
@@ -191,7 +193,7 @@ function FireCircle(Context: SkillContext, OnRelease: OnRelease) {
         if(Ring > 1) Context.SetCooldown(BASE_COOLDOWN + COOLDOWN_PER_RING * (Ring - 1) - (os.clock() - StartedAt))
         LastAt = os.clock()
 
-        const Aim = LiveAim(Context)
+        const Aim = FollowAim(Context)
         const Way = Aim - Root.Position
         const Center = Way.Magnitude > RANGE ? Root.Position + Way.Unit * RANGE : Aim
         for(i = 1, PER_RING) {
@@ -240,7 +242,7 @@ function Counter(Context: SkillContext) {
     -- 2 studs a frame across and 0.5 up, flying straight 0.234 s (its "Linear" until "Fall")
     const THROW_ACROSS = 2
     const THROW_UP = 0.5
-    const THROW: KnockbackInfo = { Strength: math.sqrt(THROW_ACROSS ^ 2 + THROW_UP ^ 2) * 60, AirTime: 0.234, SlideDivide: 1.03 }
+    const THROW: KnockbackInfo = { Strength: math.sqrt(THROW_ACROSS ^ 2 + THROW_UP ^ 2) * 60, AirTime: 0.234, SlideDivide: 1.03, CentreLanding: true }
     -- Its fire: as the lit spear's (FireCharge's SPEAR_FIRE), 0.1 a hit every 0.316 s for 10 s,
     -- but the first at once, with the blow
     const FIRE: BurnSettings = {
@@ -297,7 +299,7 @@ function Counter(Context: SkillContext) {
     -- One in the ball that can be caught: the caster's lock if it is in it, else the one
     -- nearest its middle (Hitbox's PickOne)
     const Look = Root.CFrame.LookVector
-    let Forward = Vector3.new(Look.X, 0, Look.Z)
+    let Forward = Flat(Look)
     Forward = Forward.Magnitude > 1e-3 ? Forward.Unit : Vector3.new(0, 0, -1)
     const Center = Root.Position + Forward * REACH
     const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner) and not IsInvulnerable(Owner))
@@ -385,17 +387,39 @@ function Counter(Context: SkillContext) {
     Finish(StartedAt + CASTER_STUN - os.clock())
 }
 
+-- Geyser's line: the original's 5, 9 studs ahead of the caster's root, then every 15 studs (to 69)
+const GEYSER_COUNT = 5
+const GEYSER_FIRST_AHEAD = 9
+const GEYSER_SPACING = 15
+
+function GeyserWay(Root: BasePart): Vector3 {
+    const Facing = Flat(Root.CFrame.LookVector)
+    return Facing.Magnitude > 1e-3 ? Facing.Unit : Vector3.new(0, 0, -1)
+}
+
+-- The map under the Index-th geyser of a line from Start, or nil: that one doesn't come
+function GeyserFloor(Start: Vector3, Way: Vector3, Index: number): Vector3 | nil {
+    return MapUnder(Start + Way * (GEYSER_FIRST_AHEAD + GEYSER_SPACING * (Index - 1)))
+}
+
+-- Geyser isn't used with no map under any of its line (Skills' SkillChecks)
+export function CanGeyser(Character: Model): boolean {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return false
+    const Way = GeyserWay(Root)
+    for(i = 1, GEYSER_COUNT) {
+        if(GeyserFloor(Root.Position, Way, i)) return true
+    }
+    return false
+}
+
 -- Fire geysers in a line straight ahead of the caster (the way it faces at the press, not the
 -- aim), each warned of on the ground first, then bursting one after another, nearest first:
 -- whoever one bursts under is hit and thrown straight up, a miss character too (shown a miss, but
 -- thrown all the same), each once. Measured on the original (2026-12-05, ABL, a 150 Defense dummy
 -- 12.9 studs ahead)
 function Geyser(Context: SkillContext) {
-    -- The original's 5, 9 studs ahead of the caster's root, then every 15 studs (to 69), on the
-    -- ground under each
-    const COUNT = 5
-    const FIRST_AHEAD = 9
-    const SPACING = 15
+    const COUNT = GEYSER_COUNT
     -- The first bursts 1.54 s from the press, then one every 0.118 s
     const FIRST_AT = 1.54
     const INTERVAL = 0.118
@@ -426,27 +450,34 @@ function Geyser(Context: SkillContext) {
 
     -- The line runs the way the caster faces now, laid out in one straight line from where the
     -- caster stands as the first warning shows
-    const Facing = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
-    const Way = Facing.Magnitude > 1e-3 ? Facing.Unit : Vector3.new(0, 0, -1)
-    const Floors: Vector3[] = []
+    const Way = GeyserWay(Root)
+    -- By each geyser's place in the line, nil for one that doesn't come
+    const Floors: { [number]: Vector3 | nil } = {}
 
     -- Interrupted, every warning not yet burst is gone, and no more burst
     const Watch = WatchInterrupt(Character)
     const StartedAt = os.clock()
     const Gone = () => Character.Parent == nil or IsDead(Character)
-    const Ids: number[] = []
+    const Ids: { [number]: number | nil } = {}
+    const CancelFrom = (First: number) => {
+        for(j = First, COUNT) {
+            const Id = Ids[j]
+            if(Id ~= nil) CancelGeyser(Id)
+        }
+    }
     for(i = 1, COUNT) {
         const BurstAt = FIRST_AT + INTERVAL * (i - 1)
         if(not WaitUnlessInterrupted(StartedAt + BurstAt - WARN_LEAD - os.clock(), Watch) or Gone() or Root.Parent == nil) {
-            for(const Id of Ids) CancelGeyser(Id)
+            CancelFrom(1)
             Watch.Stop()
             return
         }
         if(i == 1) {
             const Start = Root.Position
-            for(j = 1, COUNT) Floors:push(GroundUnder(Start + Way * (FIRST_AHEAD + SPACING * (j - 1))))
+            for(j = 1, COUNT) Floors[j] = GeyserFloor(Start, Way, j)
         }
-        Ids:push(WarnGeyser(Floors[i], Way, StartedAt + BurstAt - os.clock()))
+        const Floor = Floors[i]
+        if(Floor) Ids[i] = WarnGeyser(Floor, Way, StartedAt + BurstAt - os.clock())
     }
 
     const SlamSound = AsgoreSound("Fire", "GroundHitHard")
@@ -459,10 +490,11 @@ function Geyser(Context: SkillContext) {
     const Hit: { [Model]: boolean } = {}
     for(i = 1, COUNT) {
         if(not WaitUnlessInterrupted(StartedAt + FIRST_AT + INTERVAL * (i - 1) - os.clock(), Watch) or Gone()) {
-            for(j = i, COUNT) CancelGeyser(Ids[j])
+            CancelFrom(i)
             break
         }
-        BurstGeyser(Character, Floors[i], GEYSER, Hit)
+        const Floor = Floors[i]
+        if(Floor) BurstGeyser(Character, Floor, GEYSER, Hit)
     }
     Watch.Stop()
 }

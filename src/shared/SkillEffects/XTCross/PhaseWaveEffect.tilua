@@ -1,0 +1,522 @@
+import { PhaseWave } from "./PhaseTransitionTimeline"
+import { Sphere } from "../XTFrisk/RewriteEffect"
+import { InRange, ShakeNear, Tween } from "../../Effects/EffectParts"
+import { FindClassFolder } from "../../Common/AssetFolders"
+import { EffectsFolder, MapParams } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+
+-- The wave out of X-Event as he goes into phase 2, ABR's own from start to end (only its sound is the
+-- original's):
+--   PlayHush: light and colour drained out of the world just before it;
+--   PlayPhaseWave: his black shape for an instant; a needle of light, violet fire and rings of light, the
+--     first at PhaseWave.Speed (what the server's knockback goes by); cracks lit by it; two more rings, as
+--     heartbeats; and squares of him left hanging in the air, that Collect draws into his hand.
+-- The rings are Beams bent into circles, not meshes: a texture runs round them, and they stay thin however
+-- wide they get.
+
+const RunService = game:GetService("RunService")
+const Lighting = game:GetService("Lighting")
+const Debris = game:GetService("Debris")
+const ContentProvider = game:GetService("ContentProvider")
+
+const V = Vector3.new
+const WHITE = Color3.new(1, 1, 1)
+const PALE = Color3.fromRGB(226, 205, 255)
+const VIOLET = Color3.fromRGB(138, 43, 255)
+const MAGENTA = Color3.fromRGB(214, 40, 255)
+const DEEP = Color3.fromRGB(62, 8, 150)
+const NIGHT = Color3.fromRGB(16, 2, 38)
+const RED = Color3.fromRGB(255, 30, 60)
+
+const RANGE = 700
+const GRADE_RANGE = 170
+
+const TEXTURES = {
+    -- Fine lines along the beam, one bright in the middle
+    Strands: "rbxassetid://6091329339",
+    Wisps: "rbxassetid://13973390393",
+    Lightning: "rbxassetid://7151778302",
+    Soft: "rbxassetid://457102813",
+    Star: "rbxassetid://18137419935",
+    Flare: "rbxassetid://18721143128",
+    Streak: "rbxassetid://8030734851",
+    Smoke: "rbxassetid://1525327413",
+    -- These two are 4x4 flipbooks
+    Fire: "rbxassetid://12878919631",
+    Burst: "rbxassetid://14550142746",
+}
+
+-- Called well before the wave: a texture first drawn as it goes off would come in late
+export function WarmPhaseWave() {
+    const Ids: string[] = []
+    for(const [_, Id] of pairs(TEXTURES)) Ids:push(Id)
+    task.spawn(() => ContentProvider:PreloadAsync(Ids as any))
+}
+
+-- The picture ------------------------------------------------------------------------------------
+
+type Look = { Brightness: number, Contrast: number, Saturation: number, TintColor: Color3 }
+const HUSH: Look = { Brightness: -0.22, Contrast: 0.3, Saturation: -0.75, TintColor: Color3.fromRGB(214, 200, 255) }
+const STRUCK: Look = { Brightness: 0.35, Contrast: 2.5, Saturation: -1, TintColor: Color3.fromRGB(214, 170, 255) }
+const DUSK: Look = { Brightness: -0.16, Contrast: 0.2, Saturation: 0, TintColor: Color3.fromRGB(206, 186, 255) }
+const PLAIN: Look = { Brightness: 0, Contrast: 0, Saturation: 0, TintColor: WHITE }
+const STRUCK_TIME = 0.09
+const DUSK_UNTIL = 3.5
+
+function MakeGrade(From: Look, Life: number): ColorCorrectionEffect {
+    const Grade = Instance.new("ColorCorrectionEffect")
+    Grade.Brightness = From.Brightness
+    Grade.Contrast = From.Contrast
+    Grade.Saturation = From.Saturation
+    Grade.TintColor = From.TintColor
+    Grade.Parent = Lighting
+    Debris:AddItem(Grade, Life)
+    return Grade
+}
+
+export function PlayHush(At: Vector3, Time: number) {
+    if(not InRange(At, GRADE_RANGE)) return
+    Tween(MakeGrade(PLAIN, Time), Time, HUSH as any, Enum.EasingStyle.Quad)
+}
+
+-- Rings ------------------------------------------------------------------------------------------
+
+const QUARTERS = 4
+-- What makes a bezier a quarter of a circle
+const ARC = 0.5523
+
+type Ring = {
+    Anchor: Part,
+    Beams: Beam[],
+    Corners: Attachment[],
+    Flat: boolean,
+    From: number,
+    Time: number,
+    Radius: (Since: number, Share: number) => number,
+    Width: number,
+    WidthTo: number,
+    See: number,
+    -- Turns a second
+    Spin: number,
+    Place: CFrame,
+}
+
+function MakeAnchor(Place: CFrame): Part {
+    const Anchor = Instance.new("Part")
+    Anchor.Name = "PhaseWave"
+    Anchor.Size = Vector3.one * 0.1
+    Anchor.Transparency = 1
+    Anchor.Anchored = true
+    Anchor.CanCollide = false
+    Anchor.CanQuery = false
+    Anchor.CanTouch = false
+    Anchor.CFrame = Place
+    Anchor.Parent = EffectsFolder
+    return Anchor
+}
+
+-- A ring round Place's Y, seen after From seconds for Time. Flat: lying along its own plane, else
+-- standing up out of it
+function MakeRing(Place: CFrame, Texture: string, Color: ColorSequence, Glow: number, Flat: boolean, From: number, Time: number, Radius: (Since: number, Share: number) => number, Width: [number, number], See: number, Spin: number, Tiles: number = 1): Ring {
+    const Anchor = MakeAnchor(Place)
+    const Corners: Attachment[] = []
+    const Beams: Beam[] = []
+    for(_ = 1, QUARTERS) {
+        const Corner = Instance.new("Attachment")
+        Corner.Parent = Anchor
+        Corners:push(Corner)
+    }
+    for(i = 1, QUARTERS) {
+        const Beam = Instance.new("Beam")
+        Beam.Attachment0 = Corners[i]
+        Beam.Attachment1 = Corners[i % QUARTERS + 1]
+        Beam.Segments = 28
+        Beam.Texture = Texture
+        Beam.TextureMode = Enum.TextureMode.Stretch
+        Beam.TextureLength = 1 / Tiles
+        Beam.TextureSpeed = 0.6
+        Beam.Color = Color
+        Beam.LightEmission = Glow
+        Beam.LightInfluence = 0
+        Beam.FaceCamera = false
+        Beam.Enabled = false
+        Beam.Parent = Anchor
+        Beams:push(Beam)
+    }
+    return { Anchor: Anchor, Beams: Beams, Corners: Corners, Flat: Flat, From: From, Time: Time, Radius: Radius, Width: Width[1], WidthTo: Width[2], See: See, Spin: Spin, Place: Place }
+}
+
+-- False once it is over
+function StepRing(Ring: Ring, Now: number): boolean {
+    const Since = Now - Ring.From
+    if(Since < 0) return true
+    const Share = Since / Ring.Time
+    if(Share >= 1) {
+        Ring.Anchor:Destroy()
+        return false
+    }
+    const Radius = math.max(Ring.Radius(Since, Share), 0.1)
+    Ring.Anchor.CFrame = Ring.Place * CFrame.Angles(0, Since * Ring.Spin * math.pi * 2, 0)
+    for(const [i, Corner] of Ring.Corners:entries()) {
+        const Turn = i * math.pi * 2 / QUARTERS
+        const Out = V(math.cos(Turn), 0, math.sin(Turn))
+        const Along = V(-math.sin(Turn), 0, math.cos(Turn))
+        Corner.CFrame = CFrame.fromMatrix(Out * Radius, Along, Ring.Flat ? Out : Vector3.yAxis)
+    }
+    const Width = Lerp(Ring.Width, Ring.WidthTo, EaseOut(Share))
+    -- Full for its first part, then gone
+    const Shown = NumberSequence.new(Lerp(Ring.See, 1, Smooth(Clamp01((Share - 0.3) / 0.7))))
+    for(const Beam of Ring.Beams) {
+        Beam.CurveSize0 = Radius * ARC
+        Beam.CurveSize1 = Radius * ARC
+        Beam.Width0 = Width
+        Beam.Width1 = Width
+        Beam.Transparency = Shown
+        Beam.Enabled = true
+    }
+    return true
+}
+
+-- Particles --------------------------------------------------------------------------------------
+
+const FIRE = ColorSequence.new([
+    ColorSequenceKeypoint.new(0, WHITE),
+    ColorSequenceKeypoint.new(0.1, PALE),
+    ColorSequenceKeypoint.new(0.3, VIOLET),
+    ColorSequenceKeypoint.new(1, NIGHT),
+])
+
+function Sizes(Points: [number, number][]): NumberSequence {
+    const Made: NumberSequenceKeypoint[] = []
+    for(const [Time, Value] of Points) Made:push(NumberSequenceKeypoint.new(Time, Value))
+    return NumberSequence.new(Made)
+}
+
+type EmitterLook = {
+    Texture: string,
+    Count: number,
+    Life: [number, number],
+    Size: [number, number][],
+    See: [number, number][],
+    Color: ColorSequence,
+    Speed?: [number, number],
+    Drag?: number,
+    Spread?: number,
+    Glow?: number,
+    Along?: boolean,
+    Book?: boolean,
+    Rise?: number,
+}
+
+function Emit(Parent: Attachment, Look: EmitterLook) {
+    const Made = Instance.new("ParticleEmitter")
+    Made.Enabled = false
+    Made.Texture = Look.Texture
+    Made.Lifetime = NumberRange.new(Look.Life[1], Look.Life[2])
+    Made.Size = Sizes(Look.Size)
+    Made.Transparency = Sizes(Look.See)
+    Made.Color = Look.Color
+    Made.Speed = Look.Speed ? NumberRange.new(Look.Speed[1], Look.Speed[2]) : NumberRange.new(0)
+    Made.Drag = Look.Drag ?? 0
+    const Spread = Look.Spread ?? 180
+    Made.SpreadAngle = Vector2.new(Spread, Spread)
+    Made.LightEmission = Look.Glow ?? 1
+    Made.LightInfluence = 0
+    Made.Acceleration = V(0, Look.Rise ?? 0, 0)
+    if(Look.Along) {
+        Made.Orientation = Enum.ParticleOrientation.VelocityParallel
+    } else if(Look.Speed) {
+        Made.Rotation = NumberRange.new(0, 360)
+        Made.RotSpeed = NumberRange.new(-60, 60)
+    }
+    if(Look.Book) {
+        Made.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid4x4
+        Made.FlipbookMode = Enum.ParticleFlipbookMode.OneShot
+    }
+    Made.Parent = Parent
+    Made:Emit(Look.Count)
+}
+
+function Spot(Anchor: Part, Place: CFrame): Attachment {
+    const Made = Instance.new("Attachment")
+    Made.CFrame = Place
+    Made.Parent = Anchor
+    return Made
+}
+
+-- The burst itself, round Anchor (his middle), Low over the ground under it
+function PlayBurst(Anchor: Part, Low: number) {
+    const Middle = Spot(Anchor, CFrame.identity)
+    Emit(Middle, { Texture: TEXTURES.Star, Count: 1, Life: [0.34, 0.34], Size: [[0, 10], [0.12, 50], [1, 0]], See: [[0, 0], [1, 0]], Color: ColorSequence.new(PALE) })
+    Emit(Middle, { Texture: TEXTURES.Flare, Count: 2, Life: [0.5, 0.6], Size: [[0, 12], [0.2, 40], [1, 52]], See: [[0, 0.45], [1, 1]], Color: ColorSequence.new(VIOLET) })
+    Emit(Middle, { Texture: TEXTURES.Burst, Count: 2, Life: [0.55, 0.7], Size: [[0, 14], [0.4, 34], [1, 42]], See: [[0, 0], [1, 0.2]], Color: ColorSequence.new(PALE, VIOLET), Book: true })
+    Emit(Middle, { Texture: TEXTURES.Fire, Count: 22, Life: [0.5, 1], Size: [[0, 3], [0.3, 7], [1, 4]], See: [[0, 0], [1, 0.1]], Color: FIRE, Speed: [25, 95], Drag: 5, Glow: 0.1, Book: true, Rise: 14 })
+    Emit(Middle, { Texture: TEXTURES.Streak, Count: 46, Life: [0.35, 0.85], Size: [[0, 7], [1, 0]], See: [[0, 0], [1, 0.3]], Color: ColorSequence.new(PALE, MAGENTA), Speed: [70, 230], Drag: 4, Along: true })
+    -- Smoke rolling out low behind the front
+    for(i = 1, 14) {
+        const Way = Spot(Anchor, CFrame.new(0, -Low + 1.5, 0) * CFrame.Angles(0, i * math.pi * 2 / 14, 0) * CFrame.Angles(0, 0, -math.pi / 2 + 0.08))
+        Emit(Way, { Texture: TEXTURES.Smoke, Count: 4, Life: [0.9, 1.9], Size: [[0, 3], [1, 15]], See: [[0, 0.55], [0.3, 0.7], [1, 1]], Color: ColorSequence.new(VIOLET, NIGHT), Speed: [40, 130], Drag: 2.6, Spread: 9, Glow: 0.25, Rise: 2 })
+    }
+}
+
+-- A needle of light straight up through him, thinning to nothing
+const NEEDLE_TIME = 0.95
+function PlayNeedle(Anchor: Part, Low: number): (Now: number) => void {
+    const Bottom = Spot(Anchor, CFrame.new(0, -Low, 0))
+    const Top = Spot(Anchor, CFrame.new(0, 1, 0))
+    const Made: { Beam: Beam, Width: number, See: number }[] = []
+    for(const [Color, Width, See, Texture] of ([[VIOLET, 14, 0.85, TEXTURES.Soft], [MAGENTA, 12, 0.15, TEXTURES.Strands], [WHITE, 1.8, 0, TEXTURES.Soft]] as [Color3, number, number, string][])) {
+        const Beam = Instance.new("Beam")
+        Beam.Attachment0 = Bottom
+        Beam.Attachment1 = Top
+        Beam.FaceCamera = true
+        Beam.Segments = 1
+        Beam.Texture = Texture
+        Beam.TextureSpeed = 2
+        Beam.Color = ColorSequence.new(Color)
+        Beam.LightEmission = 1
+        Beam.LightInfluence = 0
+        Beam.Parent = Anchor
+        Made:push({ Beam: Beam, Width: Width, See: See })
+    }
+    return (Now: number) => {
+        const Share = Clamp01(Now / NEEDLE_TIME)
+        Top.CFrame = CFrame.new(0, 320 * EaseOut(Clamp01(Now / 0.12)), 0)
+        for(const Item of Made) {
+            const Wide = Item.Width * (1 - EaseOut(Share))
+            Item.Beam.Width0 = Wide
+            -- Narrower to the top, by more as it dies
+            Item.Beam.Width1 = Wide * (1 - Share) * 0.7
+            -- Never cut off flat at its top
+            Item.Beam.Transparency = NumberSequence.new([NumberSequenceKeypoint.new(0, Item.See), NumberSequenceKeypoint.new(0.55, Item.See), NumberSequenceKeypoint.new(1, 1)])
+            Item.Beam.Enabled = Share < 1
+        }
+    }
+}
+
+-- The ground -------------------------------------------------------------------------------------
+
+function ShowPart(Size: Vector3, Place: CFrame, Color: Color3): Part {
+    const Part = Instance.new("Part")
+    Part.Size = Size
+    Part.CFrame = Place
+    Part.Color = Color
+    Part.Material = Enum.Material.Neon
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    Part.CastShadow = false
+    Part.Parent = EffectsFolder
+    return Part
+}
+
+type Crack = { Part: Part, At: CFrame, Length: number, Width: number, Out: number }
+const VEINS = 11
+-- A cooled crack: any bluer and it is plain blue on neon
+const COLD = Color3.fromRGB(84, 0, 92)
+
+-- Thin veins out from Ground, each step laid on the ground under it
+function MakeCracks(Ground: Vector3, Rng: Random): Crack[] {
+    const Params = MapParams()
+    const Cracks: Crack[] = []
+    const Under = (At: Vector3) => (workspace:Raycast(At + V(0, 5, 0), V(0, -12, 0), Params)?.Position ?? At) + V(0, 0.05, 0)
+    const Vein = (Start: Vector3, Heading: number, Length: number, Wide: number, Before: number, Fork: boolean) => {
+        let From = Under(Start)
+        let Turn = Heading
+        let Gone = 0
+        while(Gone < Length) {
+            const Step = Rng:NextNumber(2.4, 5)
+            Turn = Heading + (Turn - Heading) * 0.6 + Rng:NextNumber(-0.42, 0.42)
+            const To = Under(From + V(math.cos(Turn), 0, math.sin(Turn)) * Step)
+            const Width = Wide * (1 - 0.85 * Gone / Length)
+            const Span = (To - From).Magnitude
+            const Place = CFrame.lookAt(From, To)
+            const Part = ShowPart(V(0, 0.08, 0), Place, WHITE)
+            Part.Transparency = 1
+            Cracks:push({ Part: Part, At: Place, Length: Span + Width * 0.5, Width: Width, Out: Before + Gone })
+            Gone += Step
+            From = To
+            if(Fork and Gone > 6 and Rng:NextNumber() < 0.22) Vein(To, Turn + (Rng:NextNumber() < 0.5 ? -0.8 : 0.8), (Length - Gone) * 0.45, Width * 0.6, Before + Gone, false)
+        }
+    }
+    for(i = 1, VEINS) Vein(Ground, (i + Rng:NextNumber(-0.3, 0.3)) * math.pi * 2 / VEINS, Rng:NextNumber(22, 42), Rng:NextNumber(0.35, 0.6), 0, true)
+    return Cracks
+}
+
+-- The wave ---------------------------------------------------------------------------------------
+
+-- How far out the front is Since the wave: at the speed the server goes by as far as it reaches people,
+-- then slowing to a stop FAR past that
+const FAR = 85
+function FrontAt(Since: number): number {
+    const Reached = PhaseWave.Reach / PhaseWave.Speed
+    if(Since <= Reached) return PhaseWave.Speed * Since
+    return PhaseWave.Reach + FAR * (1 - math.exp(-(Since - Reached) * PhaseWave.Speed / FAR))
+}
+
+const BEATS = [0.62, 1.3]
+const LAST = 5.2
+const CRACKS_GONE = 3.6
+
+type Mote = { Part: Part, Way: Vector3, Far: number, Lift: number, Size: number, Turn: Vector3, Phase: number, Start: Vector3 | nil, Late: number }
+const MOTES = 72
+-- The last to be drawn in sets off this share of the way through
+const LATEST = 0.4
+
+export type PhaseWaveShow = {
+    -- What is left in the air drawn to where To says over Time
+    Collect: (To: () => Vector3 | nil, Time: number) => void,
+}
+
+export function PlayPhaseWave(Character: Model, Root: BasePart): PhaseWaveShow | nil {
+    const At = Root.Position
+    if(not InRange(At, RANGE)) return nil
+    const Rng = Random.new()
+    const Met = workspace:Raycast(At, V(0, -14, 0), MapParams())
+    const Ground = Met ? Met.Position : At - V(0, 3, 0)
+    const Low = At.Y - Ground.Y
+    const Anchor = MakeAnchor(CFrame.new(At))
+    Debris:AddItem(Anchor, LAST)
+
+    const Explosion = FindClassFolder("Sounds", "XTCross", 2)?:FindFirstChild("PhaseExplosion")
+    -- 1.5 s of it are quiet, skipped as the original does
+    if(Explosion and Explosion:IsA("Sound")) PlaySound(Explosion, At, 1.5)
+
+    if(InRange(At, GRADE_RANGE)) {
+        const Shape = Instance.new("Highlight")
+        Shape.FillColor = Color3.new(0, 0, 0)
+        Shape.FillTransparency = 0
+        Shape.OutlineColor = WHITE
+        Shape.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        Shape.Adornee = Character
+        Shape.Parent = Anchor
+        Debris:AddItem(Shape, STRUCK_TIME)
+        const Grade = MakeGrade(STRUCK, LAST)
+        task.delay(STRUCK_TIME, () => Tween(Grade, 0.1, DUSK as any))
+        task.delay(DUSK_UNTIL, () => Tween(Grade, 1.2, PLAIN as any, Enum.EasingStyle.Sine))
+    }
+
+    Sphere(At, 1.5, 15, 0.2, WHITE, 0)
+    PlayBurst(Anchor, Low)
+    const Needle = PlayNeedle(Anchor, Low)
+    const Light = Instance.new("PointLight")
+    -- Redder than the rest: violet light on blue ground is plain blue
+    Light.Color = Color3.fromRGB(225, 110, 255)
+    Light.Brightness = 3.5
+    Light.Range = 60
+    Light.Parent = Anchor
+    Tween(Light, 3.2, { Brightness: 0 })
+
+    const Floor = CFrame.new(Ground + V(0, 0.35, 0))
+    const Pale = ColorSequence.new(PALE, VIOLET)
+    const Dark = ColorSequence.new(VIOLET, DEEP)
+    const Hot = ColorSequence.new(MAGENTA, VIOLET)
+    const Rings: Ring[] = [
+        -- The front: a soft wall, bright lines and a thread of lightning in it, silk trailing behind
+        MakeRing(Floor * CFrame.new(0, 4, 0), TEXTURES.Strands, Pale, 0.8, false, 0, 1.15, FrontAt, [9, 15], 0, 0.1),
+        MakeRing(Floor * CFrame.new(0, 3, 0), TEXTURES.Soft, Dark, 0.3, false, 0, 1, FrontAt, [8, 11], 0.72, 0),
+        MakeRing(Floor * CFrame.new(0, 1.5, 0), TEXTURES.Lightning, ColorSequence.new(WHITE), 1, false, 0, 0.8, FrontAt, [7, 10], 0, -0.25, 3),
+        MakeRing(Floor, TEXTURES.Strands, Hot, 0.7, true, 0.03, 1.2, (Since) => FrontAt(Since) * 0.93, [10, 34], 0.05, 0.12),
+        MakeRing(Floor * CFrame.new(0, 2, 0), TEXTURES.Wisps, Hot, 0.8, false, 0.06, 1.3, (Since) => FrontAt(Since) * 0.8, [8, 22], 0.1, -0.12, 2),
+    ]
+    -- Round him in the air, each at its own slant
+    for(const [i, Slant] of ([[0.45, 0, 0.3], [-0.6, 0, 0.5], [0.15, 0, -0.85]] as [number, number, number][]):entries()) {
+        const Wide = 17 + i * 9
+        Rings:push(MakeRing(CFrame.new(At + V(0, 2, 0)) * CFrame.Angles(Slant[1], Slant[2], Slant[3]), i == 2 ? TEXTURES.Wisps : TEXTURES.Strands, i == 3 ? Dark : Pale, 0.85, true, 0.05 * i, 1 + i * 0.18, (_, Share) => Wide * EaseOut(Share), [2, 7], 0.05, i % 2 == 0 ? -0.55 : 0.45, 2))
+    }
+    for(const [i, Beat] of BEATS:entries()) {
+        const Wide = i == 1 ? 62 : 48
+        const Out = (_: number, Share: number) => Wide * EaseOut(Share)
+        Rings:push(MakeRing(Floor, TEXTURES.Strands, Pale, 0.8, true, Beat, 1.15, Out, [3, 13], 0.1 + i * 0.1, 0.06))
+        Rings:push(MakeRing(Floor * CFrame.new(0, 1, 0), TEXTURES.Wisps, Hot, 0.8, false, Beat, 1, Out, [3, 6], 0.25, -0.1, 3))
+    }
+
+    const Cracks = Met ? MakeCracks(Ground, Rng) : []
+
+    const Motes: Mote[] = []
+    for(i = 1, MOTES) {
+        const Turn = Rng:NextNumber(0, math.pi * 2)
+        const Up = Rng:NextNumber(-0.1, 0.75)
+        const Size = Rng:NextNumber(0.14, 0.5)
+        const Part = ShowPart(Vector3.zero, CFrame.new(At), i % 12 == 0 ? RED : i % 5 == 0 ? WHITE : i % 2 == 0 ? VIOLET : MAGENTA)
+        Motes:push({ Part: Part, Way: V(math.cos(Turn), Up, math.sin(Turn)), Far: Rng:NextNumber(5, 27), Lift: Rng:NextNumber(0.4, 1.8), Size: Size, Turn: Rng:NextUnitVector() * Rng:NextNumber(0.5, 2), Phase: Rng:NextNumber(0, 6), Start: nil, Late: Rng:NextNumber(0, LATEST) })
+    }
+
+    ShakeNear(At, 220, 20, 15, 0.02, 0.8, V(0.3, 0.4, 0.3), V(0.5, 0.5, 1.2))
+    for(const [i, Beat] of BEATS:entries()) {
+        task.delay(Beat, () => {
+            ShakeNear(At, 120, 6 - i, 9, 0.03, 0.4, V(0.15, 0.3, 0.15), V(0.3, 0.2, 0.4))
+            Sphere(At, 2, 12, 0.35, VIOLET, 0.7)
+        })
+    }
+
+    let Drawing: { To: () => Vector3 | nil, From: number, Time: number } | nil = nil
+    const Started = os.clock()
+    const Clear = () => {
+        for(const Ring of Rings) Ring.Anchor:Destroy()
+        for(const Crack of Cracks) Crack.Part:Destroy()
+        for(const Mote of Motes) Mote.Part:Destroy()
+    }
+    const Step = RunService.RenderStepped:Connect(() => {
+        const Now = os.clock() - Started
+        if(Now >= LAST) {
+            Step:Disconnect()
+            Clear()
+            return
+        }
+        Needle(Now)
+        for(i = Rings.length, 1, -1) {
+            if(not StepRing(Rings[i], Now)) table.remove(Rings, i)
+        }
+
+        -- Lit as the front passes, again with each beat, cooling in between
+        let Heat = math.exp(-Now * 2.2)
+        for(const Beat of BEATS) {
+            if(Now > Beat) Heat = math.max(Heat, 0.85 * math.exp(-(Now - Beat) * 3))
+        }
+        const Cold = Clamp01((Now - 2.2) / (CRACKS_GONE - 2.2))
+        const Shade = Heat > 0.5 ? MAGENTA:Lerp(PALE, (Heat - 0.5) * 2) : COLD:Lerp(MAGENTA, Heat * 2)
+        for(const Crack of Cracks) {
+            const Grown = Clamp01((Now - Crack.Out / PhaseWave.Speed) / 0.05)
+            if(Grown <= 0) continue
+            const Long = Crack.Length * Grown
+            Crack.Part.Size = V(Crack.Width * (1 - Cold), 0.08, Long)
+            Crack.Part.CFrame = Crack.At * CFrame.new(0, 0, -Long / 2)
+            Crack.Part.Color = Shade
+            Crack.Part.Transparency = Cold
+        }
+
+        const To = Drawing?.To()
+        for(const Mote of Motes) {
+            const Out = 1 - math.exp(-Now * 4.5)
+            let Place = At + Mote.Way * Mote.Far * Out + V(math.sin(Now * 1.3 + Mote.Phase) * 0.4, Mote.Lift * Now, math.cos(Now * 1.1 + Mote.Phase) * 0.4)
+            let Wide = Mote.Size * Clamp01(Now * 6) * (1 - Clamp01((Now - LAST + 0.8) / 0.8))
+            if(Drawing and To) {
+                const Share = Clamp01(((Now - Drawing.From) / Drawing.Time - Mote.Late) / (1 - LATEST))
+                if(Share > 0) {
+                    const Start = Mote.Start ?? Place
+                    Mote.Start = Start
+                    const Pull = Share * Share * Share
+                    -- Swinging round on its way in
+                    const Side = (To - Start):Cross(Vector3.yAxis) * 0.35 * math.sin(Share * math.pi)
+                    Place = Start:Lerp(To, Pull) + Side
+                    Wide *= 1 - Pull * 0.7
+                    if(Share >= 1) Wide = 0
+                    -- Drawn out into a streak
+                    Mote.Part.Size = V(Wide * (1 - 0.65 * Share), Wide * (1 - 0.65 * Share), Wide * (1 + 9 * Pull))
+                    Mote.Part.CFrame = (To - Place).Magnitude > 0.01 ? CFrame.lookAt(Place, To) : CFrame.new(Place)
+                    continue
+                }
+            }
+            Mote.Part.Size = Vector3.one * Wide
+            Mote.Part.CFrame = CFrame.new(Place) * CFrame.Angles(Mote.Turn.X * Now, Mote.Turn.Y * Now, Mote.Turn.Z * Now)
+        }
+    })
+    return {
+        Collect: (To: () => Vector3 | nil, Time: number) => {
+            Drawing = { To: To, From: os.clock() - Started, Time: Time }
+        }
+    }
+}

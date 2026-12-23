@@ -65,7 +65,7 @@ function WarmUp(Models: Instance) {
 
 -- Starts the fetch in the background and returns at once
 export function PreloadAssets() {
-    task.spawn(function() {
+    task.spawn(() => {
         ContentProvider:PreloadAsync([Assets])
         const Models = Assets:FindFirstChild("Models")
         if(Models) WarmUp(Models)

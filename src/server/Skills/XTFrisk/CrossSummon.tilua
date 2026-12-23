@@ -15,6 +15,7 @@ import { PlaySound } from "../../Core/Sound"
 import { FireAll } from "../../Core/ClientSend"
 import { XTFriskSound } from "./Animations"
 import { OWN_SCALE } from "./Catch"
+import { Flat } from "../../../shared/Common/Math"
 
 -- XTFrisk's CrossSummon (phase 2's Overwrite2), the original's CrossSumon (live ABL, 2026-12-19),
 -- on the server, only on a locked target. He is held still for Cast while his friend (server/Core/
@@ -30,7 +31,7 @@ const RunService = game:GetService("RunService")
 -- 6.99 seen at Attack 155 against Defense 150, where a swing is 1.6 at Attack 115
 const HIT: DamageInfo = { Damage: 3.25, KR: false, BreakBlock: false, IgnoreBlock: true }
 -- The original's Vel 1.5 studs a frame, "Linear" for 0.23 s, then State 1.03
-const THROW: KnockbackInfo = { Strength: 90, AirTime: 0.23, SlideDivide: 1.03 }
+const THROW: KnockbackInfo = { Strength: 90, AirTime: 0.23, SlideDivide: 1.03, CentreLanding: true }
 
 -- Victim struck by the friend, facing Way
 function Strike(Character: Model, Victim: Model, Way: Vector3, Phase: number) {
@@ -81,8 +82,8 @@ export function CrossSummon(Context: SkillContext) {
     }
 
     const Facing = Root.CFrame.LookVector
-    const Flat = Vector3.new(Facing.X, 0, Facing.Z)
-    const Way = Flat.Magnitude > 1e-3 ? Flat.Unit : Vector3.new(0, 0, -1)
+    const Level = Flat(Facing)
+    const Way = Level.Magnitude > 1e-3 ? Level.Unit : Vector3.new(0, 0, -1)
     const Upright = CFrame.lookAt(Root.Position, Root.Position + Way)
     let At = Upright + Upright.RightVector * (-SPAWN_LEFT * Size)
 

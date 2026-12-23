@@ -8,8 +8,8 @@ import { FireAll } from "./ClientSend"
 -- packet came. A track the server plays itself would reach each client a ping late, its
 -- changes (a pose held, the next one) each with the ping of that moment
 
-export function PlayAnimation(Character: Model, Anim: Animation, Priority: Enum.AnimationPriority, Fade: number, Mode: AnimationMode, Start: AnimationStart, Speed: number = 1) {
-    FireAll("AnimationPlay", Character, Anim, Priority.Name as AnimationPriorityName, Fade, Mode, Start, workspace:GetServerTimeNow(), Speed)
+export function PlayAnimation(Character: Model, Anim: Animation, Priority: Enum.AnimationPriority, Fade: number, Mode: AnimationMode, Start: AnimationStart, Speed: number = 1, Alongside: boolean = false) {
+    FireAll("AnimationPlay", Character, Anim, Priority.Name as AnimationPriorityName, Fade, Mode, Start, workspace:GetServerTimeNow(), Speed, Alongside)
 }
 
 -- Each of Anims on Character stopped over Fade

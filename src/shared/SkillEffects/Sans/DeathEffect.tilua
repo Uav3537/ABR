@@ -74,7 +74,7 @@ function PutHeart(Character: Model, Root: BasePart): Model | nil {
 }
 
 export function PlaySansDeath(Character: Model, StartedAt: number) {
-    task.spawn(function() {
+    task.spawn(() => {
         task.wait(math.max(0, StartedAt + HEART_DELAY - workspace:GetServerTimeNow()))
         const Root = Character:FindFirstChild("HumanoidRootPart")
         if(Character.Parent == nil or not Root or not Root:IsA("BasePart")) return

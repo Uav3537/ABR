@@ -7,13 +7,13 @@ import { PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockb
 import { Interruption, Stun } from "../../Combat/Stun"
 import { FireAll } from "../../Core/ClientSend"
 import { Flat } from "../../../shared/Common/Math"
-import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { StaticBoneTemplate } from "../../../shared/SkillEffects/Sans/BoneTemplates"
 
 -- A trail of Static Bones, for any skill that raises one: they shoot up out of the ground one
 -- after another along a path that sets off the way the caster faces and turns toward the aim
 -- as it goes, at most MaxTurn a bone, so aimed ahead it runs straight, and aimed behind it
--- bends round in a U. Every client draws each bone from what is sent here (shared/Classes/
--- StaticBoneEffect); the hits are the server's. Measured on the original (decompiled/SansBo2)
+-- bends round in a U. Every client draws each bone from what is sent here (shared/
+-- SkillEffects/Sans/StaticBoneEffect); the hits are the server's. Measured on the original (decompiled/SansBo2)
 
 const RunService = game:GetService("RunService")
 
@@ -42,14 +42,6 @@ export type StaticBoneSettings = {
     ShoveDodger: boolean,
 }
 
--- The bone's model, which is also its hitbox, standing up on its spot. Looked up as a trail
--- starts
-function GetTemplate(): BasePart | nil {
-    const Found = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild("Staticbone")
-    if(Found and Found:IsA("BasePart")) return Found
-    return nil
-}
-
 -- Way turned toward Toward across the ground, by no more than MaxTurn radians
 function TurnToward(Way: Vector3, Toward: Vector3, MaxTurn: number): Vector3 {
     if(Toward.Magnitude < 1e-3) return Way
@@ -76,7 +68,7 @@ type Rising = {
 -- From the way it faces. Aim is asked for at each bone, so the trail follows it as it moves.
 -- Returns once every bone is up
 export function RaiseStaticBones(Attacker: Model, From: CFrame, GetAim: () => Vector3, Settings: StaticBoneSettings, Watch?: Interruption) {
-    const Template = GetTemplate()
+    const Template = StaticBoneTemplate()
     if(not Template) return
     const Size = Template.Size
     const Root = Attacker:FindFirstChild("HumanoidRootPart")

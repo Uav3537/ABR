@@ -2,7 +2,7 @@ import type { SkillContext } from "../Skills"
 import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
 import { ABOVE, BELOW, ExplosionRootAt, GTFriskExplosionTimes as Times, HIT_INTERVAL, JUMP_FORWARD, JUMP_UP, RADIUS, SWORD_AHEAD, SWORD_RIGHT, TICKS } from "../../../shared/SkillEffects/GTFrisk/ExplosionTimeline"
 import { KNOCKBACK_SAMPLE_TIME } from "../../../shared/Knockback/KnockbackPath"
-import { RuntimeFolders } from "../../../shared/Common/Folders"
+import { MapParams } from "../../../shared/Common/Folders"
 import { CommonFolder, FindPath } from "../../../shared/Common/AssetFolders"
 import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
 import { Damage } from "../../Combat/Damage"
@@ -16,6 +16,7 @@ import { PlaySound } from "../../Core/Sound"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { GTFriskAnimation, GTFriskSound } from "./Animations"
 import { FireAll } from "../../Core/ClientSend"
+import { Flat } from "../../../shared/Common/Math"
 
 -- GTFrisk's Explosion (Determination, the sixth skill, both phases), his Ult. The caster crouches,
 -- springs JUMP_FORWARD on and JUMP_UP up (shorter under a ceiling or before a wall), turns over at
@@ -63,18 +64,6 @@ function ExplosionSound(Phase: number, Name: string, Fallback: string): Sound | 
     return Found and Found:IsA("Sound") ? Found : nil
 }
 
--- What the jump can't go through: the map, not the entities or what is made at run time
-function MapParams(): RaycastParams {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    Params.RespectCanCollide = true
-    const Ignored: Instance[] = RuntimeFolders()
-    const Entities = workspace:FindFirstChild("Entities")
-    if(Entities) Ignored:push(Entities)
-    Params.FilterDescendantsInstances = Ignored
-    return Params
-}
-
 -- Everyone it can hit within RADIUS of Center across the ground, from BELOW under it to ABOVE over it
 function FindCaught(Character: Model, Center: Vector3): Model[] {
     const Targets = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner) and not InCutscene(Owner))
@@ -88,7 +77,7 @@ function FindCaught(Character: Model, Center: Vector3): Model[] {
     for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Box, Vector3.new(RADIUS * 2, ABOVE + BELOW, RADIUS * 2), Params))) {
         const Victim = GetEntityOf(Part)
         if(not Victim or Seen[Victim]) continue
-        const Across = Vector3.new(Part.Position.X - Center.X, 0, Part.Position.Z - Center.Z)
+        const Across = Flat(Part.Position - Center)
         if(Across.Magnitude > RADIUS) continue
         Seen[Victim] = true
         Caught:push(Victim)
@@ -113,7 +102,7 @@ function Blast(Character: Model, Center: Vector3, Info: DamageInfo, Throw: boole
         }
         const Root = Victim:FindFirstChild("HumanoidRootPart")
         if(not Root or not Root:IsA("BasePart")) continue
-        let Way = Vector3.new(Root.Position.X - Center.X, 0, Root.Position.Z - Center.Z)
+        let Way = Flat(Root.Position - Center)
         if(Way.Magnitude < 1e-3) Way = Facing
         const Up = math.rad(THROW_UP)
         const Throwing = Way.Unit * math.cos(Up) + Vector3.new(0, math.sin(Up), 0)
@@ -132,7 +121,7 @@ export function Explosion(Context: SkillContext) {
 
     -- The way it faces, across the ground, and where it jumps to: on and up, short of what is in
     -- the way
-    const Look = Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    const Look = Flat(Root.CFrame.LookVector)
     const Facing = Look.Magnitude > 1e-3 ? Look.Unit : Vector3.new(0, 0, -1)
     const Right = Facing:Cross(Vector3.yAxis)
     const Rotation = CFrame.lookAt(Vector3.zero, Facing)
@@ -247,7 +236,7 @@ export function Explosion(Context: SkillContext) {
         }
         Watch.Stop()
     })
-    if(not Result.success) warn(`GTFrisk Explosion: ${tostring(Result.error)}`)
+    if(not Result.success) warn("GTFrisk's Explosion:", Result.error)
     -- Over before its end (the caster gone, or an error): every client's showing of it called off
     if(not Completed and (not Result.success or Gone())) CancelEffect(Id)
     Finish(0.2)

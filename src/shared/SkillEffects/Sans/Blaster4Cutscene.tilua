@@ -9,7 +9,7 @@ import { InRange, Tween } from "../../Effects/EffectParts"
 import { OnCancel, ClearCancel } from "../Common/Cancels"
 import { StartShake, StopShake } from "../../Camera/CameraShaker"
 import type { Shake as CameraShake } from "../../Camera/CameraShaker"
-import { EffectsFolder, MovesFolder, RuntimeFolders } from "../../Common/Folders"
+import { EffectsFolder, MovesFolder, MapParams } from "../../Common/Folders"
 import { PlaySound } from "../../Common/Sound"
 import { ClassFolder, Assets } from "../../Common/AssetFolders"
 import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
@@ -45,6 +45,9 @@ const CAMERA_BIND = "Blaster4Camera"
 const MOUNT_SEAT = Vector3.new(0, 11.28 + 3, 0)
 -- The Blasters of the barrage closer than this to the last one heard come unheard
 const BARRAGE_SOUND_GAP = 0.06
+-- At most this many of the barrage are made in one frame: after a slow frame the ones overdue
+-- would all be made in the next, making that one slow too
+const BARRAGE_PER_FRAME = 2
 -- Over the ground under the caster, about the middle of the barrage: where it is heard firing
 const BARRAGE_MIDDLE = Vector3.new(0, 40, 45)
 -- A head's middle over its root (at scale 1)
@@ -147,14 +150,8 @@ function Shockwave(At: Vector3, From: number, To: number, Flat: boolean) {
 
 -- The ground straight under At, the map's only (not the characters or what is made at run time)
 function FloorUnder(At: Vector3, Ignore: Model | nil): RaycastResult | nil {
-    const Params = RaycastParams.new()
-    Params.FilterType = Enum.RaycastFilterType.Exclude
-    Params.RespectCanCollide = true
-    const Ignored: Instance[] = RuntimeFolders()
-    const Entities = workspace:FindFirstChild("Entities")
-    if(Entities) Ignored:push(Entities)
-    if(Ignore) Ignored:push(Ignore)
-    Params.FilterDescendantsInstances = Ignored
+    const Params = MapParams()
+    if(Ignore) Params:AddToFilter(Ignore)
     return workspace:Raycast(At, Vector3.new(0, -FLOOR_REACH, 0), Params)
 }
 
@@ -200,7 +197,7 @@ function Darken(Model: Model, Depth: Enum.HighlightDepthMode): Highlight {
 -- Model, a Blaster just come in at At, black before a pale strip for a moment (STRIP_TIME), for this
 -- client alone, and only if it is in the picture
 function PlayStrip(Model: Model, At: Vector3) {
-    const [_, Seen] = workspace.CurrentCamera:WorldToViewportPoint(At)
+    const { OnScreen: Seen } = workspace.CurrentCamera:WorldToViewportPoint(At)
     if(not Seen) return
     const Away = At - workspace.CurrentCamera.CFrame.Position
     const Flat = Vector3.new(Away.X, 0, Away.Z)
@@ -575,14 +572,15 @@ export function PlayBlaster4(Id: number, StartedAt: number, Caster: string, Targ
     const FadeTime = Times.FadeTime
     let LastBling = -math.huge
     -- Final: where it stands as it fires, for how far its beam has to go to reach the target. All of
-    -- them charge from EyeShot
-    const Spawn = (AppearAt: number, Face: CFrame, Final: CFrame, Size: number, Quiet: boolean, Path: ((Time: number) => CFrame) | nil, OnStep: ((Root: CFrame) => void) | nil): Model | nil => {
+    -- them charge from EyeShot. Crowd: one of the barrage (BlasterOptions)
+    const Spawn = (AppearAt: number, Face: CFrame, Final: CFrame, Size: number, Crowd: boolean, Path: ((Time: number) => CFrame) | nil, OnStep: ((Root: CFrame) => void) | nil): Model | nil => {
         NextBlasterId -= 1
         const Aimed = Aim(Final, Size, BARRAGE_LENGTH)
         const Model = PlayBlaster(NextBlasterId, Face, 0, Size, Times.Fire - AppearAt, FireTime, FadeTime, Aimed.Length, {
             Clock: () => Now() - AppearAt,
             Path: Path,
-            Quiet: Quiet,
+            Quiet: true,
+            Crowd: Crowd,
             OnStep: OnStep,
             -- All reach the target together, at Hit
             Travel: { Distance: (TargetAt - Aimed.Mouth).Magnitude, Time: Times.Hit - Times.Fire },
@@ -602,7 +600,7 @@ export function PlayBlaster4(Id: number, StartedAt: number, Caster: string, Targ
             SetBlack(Screen, false)
             if(Viewer) PlayEncounter()
         } },
-        { At: Times.MountAppear, Do: () => Spawn(Times.MountAppear, MountAt(Times.MountAppear), MountAt(Times.Fire), MOUNT_SIZE, true, (Time) => MountAt(Time + Times.MountAppear), (Root) => { MountRoot = Root }) },
+        { At: Times.MountAppear, Do: () => Spawn(Times.MountAppear, MountAt(Times.MountAppear), MountAt(Times.Fire), MOUNT_SIZE, false, (Time) => MountAt(Time + Times.MountAppear), (Root) => { MountRoot = Root }) },
         { At: Times.Lift, Do: () => {
             PlayBurst(Start.Position)
             PlaySound(BlingSound, Start.Position, 0, 0.8)
@@ -673,11 +671,13 @@ export function PlayBlaster4(Id: number, StartedAt: number, Caster: string, Targ
             Next += 1
             Moments[Next - 1].Do()
         }
-        while(NextBarrage <= BARRAGE.length) {
+        let Made = 0
+        while(NextBarrage <= BARRAGE.length and Made < BARRAGE_PER_FRAME) {
             const Index = NextBarrage
             const At = BarrageAt(Index)
             if(Cut < At) break
             NextBarrage += 1
+            Made += 1
             const Spot = Behind(BARRAGE[Index])
             const Face = CFrame.lookAt(Spot, TargetAt)
             const Model = Spawn(At, Face, Face, BARRAGE_SIZE, true, nil, nil)

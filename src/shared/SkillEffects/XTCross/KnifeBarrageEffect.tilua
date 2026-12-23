@@ -1,0 +1,104 @@
+import { AssetModels } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { FlownTo, RANGE, RISE_TIME, SPEED } from "./KnifeBarrageTimeline"
+
+-- The knives of X-Event's KnifeBarrage as each client sees them (Assets.Models.XTCross.KnifeProjectile,
+-- phase 2's KnifeProjectile2):
+-- up to its spot over him, held there, then flying. Moved here every frame from what the server sends
+-- once each (server/Skills/XTCross/KnifeBarrage), whose hits they are; it calls one off (SkillCancel) as
+-- it hits, or as he is hit before it is thrown. The original's do not fade as they go, they are just gone
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+-- Its red over the blade comes in over this
+const GLOW_TIME = 0.1
+
+type Knife = {
+    Model: Model,
+    Main: BasePart,
+    -- What is not wholly clear once in, with how clear it starts
+    Glows: { Part: BasePart, From: number }[],
+    -- In GetServerTimeNow, as every time here: a late packet only skips the start
+    StartedAt: number,
+    Appear: CFrame,
+    Spot: CFrame,
+    Thrown: { From: CFrame, At: number } | nil,
+}
+
+const Knives: { [number]: Knife } = {}
+let Connection: RBXScriptConnection | nil = nil
+
+function Remove(Id: number) {
+    const Knife = Knives[Id]
+    if(not Knife) return
+    Knives[Id] = nil
+    ClearCancel(Id)
+    Knife.Model:Destroy()
+    if(next(Knives) == nil and Connection) {
+        Connection:Disconnect()
+        Connection = nil
+    }
+}
+
+function Step() {
+    const Now = workspace:GetServerTimeNow()
+    for(const [Id, Knife] of pairs(Knives)) {
+        if(Knife.Model.Parent == nil) {
+            Remove(Id)
+            continue
+        }
+        const Since = math.max(Now - Knife.StartedAt, 0)
+        const Glow = TweenService:GetValue(math.min(Since / GLOW_TIME, 1), Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        for(const Each of Knife.Glows) Each.Part.Transparency = Each.From * (1 - Glow)
+        const Thrown = Knife.Thrown
+        if(Thrown) {
+            const Time = Now - Thrown.At
+            if(Time >= RANGE / SPEED) {
+                Remove(Id)
+                continue
+            }
+            Knife.Main.CFrame = FlownTo(Thrown.From, Time)
+            continue
+        }
+        const Rise = TweenService:GetValue(math.min(Since / RISE_TIME, 1), Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+        Knife.Main.CFrame = Knife.Appear:Lerp(Knife.Spot, Rise)
+    }
+}
+
+-- One comes out at Appear and goes up to Spot, facing where he aimed as it came out. Purple: phase 2's
+export function PlayBarrageKnife(Id: number, StartedAt: number, Appear: CFrame, Spot: CFrame, Purple: boolean) {
+    Remove(Id)
+    const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild(Purple ? "KnifeProjectile2" : "KnifeProjectile")
+    if(not Template or not Template:IsA("Model")) return
+    const Model = Template:Clone()
+    const Main = Model:FindFirstChild("Main")
+    if(not Main or not Main:IsA("BasePart")) {
+        Model:Destroy()
+        return
+    }
+    const Glows: { Part: BasePart, From: number }[] = []
+    for(const [_, Part] of ipairs(Model:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = Part == Main
+        Part.Massless = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        -- Main is the hitbox, never seen
+        if(Part ~= Main and Part.Transparency > 0) Glows:push({ Part: Part, From: Part.Transparency })
+    }
+    Main.CFrame = Appear
+    Model.Parent = MovesFolder
+    Knives[Id] = { Model: Model, Main: Main, Glows: Glows, StartedAt: StartedAt, Appear: Appear, Spot: Spot, Thrown: nil }
+    OnCancel(Id, () => Remove(Id))
+    if(not Connection) Connection = RunService.RenderStepped:Connect(Step)
+    Step()
+}
+
+-- It is thrown from From, facing where he aims now
+export function ThrowBarrageKnife(Id: number, ThrownAt: number, From: CFrame) {
+    const Knife = Knives[Id]
+    if(Knife) Knife.Thrown = { From: From, At: ThrownAt }
+}

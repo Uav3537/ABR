@@ -1,5 +1,6 @@
 import { EffectsFolder } from "../Common/Folders"
 import { PlaySound as PlayAt } from "../Common/Sound"
+import { Clamp01 } from "../Common/Math"
 
 const RunService = game:GetService("RunService")
 const TweenService = game:GetService("TweenService")
@@ -23,8 +24,8 @@ const DashEnds: { [Model]: () => void } = {}
 
 function BodyAlpha(Time: number, Duration: number): number {
     return math.min(
-        math.clamp(Time / BODY_FADE_IN, 0, 1),
-        math.clamp((Duration - Time) / BODY_FADE_OUT, 0, 1)
+        Clamp01(Time / BODY_FADE_IN),
+        Clamp01((Duration - Time) / BODY_FADE_OUT)
     )
 }
 
@@ -99,7 +100,7 @@ function LeaveGhost(Character: Model, Offset: CFrame) {
         if(Copy) Dissolve(Copy)
     }
 
-    task.delay(GHOST_LIFETIME, function() {
+    task.delay(GHOST_LIFETIME, () => {
         Ghost:Destroy()
     })
 }
@@ -132,7 +133,7 @@ export function Dash(Character: Model, Duration: number) {
     }
     DashEnds[Character] = End
 
-    Connection = RunService.Heartbeat:Connect(function() {
+    Connection = RunService.Heartbeat:Connect(() => {
         const Time = os.clock() - Start
         if(Time >= Duration or Character.Parent == nil) {
             End()

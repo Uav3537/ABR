@@ -1,0 +1,209 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { FlownTo, RANGE, SPEED } from "../../../shared/SkillEffects/XTCross/KnifeBarrageTimeline"
+import { FollowAim } from "../Sans/Aim"
+import { Damage } from "../../Combat/Damage"
+import { PlayDodge, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { Stun, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { PlayAnimation } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { XTCrossAnimation, XTCrossSound } from "./Animations"
+import { OWN_SCALE } from "./Scale"
+
+-- X-Event's KnifeBarrage (Knives page's third skill), as the original's, seen live 2026-12-23
+-- (observed/XTCross/Knives3): KNIVES come out one after another in a row over him, each facing where he
+-- aimed as it came out (the locked target, else the cursor), and from THROW_FROM are thrown one after
+-- another, each turned to where he aims by then. They go through the map, floor and walls alike.
+-- A knife is gone in the one it hits, or in their block. The user's word on it: no stun, on one in a
+-- knockback too; one with Dodge left is moved to the side (ShoveDodger's), the knife going on past them;
+-- and once he is hit, those not thrown yet are gone, while those thrown fly on
+--
+-- Phase 2's (Normal page's third skill) is the same but for its Kind below, the user's word and seen live
+-- 2026-12-23 (observed/XTCross/KnifeBarrage2)
+
+const RunService = game:GetService("RunService")
+
+const CASTER_STUN = 0.55
+const KNIVES = 7
+-- When the first comes out and is thrown, each next one EVERY later
+const OUT_FROM = 0.03
+const THROW_FROM = 0.8
+const EVERY = 1 / 30
+-- In his root's space: where they come out, and their spots, from his left to his right
+const APPEAR = Vector3.new(0, -5, -1.5)
+const SPOT_LEFT = -16
+const SPOT_APART = 5
+const SPOT_UP = 12
+-- Up to this far ahead, at random
+const SPOT_AHEAD = 3
+-- How far off his aim each is thrown at most, along each axis
+const SPREAD = 1
+-- The original's Main, along the way it flies
+const KNIFE_SIZE = Vector3.new(1.78, 3.56, 16.02)
+
+interface Kind {
+    Hit: DamageInfo
+    -- What shows on the one hit
+    HitMessage: "KnifeHit" | "RapidHitsColor"
+    -- Whether its hit has the common hurt sound besides the page's own
+    HurtSound: boolean
+    -- Phase 2's knives are purple, and are at their spots at once instead of going up there
+    Purple: boolean
+}
+-- Seen: each deals 9/7 on the 150 Defense dummy at his Attack 65
+const PHASE1: Kind = { Hit: { Damage: 9 / 7 * 150 / 65, KR: false, BreakBlock: false }, HitMessage: "KnifeHit", HurtSound: true, Purple: false }
+-- Seen: 0.7636 on the 250 Defense dummy at his Attack 80, which is 1.2 on the 150 one (the original's
+-- same hit deals 6 on the one and 3.818 on the other: observed/XTFrisk/Run_Near)
+const PHASE2: Kind = { Hit: { Damage: 1.2 * 150 / 80, KR: false, BreakBlock: false }, HitMessage: "RapidHitsColor", HurtSound: false, Purple: true }
+
+type Knife = {
+    Id: number,
+    Spot: CFrame,
+    -- Since the cast, and from where, once thrown
+    ThrownAt: number | nil,
+    From: CFrame,
+    -- How far it had flown at the last step: the next one covers from there on
+    Flown: number,
+    Hit: { [Model]: boolean },
+}
+
+-- Facing To from From, or as Else does with To right on it
+function Facing(From: Vector3, To: Vector3, Else: Vector3): CFrame {
+    return CFrame.lookAt(From, (To - From).Magnitude > 1e-3 ? To : From + Else)
+}
+
+export function KnifeBarrage(Context: SkillContext) {
+    Cast(Context, PHASE1)
+}
+
+export function KnifeBarrage2(Context: SkillContext) {
+    Cast(Context, PHASE2)
+}
+
+function Cast(Context: SkillContext, Kind: Kind) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Phase = Context.Phase
+    const Size = Character:GetScale() / OWN_SCALE
+    const HitSound = XTCrossSound(Phase, "Knives", "LmbHit")
+    const ThrowSound = XTCrossSound(Phase, "Knives", "KnifeBarrageThrow")
+
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, CASTER_STUN, true)
+    const Anim = XTCrossAnimation(Phase, "Knives", "KnifeBarrage")
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    FireAll("KnifeSlamGlow", Character, true)
+    task.delay(CASTER_STUN, () => {
+        if(Character.Parent ~= nil) FireAll("KnifeSlamGlow", Character, false)
+    })
+
+    const StartedAt = workspace:GetServerTimeNow()
+    const Rng = Random.new()
+    const Live: Knife[] = []
+    let Out = 0
+    let Thrown = 0
+
+    const Bring = (At: number) => {
+        const Offset = Vector3.new(SPOT_LEFT + SPOT_APART * Out, SPOT_UP, -Rng:NextNumber(0, SPOT_AHEAD))
+        const Spot = Facing(Root.CFrame * (Offset * Size), FollowAim(Context), Root.CFrame.LookVector)
+        -- It comes out turned any way across him, as the original's
+        const Appear = Kind.Purple ? Spot : Root.CFrame * CFrame.new(APPEAR * Size) * CFrame.Angles(0, 0, Rng:NextNumber(0, 2 * math.pi)) * CFrame.Angles(math.pi / 2, 0, 0)
+        const Id = NewEffectId()
+        Live:push({ Id: Id, Spot: Spot, ThrownAt: nil, From: Spot, Flown: 0, Hit: {} })
+        FireAll("KnifeBarrageOut", Id, StartedAt + At, Appear, Spot, Kind.Purple)
+        Out += 1
+    }
+
+    const Throw = (Knife: Knife, At: number) => {
+        const Off = Vector3.new(Rng:NextNumber(-SPREAD, SPREAD), Rng:NextNumber(-SPREAD, SPREAD), Rng:NextNumber(-SPREAD, SPREAD))
+        Knife.From = Facing(Knife.Spot.Position, FollowAim(Context) + Off, Knife.Spot.LookVector)
+        Knife.ThrownAt = At
+        FireAll("KnifeBarrageThrow", Knife.Id, StartedAt + At, Knife.From)
+        if(ThrowSound) PlaySound(ThrowSound, Root)
+        Thrown += 1
+    }
+
+    -- Whether the knife ends in Victim
+    const Strike = (Knife: Knife, Victim: Model): boolean => {
+        Knife.Hit[Victim] = true
+        const Result = Damage(Character, Victim, Kind.Hit)
+        if(Result.Blocked) return true
+        if(Result.Dodged) {
+            PlayDodge(Victim, true)
+            return false
+        }
+        PlayHurtAnimation(Victim)
+        if(Kind.HurtSound) PlayHurtSound(Victim)
+        const VictimRoot = Victim:FindFirstChild("HumanoidRootPart")
+        if(HitSound and VictimRoot and VictimRoot:IsA("BasePart")) PlaySound(HitSound, VictimRoot)
+        FireAll(Kind.HitMessage, Victim)
+        return true
+    }
+
+    -- Whether the knife is over: in someone, or at the end of its flight
+    const Fly = (Knife: Knife, Since: number, Params: OverlapParams): boolean => {
+        const Before = Knife.Flown
+        const Now = math.clamp(SPEED * Since, Before, RANGE)
+        Knife.Flown = Now
+        -- An overlap over all it went through this step, not a cast: a cast passes who it starts in
+        const Box = Vector3.new(KNIFE_SIZE.X, KNIFE_SIZE.Y, KNIFE_SIZE.Z + Now - Before)
+        const Parts = workspace:GetPartBoundsInBox(FlownTo(Knife.From, (Before + Now) / 2 / SPEED), Box, Params)
+        const Start = Knife.From.Position
+        const Way = Knife.From.LookVector
+        const Near: { Victim: Model, Along: number }[] = []
+        const Seen: { [Model]: boolean } = {}
+        for(const [_, Part] of ipairs(Parts)) {
+            const Victim = GetEntityOf(Part)
+            if(not Victim or Seen[Victim] or Knife.Hit[Victim]) continue
+            Seen[Victim] = true
+            Near:push({ Victim: Victim, Along: (Victim:GetPivot().Position - Start):Dot(Way) })
+        }
+        -- The one it meets first
+        table.sort(Near, (A, B) => A.Along < B.Along)
+        for(const Each of Near) {
+            if(Strike(Knife, Each.Victim)) {
+                CancelEffect(Knife.Id)
+                return true
+            }
+        }
+        return Now >= RANGE
+    }
+
+    while(true) {
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        const Gone = Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+        if(Gone or Watch.Interrupted()) {
+            for(i = Live.length, 1, -1) {
+                if(not Gone and Live[i].ThrownAt ~= nil) continue
+                CancelEffect(Live[i].Id)
+                table.remove(Live, i)
+            }
+            if(Live.length == 0) break
+        }
+        else {
+            while(Out < KNIVES and Time >= OUT_FROM + EVERY * Out) Bring(OUT_FROM + EVERY * Out)
+            for(const Knife of Live) {
+                const At = THROW_FROM + EVERY * Thrown
+                if(Time < At) break
+                if(Knife.ThrownAt == nil) Throw(Knife, At)
+            }
+            if(Thrown == KNIVES and Live.length == 0) break
+        }
+
+        const Params = OverlapParams.new()
+        Params.FilterType = Enum.RaycastFilterType.Include
+        if(Thrown > 0) Params.FilterDescendantsInstances = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner))
+        for(i = Live.length, 1, -1) {
+            const Each: Knife = Live[i]
+            const ThrownAt = Each.ThrownAt
+            if(ThrownAt ~= nil and Fly(Each, Time - ThrownAt, Params)) table.remove(Live, i)
+        }
+        RunService.Heartbeat:Wait()
+    }
+    Watch.Stop()
+}

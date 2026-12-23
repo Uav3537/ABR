@@ -7,6 +7,7 @@ import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { GetStandIn, HideCharacter, RootHeight } from "../../Core/StandIn"
 import { GroundHeight, HoldScene } from "../../Core/Cutscene"
 import { FireAll } from "../../Core/ClientSend"
+import { Flat } from "../../../shared/Common/Math"
 
 -- Sans's Ult Blaster cutscene, on the server: holds the caster and the target where they are,
 -- swaps the caster for their R15 stand-in under the black screen, deals the beams' damage as
@@ -57,8 +58,8 @@ export function PlayBlaster4(Player: Player, Character: Model, Target: Model) {
 
         -- The stand-in stands where the caster does, feet on the ground, facing the target
         const From = CasterRoot.Position
-        let Look = Vector3.new(TargetRoot.Position.X - From.X, 0, TargetRoot.Position.Z - From.Z)
-        if(Look.Magnitude < 1e-3) Look = Vector3.new(CasterRoot.CFrame.LookVector.X, 0, CasterRoot.CFrame.LookVector.Z)
+        let Look = Flat(TargetRoot.Position - From)
+        if(Look.Magnitude < 1e-3) Look = Flat(CasterRoot.CFrame.LookVector)
         if(Look.Magnitude < 1e-3) Look = Vector3.new(0, 0, -1)
         Look = Look.Unit
 
@@ -127,8 +128,8 @@ export function PlayBlaster4(Player: Player, Character: Model, Target: Model) {
     -- Away from the caster, across the ground
     const Root = Target:FindFirstChild("HumanoidRootPart")
     if(not Root or not Root:IsA("BasePart")) return
-    let Way = Vector3.new(Root.Position.X - CasterRoot.Position.X, 0, Root.Position.Z - CasterRoot.Position.Z)
-    if(Way.Magnitude < 1e-3) Way = Vector3.new(CasterRoot.CFrame.LookVector.X, 0, CasterRoot.CFrame.LookVector.Z)
+    let Way = Flat(Root.Position - CasterRoot.Position)
+    if(Way.Magnitude < 1e-3) Way = Flat(CasterRoot.CFrame.LookVector)
     if(Way.Magnitude < 1e-3) return
     Knockback(Target, Way.X, Way.Y, Way.Z, KNOCKBACK)
 }

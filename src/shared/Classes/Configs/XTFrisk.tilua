@@ -144,7 +144,8 @@ const Combo: ClassConfig["Combo"] = {
         Knockback: {
             Strength: 60,
             AirTime: 0.5,
-            SlideDivide: 1.03
+            SlideDivide: 1.03,
+            CentreLanding: true
         }
     }
 }

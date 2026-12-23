@@ -37,8 +37,7 @@ function Load() {
     for(Try = 1, READ_TRIES) {
         const Result = pcall(() => Store:GetAsync(game.PrivateServerId))
         if(Result.success) {
-            -- GetAsync answers [value, DataStoreKeyInfo] as one array in tilua
-            const [Value] = Result.data
+            const { Value } = Result.data
             -- What was banned meanwhile stays banned
             for(const [Id] of pairs(FromStore(Value))) Banned[Id] = true
             break
@@ -86,5 +85,5 @@ function OnJoin(Player: Player) {
 if(IsPrivateServer()) {
     task.spawn(Load)
     Players.PlayerAdded:Connect(OnJoin)
-    for(const Player of Players:GetPlayers()) task.spawn(OnJoin, Player)
+    for(const [_, Player] of ipairs(Players:GetPlayers())) task.spawn(OnJoin, Player)
 }

@@ -119,7 +119,7 @@ function Strike(Ball: Fireball, Victim: Model): boolean {
     return Ball.Settings.StopOnHit
 }
 
-RunService.Heartbeat:Connect(function() {
+RunService.Heartbeat:Connect(() => {
     if(Active.length == 0) return
     const Now = workspace:GetServerTimeNow()
     const Params = OverlapParams.new()

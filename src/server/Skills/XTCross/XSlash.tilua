@@ -1,0 +1,178 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { XTCrossInfo } from "../../../shared/Classes/Configs/XTCross"
+import { RealStat } from "../../../shared/Classes/ClassConfig"
+import { WARN_TIME, XSLASH_HITS as HITS, XSlashTimes as Times } from "../../../shared/SkillEffects/XTCross/XSlashTimeline"
+import { IsBlocking } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { Warn } from "../../Combat/Warn"
+import { PlayAnimation } from "../../Core/Animation"
+import { HoldBody, HoldScene, InCutscene } from "../../Core/Cutscene"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { HideCharacter, RootHeight, SnapshotStandIn } from "../../Core/StandIn"
+import { FireAll } from "../../Core/ClientSend"
+import { XTCrossAnimation } from "./Animations"
+
+-- X-Event's XSlash (phase 2, Overwrite page's fourth skill), on the server, on SkillEffects/XTCross/
+-- XSlashTimeline's clocks; every client shows it (XSlashEffect). All of it the user's (2026-12-24). He
+-- stands still, pressing his button, while the locked one is warned for WARN_TIME:
+--   hit meanwhile, it is all called off (the Ult, the Mana and the cooldown stay taken);
+--   blocking or invulnerable as it ends, it misses: he is free there and then;
+--   or not (knocked back and with Dodge left too), the two are held in a cutscene (skippable) played
+--   with copies of them, first on a stage far off, then where they stand, themselves hidden there
+--   meanwhile: HITS dealt as they land,
+--   and both themselves again where they were. Skipped, what is left of the hits is dealt at once.
+-- What he says is the original's, seen live 2026-12-24 (observed/XTCross/XSlash)
+
+const RunService = game:GetService("RunService")
+
+const LINE = "[Act] = [Teleport]"
+-- The stages go somewhere in this square, this high, out of the map, no two closer than STAGE_GAP
+const STAGE_SPREAD = 20000
+const STAGE_HEIGHT = 3000
+const STAGE_GAP = 500
+
+type Waited = "On" | "Skipped" | "Gone"
+
+const StagesInUse: Vector3[] = []
+
+function PickStage(): CFrame {
+    const Rng = Random.new()
+    let Spot = Vector3.zero
+    for(i = 1, 20) {
+        Spot = Vector3.new(Rng:NextNumber(-STAGE_SPREAD, STAGE_SPREAD), STAGE_HEIGHT, Rng:NextNumber(-STAGE_SPREAD, STAGE_SPREAD))
+        let Clear = true
+        for(const Other of StagesInUse) {
+            if((Other - Spot).Magnitude < STAGE_GAP) Clear = false
+        }
+        if(Clear) break
+    }
+    return CFrame.new(Spot)
+}
+
+function HitInfo(Attack: number, Deals: number, Last: boolean): DamageInfo {
+    return { Damage: Deals * 100 / Attack, KR: false, TrueDamage: false, BreakBlock: false, IgnoreBlock: true, IgnoreInvulnerable: true, NoUlt: true, NonLethal: not Last }
+}
+
+function PlayScene(Context: SkillContext, Root: BasePart, Victim: Model, VictimRoot: BasePart) {
+    const Character = Context.Character
+    const Player = Context.Player
+    const Hold = HoldScene(Character, Victim, true)
+    const HeldCaster = HoldBody(Character, Root)
+    const HeldVictim = HoldBody(Victim, VictimRoot)
+    const Attack = RealStat(XTCrossInfo, Context.Phase).Attack
+    const Origin = PickStage()
+    StagesInUse:push(Origin.Position)
+    const Copies: Model[] = []
+    let ShowCaster: (() => void) | nil = nil
+    let ShowVictim: (() => void) | nil = nil
+    let Id: number | nil = nil
+    let Finished = false
+    let Dealt = 0
+
+    const CasterGone = () => Player.Parent == nil or Character.Parent == nil or Root.Parent == nil or IsDead(Character) or Hold.Scene.Left()
+    const VictimGone = () => Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim)
+    const Hit = (Index: number) => {
+        Dealt = Index
+        Damage(Character, Victim, HitInfo(Attack, HITS[Index].Deals, HITS[Index].Last))
+    }
+    const Hide = () => {
+        if(not ShowCaster) ShowCaster = HideCharacter(Character)
+        if(not ShowVictim) ShowVictim = HideCharacter(Victim)
+    }
+    const Result = pcall(() => {
+        const Stamp = `${Player.UserId}_${math.floor(workspace:GetServerTimeNow() * 1000)}`
+        const CasterCopy = SnapshotStandIn(Character, `XTCrossXSlash_${Stamp}_Caster`)
+        const VictimCopy = SnapshotStandIn(Victim, `XTCrossXSlash_${Stamp}_Target`)
+        if(CasterCopy) Copies:push(CasterCopy)
+        if(VictimCopy) Copies:push(VictimCopy)
+        if(CasterGone() or VictimGone()) return
+
+        const StartedAt = workspace:GetServerTimeNow()
+        Id = NewEffectId()
+        FireAll("XTCrossXSlash", Id, StartedAt, Player.Name, Victim.Name,
+            CasterCopy ? CasterCopy.Name : "", CasterCopy ? RootHeight(CasterCopy) : 0, Character:GetScale(),
+            VictimCopy ? VictimCopy.Name : "", VictimCopy ? RootHeight(VictimCopy) : 0, Victim:GetScale(),
+            Origin, Context.Phase)
+
+        -- Killed by the last hit, they are no longer waited on
+        const WaitFor = (When: number): Waited => {
+            const Over = () => CasterGone() or (Dealt < HITS.length and VictimGone())
+            while(workspace:GetServerTimeNow() - StartedAt < When) {
+                if(Over()) return "Gone"
+                if(Hold.Scene.Skipped()) return "Skipped"
+                RunService.Heartbeat:Wait()
+            }
+            return Over() ? "Gone" : "On"
+        }
+
+        let State = WaitFor(Times.Void)
+        if(State == "On") {
+            Hide()
+            for(i = 1, HITS.length) {
+                State = WaitFor(HITS[i].At)
+                if(State ~= "On") break
+                Hit(i)
+            }
+        }
+        if(State == "On") State = WaitFor(Times.End)
+        if(State == "Skipped") {
+            for(i = Dealt + 1, HITS.length) {
+                if(VictimGone()) break
+                Hit(i)
+            }
+        }
+        Finished = State == "On"
+    })
+    if(not Result.success) warn("XTCross's XSlash:", Result.error)
+
+    if(not Finished and Id ~= nil) CancelEffect(Id)
+    ShowCaster?.()
+    ShowVictim?.()
+    Hold.Release()
+    HeldCaster.Release()
+    HeldVictim.Release()
+    for(const Copy of Copies) Copy:Destroy()
+    const Index = StagesInUse:indexOf(Origin.Position)
+    if(Index ~= nil) table.remove(StagesInUse, Index)
+}
+
+export function XSlash(Context: SkillContext) {
+    const Character = Context.Character
+    const Victim = Context.Target
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart") or not Victim or not VictimRoot or not VictimRoot:IsA("BasePart")) return
+
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while he casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Finish = () => {
+        ReleaseCaster()
+        Watch.Stop()
+    }
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+
+    FireAll("XTCrossOverwriteSay", Character, LINE)
+    const Press = XTCrossAnimation(Context.Phase, "Overwrite", "Press")
+    if(Press) PlayAnimation(Character, Press, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
+    const Warning = Warn(Victim, WARN_TIME)
+    if(not WaitUnlessInterrupted(WARN_TIME, Watch) or Gone()) {
+        Warning.Cancel()
+        Finish()
+        return
+    }
+    if(Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim) or IsBlocking(Victim) or IsInvulnerable(Victim) or InCutscene(Victim)) {
+        Finish()
+        return
+    }
+    -- The scene holds him itself from here
+    Watch.Stop()
+    const Result = pcall(() => PlayScene(Context, Root, Victim, VictimRoot))
+    if(not Result.success) warn("XTCross's XSlash:", Result.error)
+    ReleaseCaster()
+}

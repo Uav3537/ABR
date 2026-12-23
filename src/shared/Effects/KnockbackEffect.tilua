@@ -82,7 +82,7 @@ export function PlayKnockbackEffect(At: CFrame, Color?: Color3) {
             Part.CFrame = At * Spin()
             Tween(Part, 0.2, { Size: Vector3.new(0.5, i * 25, i * 25), Transparency: 1 })
             const Until = os.clock() + 0.2
-            const Connection = RunService.RenderStepped:Connect(function() {
+            const Connection = RunService.RenderStepped:Connect(() => {
                 if(os.clock() >= Until or Part.Parent == nil) {
                     Connection:Disconnect()
                     return

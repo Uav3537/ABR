@@ -5,6 +5,13 @@ import { AsgoreSkills } from "./Asgore/Asgore"
 import { GTFriskSkills } from "./GTFrisk/GTFrisk"
 import { GTGasterSkills } from "./GTGaster/GTGaster"
 import { XTFriskSkills } from "./XTFrisk/XTFrisk"
+import { XTCrossSkills } from "./XTCross/XTCross"
+import { Bones, CanBones4 } from "./Sans/Bones"
+import { CanGeyser, Fire } from "./Asgore/Fire"
+import { Scream } from "./XTCross/Scream"
+import { Takedown } from "./XTCross/Takedown"
+import { Trescuchillos } from "./XTFrisk/Trescuchillos"
+import { MapUnder } from "../Core/Cutscene"
 import { FireClient } from "../Core/ClientSend"
 
 -- What a skill does, on the server alone. The shared Config says what each skill costs and
@@ -38,6 +45,8 @@ export type SkillContext = {
     -- (SkillAim), kept once it is let go, and for one with an AimTime, the last sent within it;
     -- until one comes, and for any other skill, Aim
     GetAim: () => Vector3,
+    -- Who the client has locked onto now, as GetAim: Target until an aim comes, nil once it lets go
+    GetTarget: () => Model | nil,
     -- Waits up to Timeout seconds for the caster to press one of Keys, and gives back which:
     -- nil once Timeout is up first, or the caster is gone. Only one wait a skill at a time
     WaitForKey: (Keys: SkillKeyType[], Timeout: number) => SkillKeyType | nil,
@@ -116,6 +125,7 @@ export const ServerSkills = {
     GTFrisk: GTFriskSkills,
     GTGaster: GTGasterSkills,
     XTFrisk: XTFriskSkills,
+    XTCross: XTCrossSkills,
 } as const satisfies { [C in ConfiguredClass]: ClassSkillHandlers<ConfigsType[C]> }
 
 type PageHandlers = { [string]: readonly HoldableSkillHandler[] | nil }
@@ -129,13 +139,42 @@ export function GetSkillHandler(Class: ConfiguredClass, Phase: number, PageName:
     return Pages?.[PageName]?.[Index]
 }
 
+-- Whether Character can use the skill where it stands, aiming at Aim. False, and it isn't used:
+-- nothing is taken, and nothing happens
+export type SkillCheck = (Character: Model, Aim: Vector3) => boolean
+
+-- For a skill that runs along the map from under its caster
+function OverMap(Character: Model): boolean {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    return Root ~= nil and Root:IsA("BasePart") and MapUnder(Root.Position) ~= nil
+}
+
+-- By the skill's handler, for the few that have one
+const SkillChecks: { Handler: SkillHandler, Check: SkillCheck }[] = [
+    { Handler: Bones[4], Check: CanBones4 },
+    { Handler: Fire[4], Check: CanGeyser },
+    { Handler: Scream, Check: OverMap },
+    { Handler: Takedown, Check: OverMap },
+    { Handler: Trescuchillos, Check: OverMap },
+]
+
+export function CanUseSkill(Handler: HoldableSkillHandler, Character: Model, Aim: Vector3): boolean {
+    for(const Each of SkillChecks) {
+        if(Each.Handler == Handler) return Each.Check(Character, Aim)
+    }
+    return true
+}
+
+-- An aim the client sent, and who it had locked onto then, if any
+export type HeldAim = { Aim: Vector3, Target: Model | nil }
+
 -- Each player's Holdable skills not yet let go, by page name and index
 type Hold = {
     StartedAt: number,
     -- How long it was held, once let go
     HeldFor: number | nil,
     -- The last aim the client sent while holding it
-    Aim: Vector3 | nil,
+    Aim: HeldAim | nil,
     Callbacks: ((HeldFor: number) => void)[],
 }
 const Holds: { [Player]: { [string]: Hold } } = {}
@@ -170,7 +209,7 @@ export function StartHold(Player: Player, PageName: string, Index: number, HoldM
     const Key = HoldKey(PageName, Index)
     const Entry: Hold = { StartedAt: os.clock(), HeldFor: nil, Aim: nil, Callbacks: [] }
     Own[Key] = Entry
-    task.delay(HoldMax, function() {
+    task.delay(HoldMax, () => {
         if(Holds[Player]?.[Key] == Entry) (Holds[Player] as { [string]: Hold })[Key] = nil
         Finish(Entry)
     })
@@ -184,7 +223,7 @@ export function StartHold(Player: Player, PageName: string, Index: number, HoldM
 }
 
 -- A skill with an AimTime the server let through: where it aims is taken until Until (os.clock)
-type Aiming = { Until: number, Aim: Vector3 | nil }
+type Aiming = { Until: number, Aim: HeldAim | nil }
 const Aims: { [Player]: { [string]: Aiming } } = {}
 
 -- Takes the aims sent for this skill for Duration seconds from now, from a fresh start
@@ -199,7 +238,7 @@ export function StartAim(Player: Player, PageName: string, Index: number, Durati
 
 -- Where the client aims a skill it is still holding, or one still within its AimTime, sent
 -- as it moves. Any other is ignored
-export function SetHoldAim(Player: Player, PageName: string, Index: number, Aim: Vector3) {
+export function SetHoldAim(Player: Player, PageName: string, Index: number, Aim: HeldAim) {
     const Key = HoldKey(PageName, Index)
     const Entry = Holds[Player]?.[Key]
     if(Entry) Entry.Aim = Aim
@@ -208,7 +247,7 @@ export function SetHoldAim(Player: Player, PageName: string, Index: number, Aim:
 }
 
 -- The last aim sent for a skill still held, or still within its AimTime, if any
-export function GetHoldAim(Player: Player, PageName: string, Index: number): Vector3 | nil {
+export function GetHoldAim(Player: Player, PageName: string, Index: number): HeldAim | nil {
     const Key = HoldKey(PageName, Index)
     return Holds[Player]?.[Key]?.Aim ?? Aims[Player]?.[Key]?.Aim
 }

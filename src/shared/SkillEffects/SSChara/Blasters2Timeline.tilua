@@ -1,0 +1,31 @@
+import type { BlasterTimes } from "./BlasterTimeline"
+
+-- The two blasters of SSChara's Blasters2, as both sides place and time them (server/Skills/SSChara/Blasters2,
+-- Blasters2Effect), as the original's Blast2, seen live 2026-12-25 (observed/SSChara/Blast2, Blast2_Again,
+-- Blast2_Spawn)
+
+-- From the press: both come out at once. Shrink from when they were gone, 1.84: a second after they start to
+-- fade, as Blast4's were seen to be (observed/SSChara/Blast4_Spawn)
+export const TIMES: BlasterTimes = { Slide: 0.5, Fire: 0.5, Beam: 0.2, Shrink: 0.83, ShrinkTime: 0.5 }
+
+-- How far from her they end up, toward where she aims, and how far to its left and to its right
+export const AHEAD = 8
+const ASIDE = 8
+-- What they are turned to is no further from her than this
+const AIM_RANGE = 125
+
+-- In place: the left one, then the right one, level with her and turned right to Aim, up and down too: they
+-- fire turned in from it, and turn out past it (BlasterTimeline's TurnedAt). Root: hers at the press. Size: her
+-- scale over her usual one. Way: the level way from her to between them (server/Skills/SSChara/BlasterBeam's
+-- BlasterWay)
+export function BlastersAt(Root: CFrame, Size: number, Aim: Vector3, Way: Vector3): CFrame[] {
+    const Off = Aim - Root.Position
+    const Range = AIM_RANGE * Size
+    const Target = Off.Magnitude > Range ? Root.Position + Off.Unit * Range : Aim
+    const Middle = Root.Position + Way * AHEAD * Size
+    const Right = Way:Cross(Vector3.yAxis)
+    return [-1, 1]:map((Side) => {
+        const At = Middle + Right * Side * ASIDE * Size
+        return (Target - At).Magnitude > 1e-3 ? CFrame.lookAt(At, Target) : CFrame.lookAt(At, At + Way)
+    })
+}

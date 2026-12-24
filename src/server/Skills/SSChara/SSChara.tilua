@@ -1,0 +1,17 @@
+import type { SSCharaConfig } from "../../../shared/Classes/Configs/SSChara"
+import type { ClassSkillHandlers } from "../Skills"
+import { Slashes } from "./Slashes"
+import { Fourway } from "./Fourway"
+import { Mirror } from "./Mirror"
+import { Throw } from "./Throw"
+import { Blasters1 } from "./Blasters1"
+import { Blasters2 } from "./Blasters2"
+import { Blasters3 } from "./Blasters3"
+import { Blasters4 } from "./Blasters4"
+
+-- SSChara's skills on the server, one per phase of SSCharaConfig: each page by its name, holding one handler
+-- per skill in the order the page lists them. The second phase has all of the first's, and Throw
+export const SSCharaSkills = [
+    { Knives: [Slashes, Fourway, Mirror], Blasters: [Blasters1, Blasters2, Blasters3, Blasters4] },
+    { Knives: [Slashes, Fourway, Mirror, Throw], Blasters: [Blasters1, Blasters2, Blasters3, Blasters4] },
+] as const satisfies ClassSkillHandlers<typeof SSCharaConfig>

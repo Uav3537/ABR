@@ -1,0 +1,138 @@
+import { CloseScreen, FlashScreen, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
+import type { CutsceneScreen } from "../../Effects/Cutscene"
+import { SayOver } from "../../Effects/Speech"
+import { Clamp01, EaseOut, Smooth } from "../../Common/Math"
+
+-- SSChara's change into phase 2 as her Dodge runs out (server/Core/Ingame's DodgeOutIntoPhase), as each
+-- client sees it. The wound (server/Skills/SSChara/Wound), the way she stands from then on, her line and how
+-- fast she says it are the original's, seen live (observed/SSChara/Phase2), where all of it takes 1.713 s with
+-- no camera of its own. The camera, the red flash and the length are ABR's.
+--   Her own player: the bars with her line, and the camera: the wound, her face as she speaks, all of her.
+--   Everyone else: her line over her head.
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const SoundService = game:GetService("SoundService")
+
+const V = Vector3.new
+const CAMERA_BIND = "SSCharaWoundedCamera"
+export const WOUNDED_TIME = 5
+-- Her IF, 2.24 s live
+export const WOUNDED_INVULNERABLE = 2.24
+const LINE = "D-Did you just wound me?!"
+const LINE_AT = 1.8
+-- Her hand comes over the wound only once it has been seen
+const CLUTCH_AT = 0.9
+const CLUTCH_TIME = 0.3
+-- 25 characters in the 1.35 s from the first blip to the last seen live
+const TYPE_TIME = 0.054
+const RED = Color3.fromRGB(255, 0, 0)
+
+-- From At on, where the camera stands and what it looks at, both from her root as the change started (she
+-- faces -Z), Look from the middle of Part, wherever her stance has it
+type Shot = { At: number, From: Vector3, To: Vector3, Part: string, Look: Vector3, Fov: number, FovTo: number, Hard?: boolean }
+const SHOTS: Shot[] = [
+    { At: 0, From: V(-3, 0.9, -3.6), To: V(-2.4, 0.7, -3), Part: "Torso", Look: V(0, 0.1, 0), Fov: 48, FovTo: 38, Hard: true },
+    { At: 1.65, From: V(-1.5, 0.9, -3.8), To: V(-1.1, 1, -3), Part: "Head", Look: V(0, 0, 0), Fov: 44, FovTo: 38 },
+    { At: 3.8, From: V(2.6, -1.1, -6), To: V(3.4, -0.8, -8), Part: "Torso", Look: V(0, -0.2, 0), Fov: 50, FovTo: 56, Hard: true }
+]
+
+function ShotAt(Time: number): { Shot: Shot, Share: number } {
+    let Index = 1
+    for(const [i, Each] of SHOTS:entries()) {
+        if(Time >= Each.At) Index = i
+    }
+    const Now = SHOTS[Index]
+    const Until = Index < SHOTS.length ? SHOTS[Index + 1].At : WOUNDED_TIME
+    const Raw = Clamp01((Time - Now.At) / (Until - Now.At))
+    return { Shot: Now, Share: Now.Hard ? EaseOut(Raw) : Smooth(Raw) }
+}
+
+-- What ends each one playing, by its character
+const Playing: { [Model]: () => void } = {}
+
+-- Idle is phase 2's, played from CLUTCH_AT until the phase takes over
+export function PlayWounded(Character: Model, StartedAt: number, Idle: Animation, Color: Color3, ChatSound: Sound) {
+    Playing[Character]?.()
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+
+    let Ended = false
+    let Screen: CutsceneScreen | nil = nil
+    let ReleaseCamera: (() => void) | nil = nil
+    let Track: AnimationTrack | nil = nil
+    let Step: RBXScriptConnection | nil = nil
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        if(Playing[Character] == Finish) Playing[Character] = nil
+        -- The camera back first, so nothing failing after can keep it
+        ReleaseCamera?.()
+        Step?:Disconnect()
+        CloseScreen(Screen)
+        Track?:Stop(0.3)
+    }
+    Playing[Character] = Finish
+    task.delay(math.max(WOUNDED_TIME - Now(), 0), Finish)
+
+    if(Character ~= Players.LocalPlayer.Character) {
+        task.delay(math.max(LINE_AT - Now(), 0), () => {
+            if(not Ended and Character.Parent ~= nil) SayOver(Character, LINE, Color, ChatSound)
+        })
+        return
+    }
+
+    const Animator = Character:FindFirstChildOfClass("Humanoid")?:FindFirstChildOfClass("Animator")
+    if(Animator) {
+        const Loaded = Animator:LoadAnimation(Idle)
+        Loaded.Priority = Enum.AnimationPriority.Action4
+        Loaded.Looped = true
+        Track = Loaded
+        task.delay(math.max(CLUTCH_AT - Now(), 0), () => {
+            if(not Ended) Loaded:Play(CLUTCH_TIME)
+        })
+    }
+
+    const Root = Character:FindFirstChild("HumanoidRootPart") as BasePart | nil
+    if(Root) {
+        const Camera = workspace.CurrentCamera
+        ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+            const { Shot, Share } = ShotAt(Now())
+            const Part = Character:FindFirstChild(Shot.Part) as BasePart | nil
+            const At = CFrame.new(Root.Position) * Root.CFrame.Rotation
+            const Look = (Part ? Part.Position : Root.Position) + At:VectorToWorldSpace(Shot.Look)
+            Camera.CameraType = Enum.CameraType.Scriptable
+            Camera.CFrame = CFrame.lookAt(At:PointToWorldSpace(Shot.From:Lerp(Shot.To, Share)), Look)
+            Camera.FieldOfView = Shot.Fov + (Shot.FovTo - Shot.Fov) * Share
+        })
+    }
+
+    Screen = OpenScreen(false)
+    -- OpenScreen can yield: skipped meanwhile
+    if(Ended) {
+        CloseScreen(Screen)
+        return
+    }
+    FlashScreen(Screen, RED, 0.25, 0.5)
+    const Subtitle = Screen?.Subtitle
+    if(not Subtitle) return
+    Subtitle.TextColor3 = Color
+    Subtitle.MaxVisibleGraphemes = 0
+    Subtitle.Text = LINE
+    let Shown = 0
+    Step = RunService.RenderStepped:Connect(() => {
+        const Typed = math.clamp(math.floor((Now() - LINE_AT) / TYPE_TIME), 0, LINE.length)
+        if(Typed <= Shown) return
+        Shown = Typed
+        Subtitle.MaxVisibleGraphemes = Typed
+        if(LINE:sub(Typed, Typed) == " ") return
+        const Blip = ChatSound:Clone()
+        Blip.Parent = SoundService
+        Blip.Ended:Once(() => Blip:Destroy())
+        Blip:Play()
+    })
+}
+
+-- Skipped (server/Core/Cutscene): it ends at once
+export function StopWounded(Character: Model) {
+    Playing[Character]?.()
+}

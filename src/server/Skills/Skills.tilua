@@ -6,6 +6,7 @@ import { GTFriskSkills } from "./GTFrisk/GTFrisk"
 import { GTGasterSkills } from "./GTGaster/GTGaster"
 import { XTFriskSkills } from "./XTFrisk/XTFrisk"
 import { XTCrossSkills } from "./XTCross/XTCross"
+import { SSCharaSkills } from "./SSChara/SSChara"
 import { Bones, CanBones4 } from "./Sans/Bones"
 import { CanGeyser, Fire } from "./Asgore/Fire"
 import { Scream } from "./XTCross/Scream"
@@ -126,6 +127,7 @@ export const ServerSkills = {
     GTGaster: GTGasterSkills,
     XTFrisk: XTFriskSkills,
     XTCross: XTCrossSkills,
+    SSChara: SSCharaSkills,
 } as const satisfies { [C in ConfiguredClass]: ClassSkillHandlers<ConfigsType[C]> }
 
 type PageHandlers = { [string]: readonly HoldableSkillHandler[] | nil }

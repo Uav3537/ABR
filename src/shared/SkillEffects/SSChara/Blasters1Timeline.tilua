@@ -1,4 +1,3 @@
-import { Flat } from "../../Common/Math"
 import type { BlasterTimes } from "./BlasterTimeline"
 
 -- The blaster of SSChara's Blasters1, as both sides place and time it (server/Skills/SSChara/Blasters1,
@@ -7,20 +6,12 @@ import type { BlasterTimes } from "./BlasterTimeline"
 -- From the press: it comes out at once
 export const TIMES: BlasterTimes = { Slide: 0.6, Fire: 0.61, Beam: 0.2, Shrink: 0.9, ShrinkTime: 0.5 }
 
--- Where it comes out, from her root as she faces: far below, to her left
-const FROM = Vector3.new(-50, -100, 10)
--- How far before her it ends up, toward where she aims
-const AHEAD = 10
+-- How far from her it ends up
+export const AHEAD = 10
 
--- Root: hers at the press. Size: her scale over her usual one
-export function BlasterFrom(Root: CFrame, Size: number): CFrame {
-    return Root * CFrame.new(FROM * Size)
-}
-
--- In place: level with her, turned to Aim up and down too
-export function BlasterAt(Root: CFrame, Size: number, Aim: Vector3): CFrame {
-    const Off = Flat(Aim - Root.Position)
-    const Way = Off.Magnitude > 1e-3 ? Off.Unit : Root.LookVector
+-- In place: level with her, Way from her (server/Skills/SSChara/BlasterBeam's BlasterWay), turned to Aim up and
+-- down too. Root: hers at the press. Size: her scale over her usual one
+export function BlasterAt(Root: CFrame, Size: number, Aim: Vector3, Way: Vector3): CFrame {
     const At = Root.Position + Way * AHEAD * Size
     return (Aim - At).Magnitude > 1e-3 ? CFrame.lookAt(At, Aim) : CFrame.lookAt(At, At + Way)
 }

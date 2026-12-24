@@ -1,0 +1,18 @@
+import { PlayBlaster } from "./BlasterEffect"
+import type { BlasterRing } from "./BlasterRingTimeline"
+import { BlastersAt } from "./BlasterRingTimeline"
+import { TurnedAt } from "./BlasterTimeline"
+
+-- The blasters of SSChara's Blasters3 and Blasters4 as each client sees them, from what the server sends once,
+-- at the press (server/Skills/SSChara/BlasterRing). Nothing calls them off, as Blasters1's
+
+-- StartedAt: the server's time she pressed. From: where all come out. Centre: what they stand round. Size: her
+-- scale over her usual one
+export function PlayBlasterRing(Ring: BlasterRing, StartedAt: number, From: CFrame, Centre: Vector3, Size: number) {
+    for(const [Index, Place] of ipairs(BlastersAt(Ring, Centre, Size))) {
+        const OutAt = StartedAt + (Index - 1) * Ring.OutEvery
+        task.delay(math.max(OutAt - workspace:GetServerTimeNow(), 0), () => {
+            PlayBlaster(OutAt, From, Place, Ring.Times, (Since) => TurnedAt(Place, Since))
+        })
+    }
+}

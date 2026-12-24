@@ -6,6 +6,7 @@ import { PlayAnimation, StopAnimations } from "../Core/Animation"
 import { GetEntity, MarkChanged } from "../Core/Entity"
 import { ClearStuns, HoldKnockbackStun, Stun } from "./Stun"
 import { IsInvulnerable, MakeInvulnerable } from "./Invulnerable"
+import { FlashInvulnerable } from "./InvulnerableFlash"
 import { IsKnockbackImmune } from "./KnockbackImmune"
 import { AllowPush, HoldByServer, OpenTeleportGoal } from "../Movement/Movement"
 import { Ratio } from "../../shared/Classes/Stats"
@@ -127,17 +128,14 @@ const GETUP_PUSH = 15
 const GETUP_STEP = 5
 const GETUP_STEP_TIME = 0.2
 const GETUP_RELEASE_FADE = 0.2
--- Getting up, it can't be hit until GETUP_INVULNERABLE in, flashing white GETUP_FLASHES times,
--- GETUP_FLASH_EVERY apart, and bursting as it ends. Measured on the original (live ABL, its
--- own knockback command, 7 runs): Data.IF goes on the frame Getup starts and lasts 0.69 to
--- 0.73 s, 0.713 on average; its flashes come at 0, 0.20 to 0.22 and 0.42 to 0.43 s, 0.107 s each
+-- Getting up, it can't be hit until GETUP_INVULNERABLE in, flashing (server/Combat/InvulnerableFlash).
+-- Measured on the original (live ABL, its own knockback command, 7 runs): Data.IF goes on the frame
+-- Getup starts and lasts 0.69 to 0.73 s, 0.713 on average
 const GETUP_INVULNERABLE = 0.71
-const GETUP_FLASH_EVERY = 0.215
 -- For this long from the start of getting up it still counts as down, invulnerable or not: the
 -- original's IF goes on at once, but its KB, Floor and Wall go 0.2 s later (2026-12-23, ABL), and a
 -- hit that takes one out of a knockback still lands until then (IsJustGettingUp)
 const GETUP_STILL_DOWN = 0.2
-const GETUP_FLASHES = 3
 
 -- Stops whatever knockback animations Character has going, for the next one or for the end
 function StopKnockbackTracks(Character: Model, FadeTime: number = ANIM_FADE_TIME) {
@@ -614,22 +612,7 @@ export function Knockback(Victim: Model, X: number, Y: number, Z: number, Info: 
         if(not IsInvulnerable(Victim)) Getups[Victim] = { Id: Id, From: os.clock() }
         MakeInvulnerable(Victim, GETUP_INVULNERABLE)
         let LetGo = false
-        task.spawn(() => {
-            const From = os.clock()
-            let Flashes = 0
-            while(Victim.Parent ~= nil and (Active[Victim] == Id or (Active[Victim] == nil and (LetGo or FlashOn[Victim] == Id)))) {
-                const Time = os.clock() - From
-                if(Time >= GETUP_INVULNERABLE) {
-                    FireAll("Getup", Victim, "End")
-                    break
-                }
-                if(Flashes < GETUP_FLASHES and Time >= Flashes * GETUP_FLASH_EVERY) {
-                    Flashes += 1
-                    FireAll("Getup", Victim, "Flash")
-                }
-                RunService.Heartbeat:Wait()
-            }
-        })
+        FlashInvulnerable(Victim, GETUP_INVULNERABLE, () => Active[Victim] == Id or (Active[Victim] == nil and (LetGo or FlashOn[Victim] == Id)))
         -- Carried on the way it was knocked as it gets up, played on every client as the flight
         -- is. From where it stands, upright, facing back the way it was knocked: lying tilted (on
         -- a slope, against a wall) it is stood up first, every client easing it there

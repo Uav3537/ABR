@@ -63,6 +63,17 @@ export function SetLethalGuard(Guard: (Victim: Model, Attacker: Model) => boolea
     LethalGuard = Guard
 }
 
+-- What is asked as a hit leaves one that dodges with no Dodge, or lands on it so: whether that takes Victim
+-- into its next phase (server/Core/Ingame's DodgeOutIntoPhase). "Changing": it is on its way there, and the
+-- hit's own stun and push are not to be given. "Waiting": it goes once the cutscene it is in is over.
+-- Either way no Health is taken. One at a time; set by server/Handler
+export type DodgeOutAnswer = "None" | "Changing" | "Waiting"
+let DodgeOutGuard: ((Victim: Model, Attacker: Model) => DodgeOutAnswer) | nil = nil
+
+export function SetDodgeOutGuard(Guard: (Victim: Model, Attacker: Model) => DodgeOutAnswer) {
+    DodgeOutGuard = Guard
+}
+
 -- What a hit came to: what it dealt (0 when it was not taken), and whether it was dodged,
 -- taken from Dodge rather than Health. Blocked, a block took it (server/Combat/Block), whether it held
 -- or broke: it was not taken at all, and the hit's own stun and push are not given either
@@ -126,7 +137,12 @@ export function Damage(Attacker: Model, Victim: Model, Info: DamageInfo): Damage
         } else {
             FireAll("DamageNumber", Victim.Name, 0, "Miss")
         }
-        return { Dealt: Amount, Dodged: true, Blocked: false }
+        const Changing = To.Stats.Dodge <= 0 and DodgeOutGuard?.(Victim, Attacker) == "Changing"
+        return { Dealt: Amount, Dodged: not Changing, Blocked: Changing }
+    }
+    if(To.Stats.MaxDodge > 0) {
+        const Out = DodgeOutGuard?.(Victim, Attacker) ?? "None"
+        if(Out ~= "None") return { Dealt: 0, Dodged: Out == "Waiting", Blocked: Out == "Changing" }
     }
     -- One that dodges (MaxDodge, the miss bar) takes a KR hit as a plain one, all at once:
     -- none of it is left in KR to drain

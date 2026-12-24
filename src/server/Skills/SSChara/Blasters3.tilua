@@ -1,0 +1,14 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { CastBlasterRing } from "./BlasterRing"
+
+-- SSChara's Blasters3 (Blasters page's third skill), as the original's Blast4, seen live 2026-12-25 (observed/
+-- SSChara/Blast4, Blast4_Spawn): four blasters round where she aims (BlasterRing)
+
+const CASTER_STUN = 1
+-- 1.877 on Defense 150, at Attack 125
+const HIT: DamageInfo = { Damage: 1.877 * 150 / 125, KR: false, BreakBlock: false }
+
+export function Blasters3(Context: SkillContext) {
+    CastBlasterRing(Context, "Blasters3", CASTER_STUN, HIT)
+}

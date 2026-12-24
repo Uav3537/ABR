@@ -1,25 +1,54 @@
 import type { ClassConfig, ClassInfo } from "../ClassConfig"
 import { ClassFolder, Assets } from "../../Common/AssetFolders"
+import { PlayWounded, StopWounded, WOUNDED_INVULNERABLE, WOUNDED_TIME } from "../../SkillEffects/SSChara/WoundedEffect"
 
--- Storyshift Chara: three phases in the original, being made one at a time, so she can't be spawned yet
--- (shared/Classes/ClassConfig's Classes and Configs). SSCharaPhase1 is her first phase's basics.
+-- Storyshift Chara: three phases in the original, being made one at a time. The first two are. Her Dodge
+-- out, she goes into the second (its Cutscene), which has none: its health out, she dies, until the third is
+-- made.
 --
 -- Values come from the original's Module and Controller (decompiled/ABL_dump/SSCharaControllerModule,
--- SSCharaController) and the live game (observed/SSChara/Lmb, 2026-12-25). Nothing is filled in from another
--- class (the user's word): what was not seen is left out, and named at SSCharaPhase1
+-- SSCharaController) and the live game (observed/SSChara/Lmb, Phase2, 2026-12-25). Nothing is filled in from
+-- another class (the user's word): what was not seen is left out, and named at Phase1
 
-const Animations = ClassFolder("Animations", "SSChara", 1)
-const Sounds = ClassFolder("Sounds", "SSChara", 1)
 const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("SSChara")
 
-const Anim = (Name: string) => Animations:WaitForChild<Animation>(Name)
-const Lmbs = Animations:WaitForChild("Lmbs")
-const Swing = (Name: string) => Lmbs:WaitForChild<Animation>(Name)
-const Dashs = Animations:WaitForChild("Dashs")
+function PhaseAnims(Phase: number): ClassConfig["Anims"] {
+    const Animations = ClassFolder("Animations", "SSChara", Phase)
+    const Anim = (Name: string) => Animations:WaitForChild<Animation>(Name)
+    const Lmbs = Animations:WaitForChild("Lmbs")
+    const Swing = (Name: string) => Lmbs:WaitForChild<Animation>(Name)
+    const Dashs = Animations:WaitForChild("Dashs")
+    return {
+        Idle: Anim("Idle"),
+        Walk: Anim("Walk"),
+        Run: Anim("Run"),
+        Block: Anim("Block"),
+        BlockStart: Anim("Block"),
+        Dash: {
+            W: Dashs:WaitForChild<Animation>("Forward"),
+            A: Dashs:WaitForChild<Animation>("Left"),
+            S: Dashs:WaitForChild<Animation>("Backward"),
+            D: Dashs:WaitForChild<Animation>("Right")
+        },
+        Melee: [Swing("1"), Swing("2"), Swing("3"), Swing("4"), Swing("5"), Swing("6")]
+    }
+}
+
+const Sounds1 = ClassFolder("Sounds", "SSChara", 1)
+const Sounds2 = ClassFolder("Sounds", "SSChara", 2)
 
 -- Each swing is one of two, sound and hit alike: a cut of her knife, or the fourth and the fifth, blunt
-const BluntSwing = Sounds:WaitForChild<Sound>("BluntLmb")
-const BluntHit = Sounds:WaitForChild<Sound>("BluntHit")
+function PhaseSounds(Sounds: Instance): ClassConfig["Sounds"] {
+    const BluntSwing = Sounds:WaitForChild<Sound>("BluntLmb")
+    const BluntHit = Sounds:WaitForChild<Sound>("BluntHit")
+    return {
+        Lmb: Sounds:WaitForChild<Sound>("Lmb"),
+        Lmbs: { [4]: BluntSwing, [5]: BluntSwing },
+        LmbHit: Sounds:WaitForChild<Sound>("LmbHit"),
+        LmbHits: { [4]: BluntHit, [5]: BluntHit },
+        Teleport: Sounds:WaitForChild<Sound>("Teleport")
+    }
+}
 
 -- What the formula (server/Combat/Damage's GetDamage) makes Seen, on the 150DefenseDummy at her Attack 125
 const Dealt = (Seen: number) => Seen * 150 / 125
@@ -70,34 +99,38 @@ const Combo: ClassConfig["Combo"] = {
     }
 }
 
--- Phase 1. Left out until seen: Death, and the pages' other skills
-export const SSCharaPhase1 = {
-    Anims: {
-        Idle: Anim("Idle"),
-        Walk: Anim("Walk"),
-        Run: Anim("Run"),
-        Block: Anim("Block"),
-        BlockStart: Anim("Block"),
-        Dash: {
-            W: Dashs:WaitForChild<Animation>("Forward"),
-            A: Dashs:WaitForChild<Animation>("Left"),
-            S: Dashs:WaitForChild<Animation>("Backward"),
-            D: Dashs:WaitForChild<Animation>("Right")
-        },
-        Melee: [Swing("1"), Swing("2"), Swing("3"), Swing("4"), Swing("5"), Swing("6")]
-    },
+-- Slashes: one before her held under a cutscene, cut six times and sent flying (server/Skills/SSChara/
+-- Slashes). 30 s and 8.3 Mana seen live
+const Slashes = { Cooldown: 30, Ult: 0, Holdable: false, Mana: 8.3, NoAim: true } as const
+-- Fourway: four knives meeting where she aims (server/Skills/SSChara/Fourway). Seen live, but for the uses
+-- coming back all at once as every class's do (the user's word), not each on its own
+const Fourway = { Cooldown: 25, Ult: 0, Holdable: false, Mana: 5, Uses: 3 } as const
+-- Mirror: one before her driven into the ground, then two blasters fired through them (server/Skills/SSChara/
+-- Mirror). Seen live, a miss costing the same
+const Mirror = { Cooldown: 40, Ult: 0, Holdable: false, Mana: 26, NoAim: true } as const
+-- Throw, phase 2's alone (the user's word): six knives that follow her aim (server/Skills/SSChara/Throw), the
+-- user's own. AimTime: until the last of them is gone
+const Throw = { Cooldown: 35, Ult: 0, Holdable: false, Mana: 5, AimTime: 3 } as const
+
+-- Blasters1: a blaster fired where she aims (server/Skills/SSChara/Blasters1). Seen live, a miss costing the
+-- same, as with the three after
+const Blasters1 = { Cooldown: 18, Ult: 0, Holdable: false, Mana: 20 / 3 } as const
+-- Blasters2: two of them, sweeping out past where she aims (server/Skills/SSChara/Blasters2)
+const Blasters2 = { Cooldown: 18, Ult: 0, Holdable: false, Mana: 10 } as const
+-- Blasters3: four round where she aims, each sweeping across it (server/Skills/SSChara/Blasters3)
+const Blasters3 = { Cooldown: 30, Ult: 0, Holdable: false, Mana: 12.5 } as const
+-- Blasters4: six of them the same, in a wider ring (server/Skills/SSChara/Blasters4)
+const Blasters4 = { Cooldown: 40, Ult: 0, Holdable: false, Mana: 17.5 } as const
+
+-- Left out until seen: the look of her death
+const Phase1 = {
+    Anims: PhaseAnims(1),
     -- Seen: 6 taken and 4 given back every 0.5 s, the first two times only 2, from 2 s after the last use
     Stamina: { DashCost: 10, RunDrain: 12, Regen: 8, RegenDelay: 2 },
-    Music: Sounds:WaitForChild<Sound>("Theme"),
+    Music: Sounds1:WaitForChild<Sound>("Theme"),
     -- The original's ChatModule
-    Chat: { Color: RED, Sound: Sounds:WaitForChild<Sound>("Chat") },
-    Sounds: {
-        Lmb: Sounds:WaitForChild<Sound>("Lmb"),
-        Lmbs: { [4]: BluntSwing, [5]: BluntSwing },
-        LmbHit: Sounds:WaitForChild<Sound>("LmbHit"),
-        LmbHits: { [4]: BluntHit, [5]: BluntHit },
-        Teleport: Sounds:WaitForChild<Sound>("Teleport")
-    },
+    Chat: { Color: RED, Sound: Sounds1:WaitForChild<Sound>("Chat") },
+    Sounds: PhaseSounds(Sounds1),
     -- The original's walkspeed and runspeed, and the 90 studs a second its Vel pushes a dash at, having no dashspeed
     Speed: { Walk: 9, Run: 45, Dash: 90 },
     DashPush: true,
@@ -115,33 +148,8 @@ export const SSCharaPhase1 = {
         Callback: () => {}
     },
     Pages: [
-        {
-            Name: "Knives",
-            Skills: [
-                -- Slashes: one before her held under a cutscene, cut six times and sent flying (server/Skills/
-                -- SSChara/Slashes). 30 s and 8.3 Mana seen live
-                { Cooldown: 30, Ult: 0, Holdable: false, Mana: 8.3, NoAim: true },
-                -- Fourway: four knives meeting where she aims (server/Skills/SSChara/Fourway). Seen live, but for
-                -- the uses coming back all at once as every class's do (the user's word), not each on its own
-                { Cooldown: 25, Ult: 0, Holdable: false, Mana: 5, Uses: 3 },
-                -- Mirror: one before her driven into the ground, then two blasters fired through them (server/
-                -- Skills/SSChara/Mirror). Seen live, a miss costing the same
-                { Cooldown: 40, Ult: 0, Holdable: false, Mana: 26, NoAim: true },
-                -- Throw: six knives that follow her aim (server/Skills/SSChara/Throw), the user's own. AimTime:
-                -- until the last of them is gone
-                { Cooldown: 35, Ult: 0, Holdable: false, Mana: 5, AimTime: 3 }
-            ],
-            OnChange: () => {}
-        },
-        {
-            Name: "Blasters",
-            Skills: [
-                -- Blasters1: a blaster fired where she aims (server/Skills/SSChara/Blasters1). Seen live, a miss
-                -- costing the same
-                { Cooldown: 18, Ult: 0, Holdable: false, Mana: 20 / 3 }
-            ],
-            OnChange: () => {}
-        }
+        { Name: "Knives", Skills: [Slashes, Fourway, Mirror], OnChange: () => {} },
+        { Name: "Blasters", Skills: [Blasters1, Blasters2, Blasters3, Blasters4], OnChange: () => {} }
     ],
     OnMelee: () => {},
     LmbHitEffect: "Knife2",
@@ -153,13 +161,49 @@ export const SSCharaPhase1 = {
         [3]: { Delay: 0.25, Rotation: CFrame.Angles(0, math.rad(25), 0) * CFrame.Angles(0, 0, math.rad(110)) * CFrame.Angles(math.rad(-55), 0, 0), Speed: 1, Color: RED },
         [6]: { Delay: 0.35, Rotation: CFrame.Angles(math.rad(30), 0, math.rad(180)), Speed: 0.8, Color: RED }
     },
+    Death: {
+        -- Placeholder: not seen yet
+        Time: 3,
+        Play: () => {}
+    },
     -- Seen: her dash shows and sounds of nothing
     OnDash: () => {},
     OnTeleport: () => {}
-} satisfies Partial<ClassConfig>
+} as const satisfies ClassConfig
+
+const Anims2 = PhaseAnims(2)
+const ChatSound2 = Sounds2:WaitForChild<Sound>("Chat")
+
+export const SSCharaConfig = [
+    Phase1,
+    -- Phase 2: she stands and walks wounded, to another theme; the rest of her body is as before
+    -- (observed/SSChara/Phase2). Its page Memories is the original's too, not made yet
+    {
+        ...Phase1,
+        Anims: Anims2,
+        Music: Sounds2:WaitForChild<Sound>("Theme"),
+        Chat: { Color: RED, Sound: ChatSound2 },
+        Sounds: PhaseSounds(Sounds2),
+        Pages: [
+            { Name: "Knives", Skills: [Slashes, Fourway, Mirror, Throw], OnChange: () => {} },
+            { Name: "Blasters", Skills: [Blasters1, Blasters2, Blasters3, Blasters4], OnChange: () => {} }
+        ],
+        Cutscene: {
+            Time: WOUNDED_TIME,
+            Play: (Character: Model, StartedAt: number) => PlayWounded(Character, StartedAt, Anims2.Idle, RED, ChatSound2),
+            Stop: StopWounded,
+            OnDodgeOut: true,
+            -- The reset button, as the original's
+            OnLethal: true,
+            Then: { Invulnerable: WOUNDED_INVULNERABLE }
+        }
+    }
+] as const satisfies readonly ClassConfig[]
 
 -- What the menu says of her (shared/Classes/ClassConfig's ClassInfos), from the original game's
--- ReplicatedStorage.CharacterInfo. Its two stats are the menu's; the third phase's are not known yet
+-- ReplicatedStorage.CharacterInfo. A stat per phase made (ClassConfig's Configs checks it). The second's were
+-- seen live, where she starts it with 120 of the 140 Health; here a phase starts full. The third's are not
+-- known yet
 export const SSCharaInfo = {
     Name: "Chara",
     Image: 18756328975,

@@ -1,0 +1,41 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { FindClassAsset } from "../../../shared/Common/AssetFolders"
+import { BlastersAt, CentreAt, Rings } from "../../../shared/SkillEffects/SSChara/BlasterRingTimeline"
+import { BlasterFrom, TurnedAt } from "../../../shared/SkillEffects/SSChara/BlasterTimeline"
+import { Stun, WatchInterrupt } from "../../Combat/Stun"
+import { PlayAnimation } from "../../Core/Animation"
+import { FireAll } from "../../Core/ClientSend"
+import { StrikeTurning } from "./BlasterBeam"
+
+-- What SSChara's Blasters3 and Blasters4 are both: blasters that come up one after another in a ring round where
+-- she aimed as she pressed (the locked target, else the cursor), no farther from her than 125 studs, each
+-- sweeping its beam across it and hitting everyone it meets once. In all else as Blasters1 and 2 (the user's
+-- word): damage alone, no stun nor knockback, can be blocked, and she hit, what is left of it does nothing
+
+-- The original's lengths are those of a character at this scale (her own Size)
+const OWN_SCALE = 0.85
+
+-- Name: the skill's ring (BlasterRingTimeline's Rings), and its cast animation. Hit: each beam's
+export function CastBlasterRing(Context: SkillContext, Name: "Blasters3" | "Blasters4", CasterStun: number, Hit: DamageInfo) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Ring = Rings[Name]
+    const Size = Character:GetScale() / OWN_SCALE
+    const Stand = Root.CFrame
+    const Centre = CentreAt(Stand.Position, Context.Aim)
+
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, CasterStun, true)
+    const Anim = FindClassAsset("Animations", "SSChara", Context.Phase, `Blasters/${Name}`)
+    if(Anim and Anim:IsA("Animation")) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    FireAll("BlasterRing", Name, workspace:GetServerTimeNow(), BlasterFrom(Stand, Size), Centre, Size)
+
+    const Beams = BlastersAt(Ring, Centre, Size):map((Place, Index) => ({
+        Fire: (Index - 1) * Ring.OutEvery + Ring.Times.Fire,
+        Turned: (Since: number) => TurnedAt(Place, Since),
+    }))
+    StrikeTurning(Character, Beams, Ring.Times.Beam, Hit, Watch)
+    Watch.Stop()
+}

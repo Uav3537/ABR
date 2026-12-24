@@ -6,7 +6,7 @@
 export const THROW_TIMES = [0.183, 0.683]
 export const ANIM_LENGTH = 1.383
 -- Studs a second: Asgore's SpearThrow uncharged
-export const SPEED = 209
+export const SPEED = 120
 -- How long each flies after its throw, then fades out, hitting no one, over FADE_TIME
 export const LIFETIME = 2
 export const FADE_TIME = 0.3

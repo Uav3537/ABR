@@ -10,6 +10,8 @@ import { SetOverwritePage } from "../Skills/XTFrisk/Overwrite"
 import { PhaseKnife } from "../Skills/XTCross/Knives"
 import { SetOverwritePage as SetXTCrossOverwritePage } from "../Skills/XTCross/Overwrite"
 import { StartPhaseTransition } from "../Skills/XTCross/PhaseTransition"
+import { AttachSSCharaKnife } from "../Skills/SSChara/Weapons"
+import { PhaseWound } from "../Skills/SSChara/Wound"
 import type { ClassConfig } from "../../shared/Classes/ClassConfig"
 import { SetBlocking } from "../Combat/Block"
 import { InstanceMap } from "../../shared/Common/InstanceMap"
@@ -17,11 +19,14 @@ import { ReleaseAll } from "../Skills/Skills"
 import { BaseStats, ClassStats, ConfigsType, DefaultCooldowns, ConfiguredClass, MAX_ULT, SkillCooldown, StatsType } from "../../shared/Classes/Stats"
 import { SetAsset } from "../../shared/Common/NameTag"
 import { HoldMesh, MESH_SIZE_ATTRIBUTE, ScaleMesh } from "../../shared/Common/MeshScale"
-import { GetEntity, GetEntityFolder, IsDead, MarkChanged, Register } from "./Entity"
-import { HoldBody, HoldCutscene, InCutscene, StartScene } from "./Cutscene"
+import { DummyClassOf, GetEntity, GetEntityFolder, IsDead, MarkChanged, Register } from "./Entity"
+import { GroundHeight, HoldBody, HoldCutscene, InCutscene, StartScene } from "./Cutscene"
 import { HoldInvulnerable, MakeInvulnerable } from "../Combat/Invulnerable"
-import { CancelKnockback } from "../Combat/Knockback"
-import { Stun } from "../Combat/Stun"
+import { FlashInvulnerable } from "../Combat/InvulnerableFlash"
+import type { DodgeOutAnswer } from "../Combat/Damage"
+import { CancelKnockback, FootDepth } from "../Combat/Knockback"
+import { ClearStuns, Stun } from "../Combat/Stun"
+import { StopPush } from "../../shared/Knockback/Knockback"
 import { StartUltDrain, StopUltDrain } from "../Combat/UltDrain"
 import { EndInvites } from "../Combat/Duel"
 import { TopTagged } from "../Combat/PvP"
@@ -311,6 +316,8 @@ export function SpawnCharacter(Player: Player, Class: ConfiguredClass): Model | 
     if(Class == "GTFrisk") AttachGTFriskWeapons(Character)
     -- XTFrisk holds his two knives (server/Skills/XTFrisk/Weapons), scaled the same
     if(Class == "XTFrisk") AttachKnives(Character)
+    -- SSChara holds her knife (server/Skills/SSChara/Weapons), scaled the same
+    if(Class == "SSChara") AttachSSCharaKnife(Character)
     -- GTGaster comes with his hands out (server/Skills/GTGaster/Hands), scaled the same
     if(Class == "GTGaster") {
         SetupHands(Character)
@@ -392,6 +399,17 @@ function ApplyPhase(Player: Player, State: IngameState, Character: Model, Phase:
         PhaseKnife(Character, Phase)
         SetXTCrossOverwritePage(Character, Phase, false)
     }
+    if(State.Class == "SSChara") PhaseWound(Character, Phase)
+}
+
+-- Character put down on the ground under it, if there is any near, and still
+function PutOnGround(Character: Model, Root: BasePart) {
+    const Player = Players:GetPlayerFromCharacter(Character)
+    if(Player) FireClient(Player, "PushStop")
+    else StopPush(Character)
+    Root.AssemblyLinearVelocity = Vector3.zero
+    const Ground = GroundHeight(Root.Position)
+    if(Ground ~= nil) Root.CFrame = Root.CFrame + Vector3.new(0, Ground + FootDepth(Character, Root) - Root.Position.Y, 0)
 }
 
 -- Character (a player's, or a dummy named after its class) held in a cutscene, invulnerable, for
@@ -403,13 +421,15 @@ function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: numb
     if(not Cutscene) return false
     const ReleaseCutscene = HoldCutscene(Character)
     const ReleaseInvulnerable = HoldInvulnerable(Character)
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(Cutscene.OnDodgeOut and Root and Root:IsA("BasePart")) PutOnGround(Character, Root)
+    if(Class == "SSChara") PhaseWound(Character, Phase)
     for(const [_, Other] of ipairs(Players:GetPlayers())) {
         FireClient(Other, "PhaseCutscene", Character, Class, Phase, workspace:GetServerTimeNow(), Detail)
     }
     const Cut = StartScene([Character])
     -- Held down SetDown (by its size) through it, anchored by the server, which the movement
     -- check leaves alone meanwhile; put back up as it ends
-    const Root = Character:FindFirstChild("HumanoidRootPart")
     const Down = (Cutscene.SetDown ?? 0) * Config.Size
     const Held = Down > 0 and Root and Root:IsA("BasePart") ? HoldBody(Character, Root) : nil
     if(Held) Held.Root.CFrame = Held.Root.CFrame - Vector3.new(0, Down, 0)
@@ -451,7 +471,10 @@ function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: numb
 function AfterCutscene(Character: Model, Config: ClassConfig, Skipped: boolean) {
     const Cutscene = Config.Cutscene
     const After = Cutscene?.Then
-    if(After) MakeInvulnerable(Character, After.Invulnerable)
+    if(After) {
+        MakeInvulnerable(Character, After.Invulnerable)
+        FlashInvulnerable(Character, After.Invulnerable)
+    }
     const Hold = Cutscene?.SkipHold
     if(not Skipped or Hold == nil) return
     MakeInvulnerable(Character, Hold)
@@ -527,6 +550,18 @@ export function KeepAlive(Stats: BaseStats, Character: Model) {
     MarkChanged(Character)
 }
 
+-- What the change into Config's phase leaves of Character until the phase takes over: no Dodge and no stun for
+-- an OnDodgeOut one, its Health as it was; else kept just alive
+function LeaveNone(Stats: BaseStats, Character: Model, Config: ClassConfig) {
+    if(not Config.Cutscene?.OnDodgeOut) {
+        KeepAlive(Stats, Character)
+        return
+    }
+    Stats.Dodge = 0
+    MarkChanged(Character)
+    ClearStuns(Character)
+}
+
 -- A death of Player's character, in a phase whose next one's Cutscene is OnLethal (GTFrisk's
 -- Awakening): instead of dying, the character goes into that phase, the one tagged with them the
 -- most (server/Combat/PvP) named for its cutscene, or else Attacker. False when there is no such
@@ -537,10 +572,10 @@ export function DieIntoPhase(Player: Player, State: IngameState, Character: Mode
     const Next = State.Data.Phase + 1
     const Config = GetConfig(State.Class, Next) as ClassConfig | nil
     if(not Config or not Config.Cutscene?.OnLethal) return false
-    KeepAlive(State.Data.Stats, Character)
     ReleaseAll(Player)
     SetBlocking(Character, nil)
     CancelKnockback(Character)
+    LeaveNone(State.Data.Stats, Character, Config)
     const Top = TopTagged(Player)
     const AttackerPlayer = Attacker ? Players:GetPlayerFromCharacter(Attacker) : nil
     const Name = Top ? Top.DisplayName : AttackerPlayer ? AttackerPlayer.DisplayName : Attacker and Attacker ~= Character ? Attacker.Name : nil
@@ -581,6 +616,7 @@ function ApplyDummyPhase(Dummy: Model, Class: ConfiguredClass, Phase: number) {
         PhaseWeapons(Dummy, Phase)
         PhaseHate(Dummy, Phase)
     }
+    if(Class == "SSChara") PhaseWound(Dummy, Phase)
 }
 
 -- A death of a class's dummy, in a phase whose next one's Cutscene is OnLethal (GTFrisk's
@@ -591,9 +627,9 @@ export function DummyIntoPhase(Dummy: Model, Class: ConfiguredClass, Attacker: M
     const Next = (DummyPhases[Dummy] ?? 1) + 1
     const Config = GetConfig(Class, Next) as ClassConfig | nil
     if(not Data or not Config or not Config.Cutscene?.OnLethal) return false
-    KeepAlive(Data.Stats, Dummy)
     SetBlocking(Dummy, nil)
     CancelKnockback(Dummy)
+    LeaveNone(Data.Stats, Dummy, Config)
     const AttackerPlayer = Attacker ? Players:GetPlayerFromCharacter(Attacker) : nil
     const Name = AttackerPlayer ? AttackerPlayer.DisplayName : Attacker and Attacker ~= Dummy ? Attacker.Name : nil
     DummyChanging[Dummy] = true
@@ -605,4 +641,38 @@ export function DummyIntoPhase(Dummy: Model, Class: ConfiguredClass, Attacker: M
         AfterCutscene(Dummy, Config, Skipped)
     })
     return true
+}
+
+-- Those whose Dodge ran out in someone's cutscene, until it lets go of them
+const DodgeOutWaiting: { [Model]: boolean } = InstanceMap()
+
+-- Victim (a player's, or a class's dummy) with no Dodge left, hit by Attacker: into the next phase, as a
+-- death would take it (DieIntoPhase, DummyIntoPhase), where that phase's Cutscene is OnDodgeOut. In someone's
+-- cutscene, only once that is over, so the two don't fight over its body and the camera. What the answers
+-- mean is server/Combat/Damage's
+export function DodgeOutIntoPhase(Victim: Model, Attacker: Model): DodgeOutAnswer {
+    const Player = Players:GetPlayerFromCharacter(Victim)
+    const Found = Player ? PlayerState[Player] : nil
+    const State = Found?.Type == "ingame" ? Found : nil
+    if(Player and (not State or Player.Character ~= Victim)) return "None"
+    if(State ? State.ChangingPhase : DummyChanging[Victim]) return "Changing"
+    const Class = State ? State.Class : DummyClassOf(Victim)
+    if(Class == nil) return "None"
+    const Phase = State ? State.Data.Phase : DummyPhases[Victim] ?? 1
+    if(not (GetConfig(Class, Phase + 1) as ClassConfig | nil)?.Cutscene?.OnDodgeOut) return "None"
+
+    const Enter = () => Player and State ? DieIntoPhase(Player, State, Victim, Attacker) : DummyIntoPhase(Victim, Class, Attacker)
+    if(not InCutscene(Victim)) return Enter() ? "Changing" : "None"
+    if(DodgeOutWaiting[Victim]) return "Waiting"
+    DodgeOutWaiting[Victim] = true
+    task.spawn(() => {
+        while(Victim.Parent ~= nil and InCutscene(Victim)) RunService.Heartbeat:Wait()
+        DodgeOutWaiting[Victim] = nil
+        if(Victim.Parent == nil or IsDead(Victim)) return
+        if(Player and (PlayerState[Player] ~= State or Player.Character ~= Victim)) return
+        -- Given its Dodge back meanwhile (a 1v1 starting: server/Combat/PvP)
+        if((GetEntity(Victim)?.Stats.Dodge ?? 0) > 0) return
+        Enter()
+    })
+    return "Waiting"
 }

@@ -1,0 +1,13 @@
+import { PlayBlaster } from "./BlasterEffect"
+import { TIMES } from "./Blasters2Timeline"
+import { TurnedAt } from "./BlasterTimeline"
+
+-- The two blasters of SSChara's Blasters2 as each client sees them, from what the server sends once, at the
+-- press (server/Skills/SSChara/Blasters2). Nothing calls them off, as Blasters1's
+
+-- StartedAt: the server's time she pressed. From: where both come out. Places: Blasters2Timeline's BlastersAt
+export function PlayBlasters2(StartedAt: number, From: CFrame, Places: CFrame[]) {
+    for(const [Index, Place] of ipairs(Places)) {
+        PlayBlaster(StartedAt, From, Place, TIMES, (Since) => TurnedAt(Place, Since, Index == 2))
+    }
+}

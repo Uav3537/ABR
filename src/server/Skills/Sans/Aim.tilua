@@ -1,8 +1,9 @@
 import type { SkillContext } from "../Skills"
 import { IsDead } from "../../Core/Entity"
 import { Flat } from "../../../shared/Common/Math"
+import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
 
--- Where Sans's skills aim, shared by its pages
+-- Where Sans's skills aim, shared by its pages (and SSChara's blasters: server/Skills/SSChara/BlasterBeam)
 
 -- The point on the flat circle of Radius round Center nearest Aim. Straight above or below
 -- the center every point is as near, so Forward picks the way
@@ -10,6 +11,18 @@ export function NearestOnCircle(Center: Vector3, Aim: Vector3, Radius: number, F
     const Level = Flat(Aim - Center)
     const Way = Level.Magnitude > 1e-3 ? Level.Unit : Flat(Forward).Unit
     return Center + Way * Radius
+}
+
+-- How far short of To a beam can stop and still count as reaching it: an aim at the mouse lies
+-- on the surface under it, which the beam meets right there
+const BLOCK_SLACK = 1
+
+-- Whether a beam from From would meet something solid before reaching To (as BeamLength
+-- sees it: entities and what is made at run time are passed through)
+export function Blocked(From: Vector3, To: Vector3): boolean {
+    const Distance = (To - From).Magnitude
+    if(Distance <= BLOCK_SLACK) return false
+    return BeamLength(From, To - From, Distance) < Distance - BLOCK_SLACK
 }
 
 -- Where a skill aims right now: whoever is locked onto now, while they are there and alive, else

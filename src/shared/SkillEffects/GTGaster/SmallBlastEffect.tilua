@@ -43,8 +43,9 @@ export function Ball(Template: BasePart, Color: Color3, Transparency: number, Li
 
 -- The beam itself, from From the way it faces: Length studs long once grown, Width across.
 -- BigBlast's too (BigBlastEffect). Rainbow: going round the hues once a second in place of red
--- (SSChara's Mirror). Gives back what takes it away at once, before it is over
-export function DrawBeam(From: CFrame, FiredAt: number, Times: SmallBlastTimes, Length: number, Width: number, Rainbow: boolean = false): () => void {
+-- (SSChara's Mirror). Turned: From at each second since it fired, for a beam that turns as it fires
+-- (SSChara's Blasters2). Gives back what takes it away at once, before it is over
+export function DrawBeam(From: CFrame, FiredAt: number, Times: SmallBlastTimes, Length: number, Width: number, Rainbow: boolean = false, Turned?: (Time: number) => CFrame): () => void {
     if(not InRange(From.Position)) return () => {}
     const Template = GetTemplate(["Ball"])
     if(not Template) return () => {}
@@ -64,13 +65,14 @@ export function DrawBeam(From: CFrame, FiredAt: number, Times: SmallBlastTimes, 
         -- Each wobbles a little, as the original's
         const Wave = os.clock() * 25
         const Across = Width * 1.5 + math.cos(Wave)
-        const Body = From * CFrame.new(0, 0, -Reach / 2)
+        const Start = Turned ? Turned(Time) : From
+        const Body = Start * CFrame.new(0, 0, -Reach / 2)
         Outer.CFrame = Body
         Outer.Size = Vector3.new(Across, Across, Reach)
         Inner.CFrame = Body
         Inner.Size = Vector3.new(Across, Across, Reach) * 0.95
         const MouthSize = Mouth + math.cos(Wave + 1) / 2
-        const MouthAt = From * CFrame.new(0, 0, -Mouth / 2)
+        const MouthAt = Start * CFrame.new(0, 0, -Mouth / 2)
         MouthOuter.CFrame = MouthAt
         MouthOuter.Size = Vector3.one * MouthSize
         MouthInner.CFrame = MouthAt

@@ -1,0 +1,54 @@
+import type { BlasterTimes } from "./BlasterTimeline"
+
+-- The blasters of SSChara's Blasters3 and Blasters4, one after another in a ring round where she aims, as both
+-- sides place and time them (server/Skills/SSChara/BlasterRing, BlasterRingEffect), as the original's Blast4 and
+-- BlastRing, seen live 2026-12-25 (observed/SSChara/Blast4, Blast4_Spawn, BlastRing, BlastRing_Spawn)
+
+export type BlasterRing = {
+    -- Each from when it comes out itself: the first at the press, each next one OutEvery later
+    Times: BlasterTimes,
+    OutEvery: number,
+    Count: number,
+    Radius: number,
+    -- Where the first stands, in degrees round from the world's +Z toward its -X, whichever way she faces. The
+    -- others follow that way round, evenly
+    First: number,
+}
+
+export const Rings = {
+    Blasters3: {
+        Times: { Slide: 0.5, Fire: 0.84, Beam: 0.4, Shrink: 1.39, ShrinkTime: 0.5 },
+        OutEvery: 0.185,
+        Count: 4,
+        Radius: 45,
+        First: 0,
+    },
+    Blasters4: {
+        Times: { Slide: 0.5, Fire: 1.01, Beam: 0.4, Shrink: 1.55, ShrinkTime: 0.5 },
+        OutEvery: 0.167,
+        Count: 6,
+        Radius: 55,
+        First: -30,
+    },
+} as const satisfies { [string]: BlasterRing }
+
+-- They stand round where she aims, or where the way there is this far from her with it farther
+const RANGE = 125
+
+-- What they stand round. From: her root at the press
+export function CentreAt(From: Vector3, Aim: Vector3): Vector3 {
+    const Off = Aim - From
+    return Off.Magnitude > RANGE ? From + Off.Unit * RANGE : Aim
+}
+
+-- In place, in the order they come out: level with Centre, turned right to it. They fire turned short of it, and
+-- turn past it, all to their left (BlasterTimeline's TurnedAt). Size: her scale over her usual one
+export function BlastersAt(Ring: BlasterRing, Centre: Vector3, Size: number): CFrame[] {
+    const Places: CFrame[] = []
+    for(i = 1, Ring.Count) {
+        const Angle = math.rad(Ring.First + (i - 1) * 360 / Ring.Count)
+        const Way = Vector3.new(-math.sin(Angle), 0, math.cos(Angle))
+        Places:push(CFrame.lookAt(Centre + Way * Ring.Radius * Size, Centre))
+    }
+    return Places
+}

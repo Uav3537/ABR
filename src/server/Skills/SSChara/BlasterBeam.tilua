@@ -3,9 +3,24 @@ import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
 import { BEAM_LENGTH, BEAM_WIDTH, BeamFrom } from "../../../shared/SkillEffects/SSChara/BlasterTimeline"
 import { Damage } from "../../Combat/Damage"
 import { IsKnockedBack, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import type { Interruption } from "../../Combat/Stun"
 import { CanHit, IsDead } from "../../Core/Entity"
+import { Flat } from "../../../shared/Common/Math"
+import { Blocked, NearestOnCircle } from "../Sans/Aim"
 
--- The hits of a beam of SSChara's blaster (Mirror, Blasters1): what each is, and when, is the skill's own
+const RunService = game:GetService("RunService")
+
+-- Which side of her SSChara's blasters come to (Blasters1, Blasters2), and the hits of a beam of one (Mirror
+-- too): what each hit is, and when, is the skill's own
+
+-- The level way from her to where her blasters stand, Radius off, as Sans's Blaster1 and 2 (server/Skills/Sans/
+-- Blasters' RingFace): toward Aim, or right across from it with Aim nearer than that and a wall between
+export function BlasterWay(Root: CFrame, Aim: Vector3, Radius: number): Vector3 {
+    const Center = Root.Position
+    const Spot = NearestOnCircle(Center, Aim, Radius, Root.LookVector)
+    const Way = (Spot - Center).Unit
+    return Flat(Aim - Center).Magnitude < Radius and Blocked(Spot, Aim) ? -Way : Way
+}
 
 -- Everyone Attacker can hit in the beam of a blaster at Place, those in a knockback too
 export function InBeam(Attacker: Model, Place: CFrame): Model[] {
@@ -36,4 +51,36 @@ export function StrikeInBeam(Attacker: Model, Victim: Model, Info: DamageInfo): 
         PlayDodgeAnimation(Victim)
     }
     return true
+}
+
+export type TurningBeam = {
+    -- Seconds from now it fires
+    Fire: number,
+    -- Its blaster at each second since
+    Turned: (Since: number) => CFrame,
+}
+
+-- Fires Beams, each for Time seconds, striking everyone it meets as it turns once. Returns once the last is
+-- over, or at once with Attacker interrupted (Watch), gone or dead: what is left of them does nothing
+export function StrikeTurning(Attacker: Model, Beams: TurningBeam[], Time: number, Info: DamageInfo, Watch: Interruption) {
+    const StartedAt = os.clock()
+    const Struck: { [Model]: boolean }[] = Beams:map(() => ({}))
+    let Left = true
+    while(Left) {
+        RunService.Heartbeat:Wait()
+        Left = false
+        for(const [Index, Beam] of ipairs(Beams)) {
+            const Since = os.clock() - StartedAt - Beam.Fire
+            if(Since >= Time) continue
+            Left = true
+            if(Since < 0) continue
+            -- Asked at each beam: what one strikes can end her (a counter)
+            if(Watch.Interrupted() or Attacker.Parent == nil or IsDead(Attacker)) return
+            for(const Victim of InBeam(Attacker, Beam.Turned(Since))) {
+                if(Struck[Index][Victim]) continue
+                Struck[Index][Victim] = true
+                StrikeInBeam(Attacker, Victim, Info)
+            }
+        }
+    }
 }

@@ -25,6 +25,9 @@ import { PlayTakedown, StopTakedown } from "../shared/SkillEffects/XTCross/Taked
 import { PlayRapidHitsWind, RAPID_HITS_COLOR } from "../shared/SkillEffects/XTCross/RapidHitsEffect"
 import { PlayFourway } from "../shared/SkillEffects/SSChara/FourwayEffect"
 import { PlayBlasters1 } from "../shared/SkillEffects/SSChara/Blasters1Effect"
+import { PlayBlasters2 } from "../shared/SkillEffects/SSChara/Blasters2Effect"
+import { PlayBlasterRing } from "../shared/SkillEffects/SSChara/BlasterRingEffect"
+import { Rings } from "../shared/SkillEffects/SSChara/BlasterRingTimeline"
 import { PlayMirror } from "../shared/SkillEffects/SSChara/MirrorEffect"
 import { AimThrow, PlayThrow } from "../shared/SkillEffects/SSChara/ThrowEffect"
 import { PlaySlashesScreen } from "../shared/SkillEffects/SSChara/SlashesEffect"
@@ -256,9 +259,9 @@ export const ClientHandler = {
         if(not Character) return
         BlockStartEffect(Character)
     }),
-    -- Character getting up after a knockback, for everyone: a flash while it can't be hit, and
-    -- the burst as that ends (server/Combat/Knockback)
-    Getup: defineClient([ModelSchema, z.enum(["Flash", "End"])], (Character, Kind) => {
+    -- Character can't be hit for a while (getting up, after a change of phase, ...), for everyone: a flash
+    -- meanwhile, and the burst as that ends (server/Combat/InvulnerableFlash)
+    InvulnerableFlash: defineClient([ModelSchema, z.enum(["Flash", "End"])], (Character, Kind) => {
         if(Kind == "Flash") GetupFlash(Character)
         else GetupEnd(Character)
     }),
@@ -628,6 +631,16 @@ export const ClientHandler = {
     -- where its blaster comes out and ends up
     Blasters1: defineClient([z.number(), CFrameSchema, CFrameSchema], (StartedAt, From, Place) => {
         PlayBlasters1(StartedAt, From, Place)
+    }),
+    -- SSChara's Blasters2 (server/Skills/SSChara/Blasters2), for everyone: the server's time she pressed, where
+    -- its blasters come out, and where each ends up
+    Blasters2: defineClient([z.number(), CFrameSchema, z.array(CFrameSchema)], (StartedAt, From, Places) => {
+        PlayBlasters2(StartedAt, From, Places)
+    }),
+    -- SSChara's Blasters3 and Blasters4 (server/Skills/SSChara/BlasterRing), for everyone: which, the server's
+    -- time she pressed, where its blasters come out, what they stand round, and her scale over her usual one
+    BlasterRing: defineClient([z.enum(["Blasters3", "Blasters4"]), z.number(), CFrameSchema, Vector3Schema, z.number()], (Name, StartedAt, From, Centre, Size) => {
+        PlayBlasterRing(Rings[Name], StartedAt, From, Centre, Size)
     }),
     -- SSChara's Throw (server/Skills/SSChara/Throw), for everyone, each of its two throws: the cast's id, which
     -- throw it is, its knives' ids, the server's time they left, where she stood, her scale, and what they fly

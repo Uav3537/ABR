@@ -8,7 +8,7 @@ import { SansBlasterAnimations } from "./Animations"
 import { Warn } from "../../Combat/Warn"
 import { IsBlocking } from "../../Combat/Block"
 import { IsInvulnerable } from "../../Combat/Invulnerable"
-import { NearestOnCircle } from "./Aim"
+import { Blocked, NearestOnCircle } from "./Aim"
 import { PlayBlaster4 } from "./Blaster4"
 import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
 import { GetTargetEntities } from "../../../shared/Common/Hitbox"
@@ -52,18 +52,6 @@ function LevelAim(Caster: Model, CasterRoot: BasePart, Spot: Vector3, Aim: Vecto
     const Down = BeamLength(Spot, Vector3.new(0, -1, 0), FLOOR_SEARCH)
     const Height = Down < FLOOR_SEARCH ? Down : Spot.Y - (CasterRoot.Position.Y - FootDepth(Caster, CasterRoot))
     return Aim + Vector3.new(0, Height, 0)
-}
-
--- How far short of To a beam can stop and still count as reaching it: an aim at the mouse lies
--- on the surface under it, which the beam meets right there
-const BLOCK_SLACK = 1
-
--- Whether a beam from From would meet something solid before reaching To (as BeamLength
--- sees it: entities and what is made at run time are passed through)
-function Blocked(From: Vector3, To: Vector3): boolean {
-    const Distance = (To - From).Magnitude
-    if(Distance <= BLOCK_SLACK) return false
-    return BeamLength(From, To - From, Distance) < Distance - BLOCK_SLACK
 }
 
 -- A Blaster's beam within this many degrees, across the ground, of the way to an entity is

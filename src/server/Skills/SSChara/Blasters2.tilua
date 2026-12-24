@@ -1,0 +1,43 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { FindClassAsset } from "../../../shared/Common/AssetFolders"
+import { AHEAD, BlastersAt, TIMES } from "../../../shared/SkillEffects/SSChara/Blasters2Timeline"
+import { BlasterFrom, TurnedAt } from "../../../shared/SkillEffects/SSChara/BlasterTimeline"
+import { Stun, WatchInterrupt } from "../../Combat/Stun"
+import { PlayAnimation } from "../../Core/Animation"
+import { FireAll } from "../../Core/ClientSend"
+import { BlasterWay, StrikeTurning } from "./BlasterBeam"
+
+-- SSChara's Blasters2 (Blasters page's second skill), as the original's Blast2, seen live 2026-12-25 (observed/
+-- SSChara/Blast2, Blast2_Again, Blast2_Spawn): two blasters come up either side of the way she aimed as she
+-- pressed, fire turned in from it and sweep out past it, each beam hitting everyone it meets once. In all else
+-- as Blasters1 (the user's word): damage alone, no stun nor knockback, can be blocked, comes up behind her past
+-- a wall (BlasterWay), and she hit, what is left of it does nothing
+
+-- The original's lengths are those of a character at this scale (her own Size)
+const OWN_SCALE = 0.85
+const CASTER_STUN = 1
+-- 2.314 on Defense 150, at Attack 125
+const HIT: DamageInfo = { Damage: 2.314 * 150 / 125, KR: false, BreakBlock: false }
+
+export function Blasters2(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Size = Character:GetScale() / OWN_SCALE
+    const Stand = Root.CFrame
+    const Places = BlastersAt(Stand, Size, Context.Aim, BlasterWay(Stand, Context.Aim, AHEAD * Size))
+
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, CASTER_STUN, true)
+    const Anim = FindClassAsset("Animations", "SSChara", Context.Phase, "Blasters/Blasters2")
+    if(Anim and Anim:IsA("Animation")) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    FireAll("Blasters2", workspace:GetServerTimeNow(), BlasterFrom(Stand, Size), Places)
+
+    const Beams = Places:map((Place, Index) => ({
+        Fire: TIMES.Fire,
+        Turned: (Since: number) => TurnedAt(Place, Since, Index == 2),
+    }))
+    StrikeTurning(Character, Beams, TIMES.Beam, HIT, Watch)
+    Watch.Stop()
+}

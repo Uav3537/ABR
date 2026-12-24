@@ -22,7 +22,7 @@ import { SaveSettings } from "./Core/Settings"
 import { PlayerSettingsSchema } from "../shared/State/SettingsState"
 import { MAX_CHAT_LENGTH } from "../shared/State/ChatState"
 import { CanHit, DummyClassOf, GetEntity, IsDead, MarkChanged, SyncTo } from "./Core/Entity"
-import { Damage, SetLethalGuard } from "./Combat/Damage"
+import { Damage, SetDodgeOutGuard, SetLethalGuard } from "./Combat/Damage"
 import { Kill, OnDeathEnd } from "./Core/Death"
 import { Punish } from "./Movement/Punish"
 import { Interruption, IsStunned as IsStunnedOnly, Stun, WatchInterrupt } from "./Combat/Stun"
@@ -38,7 +38,7 @@ import { AllowPush, CheckMovement, ClampTeleport, MoveByServer, OpenTeleportGoal
 import { FireClient } from "./Core/ClientSend"
 import { ActionsSchema, BLOCK_ATTACK_GAP, BLOCK_GAP, ClassesSchema, Configs, DashDirectionsSchema, LUNGE_DISTANCE, PageLocked, PageMeleeOf, SkillKeysSchema, SwingDamage } from "../shared/Classes/ClassConfig"
 import type { SkillKeyType } from "../shared/Classes/ClassConfig"
-import { PlayerState, ReturnToMenu, IsIngame, SpawnCharacter, ChangePhase, KeepAlive, DieIntoPhase, DummyChanging, DummyIntoPhase, ConfigOf, ClearCooldowns } from "./Core/Ingame"
+import { PlayerState, ReturnToMenu, IsIngame, SpawnCharacter, ChangePhase, KeepAlive, DieIntoPhase, DummyChanging, DummyIntoPhase, DodgeOutIntoPhase, ConfigOf, ClearCooldowns } from "./Core/Ingame"
 import type { IngameState } from "./Core/Ingame"
 import { CheckAccess, RunCommand } from "./Core/Admin"
 import { Flat } from "../shared/Common/Math"
@@ -231,6 +231,8 @@ SetLethalGuard((Victim, Attacker) => {
     }
     return DieIntoPhase(Player, State, Victim, Attacker)
 })
+
+SetDodgeOutGuard(DodgeOutIntoPhase)
 
 -- A death over (server/Core/Death): its player goes back to the menu
 OnDeathEnd((Player) => {

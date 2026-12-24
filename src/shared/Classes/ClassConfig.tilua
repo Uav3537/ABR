@@ -6,7 +6,7 @@ import { GTFriskConfig, GTFriskInfo } from "./Configs/GTFrisk"
 import { GTGasterConfig, GTGasterInfo } from "./Configs/GTGaster"
 import { XTFriskConfig, XTFriskInfo } from "./Configs/XTFrisk"
 import { XTCrossConfig, XTCrossInfo } from "./Configs/XTCross"
-import { SSCharaInfo } from "./Configs/SSChara"
+import { SSCharaConfig, SSCharaInfo } from "./Configs/SSChara"
 import { FunGangInfo } from "./Configs/FunGang"
 import { HitboxShape } from "../Common/Hitbox"
 import type { DamageInfo, DefaultCooldowns, KnockbackInfo } from "./Stats"
@@ -15,7 +15,7 @@ import type { MeleeSlash } from "../SkillEffects/Common/SlashEffect"
 -- Every class's Config and Info (shared/Classes/Configs), their types, and the rules both sides
 -- go by. What the client does with it is client/Controller's
 -- Every class that can be spawned. The menu shows more (shared/UIs/MenuModule's Categories)
-export const Classes = ["Sans", "Asgore", "GTFrisk", "GTGaster", "XTFrisk", "XTCross"] as const
+export const Classes = ["Sans", "Asgore", "GTFrisk", "GTGaster", "XTFrisk", "XTCross", "SSChara"] as const
 export const ClassesSchema = z.enum(Classes)
 export type ClassType = z.infer<typeof ClassesSchema>
 
@@ -363,12 +363,15 @@ export type ClassConfig = {
     -- by its Size) the server holds the character's root through it, anchored, put back up as it
     -- ends: for an animation that holds the feet over the ground. Refill: Mana, Stamina and every
     -- skill's cooldown are filled as it starts, and go on coming back through it, where any other
-    -- cutscene holds them where they are (server/Handler)
+    -- cutscene holds them where they are (server/Handler). OnDodgeOut: the class goes into this phase as its
+    -- Dodge runs out in the phase before (SSChara's), out of any knockback or stun and stood on the ground;
+    -- none of that phase's Health is ever taken (server/Core/Ingame's DodgeOutIntoPhase)
     Cutscene?: {
         Time: number,
         Play: (Character: Model, StartedAt: number, Detail: string | nil) => void,
         Stop?: (Character: Model) => void,
         OnLethal?: boolean,
+        OnDodgeOut?: boolean,
         HealthFill?: { At: number, Step: number, Every: number },
         Then?: { Invulnerable: number },
         SkipHold?: number,
@@ -421,7 +424,8 @@ export const Configs = {
     GTFrisk: GTFriskConfig,
     GTGaster: GTGasterConfig,
     XTFrisk: XTFriskConfig,
-    XTCross: XTCrossConfig
+    XTCross: XTCrossConfig,
+    SSChara: SSCharaConfig
 } as const satisfies { [C in ClassType]: ConfigsFor<typeof ClassInfos[C]> }
 
 -- Whether a class's Config lists its phases, rather than being its only one

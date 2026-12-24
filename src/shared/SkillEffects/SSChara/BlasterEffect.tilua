@@ -8,7 +8,7 @@ import type { BlasterTimes } from "./BlasterTimeline"
 import { BEAM_LENGTH, BEAM_WIDTH, BeamFrom } from "./BlasterTimeline"
 
 -- SSChara's blaster as each client sees it (Assets.Models.SSChara.MirrorBlaster, the original's ChaosBlaster),
--- for every skill that fires one (MirrorEffect, Blasters1Effect). Its animations and sounds, the blaster's own
+-- for every skill that fires one (MirrorEffect, Blasters1Effect, Blasters2Effect, BlasterRingEffect). Its animations and sounds, the blaster's own
 -- whichever skill it is, are the Knives page's Mirror ones
 
 const RunService = game:GetService("RunService")
@@ -20,8 +20,9 @@ const LINE_FADE_TIME = 0.5
 const SWELL = 1.1
 const TRACK_FADE_TIME = 0.1
 
--- StartedAt: the server's time it comes out, at From, to slide to Place, where it fires
-export function PlayBlaster(StartedAt: number, From: CFrame, Place: CFrame, Times: BlasterTimes) {
+-- StartedAt: the server's time it comes out, at From, to slide to Place, where it fires. Turned: Place at each
+-- second since it fired, for one that turns as it fires (Blasters2 to 4); at 0 or less, as it is until then
+export function PlayBlaster(StartedAt: number, From: CFrame, Place: CFrame, Times: BlasterTimes, Turned?: (Time: number) => CFrame) {
     const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild("MirrorBlaster")
     if(not Template or not Template:IsA("Model")) return
     const Model = Template:Clone()
@@ -74,7 +75,8 @@ export function PlayBlaster(StartedAt: number, From: CFrame, Place: CFrame, Time
             Model:Destroy()
             return
         }
-        Root.CFrame = From:Lerp(Place, TweenService:GetValue(Clamp01(Time / Times.Slide), Enum.EasingStyle.Quart, Enum.EasingDirection.Out))
+        const To = Turned ? Turned(Time - Times.Fire) : Place
+        Root.CFrame = From:Lerp(To, TweenService:GetValue(Clamp01(Time / Times.Slide), Enum.EasingStyle.Quart, Enum.EasingDirection.Out))
         Line.Color = Color3.fromHSV(math.max(Time, 0) % 1, 1, 1)
         if(Time >= Times.Fire and not Fired) {
             Fired = true
@@ -82,7 +84,7 @@ export function PlayBlaster(StartedAt: number, From: CFrame, Place: CFrame, Time
             Play("MirrorBlasterBlast")
             Tween(Line, LINE_FADE_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
             -- At its whole length from the first, as the original's
-            DrawBeam(BeamFrom(Place), StartedAt + Times.Fire, { Fire: 0, Hold: Times.Beam, Beam: Times.Beam, Grow: 0.001 }, BEAM_LENGTH, BEAM_WIDTH, true)
+            DrawBeam(BeamFrom(Place), StartedAt + Times.Fire, { Fire: 0, Hold: Times.Beam, Beam: Times.Beam, Grow: 0.001 }, BEAM_LENGTH, BEAM_WIDTH, true, Turned ? (Since: number) => BeamFrom(Turned(Since)) : nil)
         }
         if(Time >= Times.Shrink and not Shrunk) {
             Shrunk = true

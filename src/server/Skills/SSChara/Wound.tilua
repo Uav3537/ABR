@@ -1,0 +1,14 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+
+-- The wound across SSChara's chest from her second phase on, as the original's (Assets.Models.SSChara.Wound,
+-- animations/SSCharaPhase2Setup): on her as the change into it starts, and by the command bar's phase too
+
+const WOUND = "Wound"
+
+export function PhaseWound(Character: Model, Phase: number) {
+    if(Phase < 2) return
+    const Torso = Character:FindFirstChild("Torso")
+    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild(WOUND)
+    if(not Torso or not Template or Torso:FindFirstChild(WOUND)) return
+    Template:Clone().Parent = Torso
+}

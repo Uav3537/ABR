@@ -8,6 +8,7 @@ import { CanHit, IsDead } from "../../Core/Entity"
 import { Burn } from "../../Combat/Burn"
 import { IgniteByAction, IsSpearLit, LightSpear, SPEAR_FIRE } from "./FireCharge"
 import { IsInvulnerable, MakeInvulnerable } from "../../Combat/Invulnerable"
+import { FlashInvulnerable } from "../../Combat/InvulnerableFlash"
 import { PlayAnimation, PlaySkillAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
 import { FollowAim } from "../Sans/Aim"
@@ -600,10 +601,8 @@ function SpearBlock(Context: SkillContext, OnRelease: OnRelease) {
     -- The start's animation plays at this speed, the held one (looped) at this
     const START_SPEED = 0.7
     const HELD_SPEED = 1.25
-    -- After: untouchable this long, flashing white every FLASH_EVERY, and bursting as it ends
-    -- (the original's IF: 0.716 to 0.733 s, its flashes 0.216 s apart)
+    -- After: untouchable this long, flashing (the original's IF: 0.716 to 0.733 s)
     const INVULNERABLE = 0.725
-    const FLASH_EVERY = 0.215
 
     const Character = Context.Character
     const Root = Character:FindFirstChild("HumanoidRootPart")
@@ -668,20 +667,7 @@ function SpearBlock(Context: SkillContext, OnRelease: OnRelease) {
     if(Interrupted) return
 
     MakeInvulnerable(Character, INVULNERABLE)
-    const From = os.clock()
-    let Flashes = 0
-    while(Character.Parent ~= nil) {
-        const Time = os.clock() - From
-        if(Time >= INVULNERABLE) {
-            FireAll("Getup", Character, "End")
-            break
-        }
-        if(Time >= Flashes * FLASH_EVERY) {
-            Flashes += 1
-            FireAll("Getup", Character, "Flash")
-        }
-        task.wait()
-    }
+    FlashInvulnerable(Character, INVULNERABLE)
 }
 
 function SpearFireCharge(Context: SkillContext) {

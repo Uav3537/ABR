@@ -1,0 +1,35 @@
+import { IsDead } from "../Core/Entity"
+import { FireAll } from "../Core/ClientSend"
+
+-- How one who can't be hit for a while is shown, as the original's IF: flashing white, and a white ball
+-- swelling off them as it ends (shared/Effects/HitEffects' GetupFlash and GetupEnd). Only the look: the
+-- invulnerability itself is server/Combat/Invulnerable's
+
+const RunService = game:GetService("RunService")
+
+-- Seen live: 0.20 to 0.24 s apart, 0.107 s each. One that would not be over by the end is not started: 3 in
+-- the 0.71 s of getting up, 10 in the 2.24 s after SSChara's change of phase
+const FLASH_EVERY = 0.215
+const FLASH_LENGTH = 0.107
+
+-- Shown on Model for Duration seconds from now. Going, if given, is asked every frame: once it says no, or
+-- Model is dead or gone, it stops there, with no ball
+export function FlashInvulnerable(Model: Model, Duration: number, Going?: () => boolean) {
+    task.spawn(() => {
+        const From = os.clock()
+        let Flashes = 0
+        while(Model.Parent ~= nil and not IsDead(Model) and (Going == nil or Going())) {
+            const Time = os.clock() - From
+            if(Time >= Duration) {
+                FireAll("InvulnerableFlash", Model, "End")
+                return
+            }
+            const Next = Flashes * FLASH_EVERY
+            if(Time >= Next and Next + FLASH_LENGTH <= Duration) {
+                Flashes += 1
+                FireAll("InvulnerableFlash", Model, "Flash")
+            }
+            RunService.Heartbeat:Wait()
+        }
+    })
+}

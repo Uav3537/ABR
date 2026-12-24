@@ -5,6 +5,7 @@ import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
 import { AimOffset, ANIM_LENGTH, FlyTo, KNIFE_SIZE, LIFETIME, SPEED, STARTS, THROW_TIMES } from "../../../shared/SkillEffects/SSChara/ThrowTimeline"
 import { Damage } from "../../Combat/Damage"
 import { HoldInvulnerable } from "../../Combat/Invulnerable"
+import { FlashInvulnerable } from "../../Combat/InvulnerableFlash"
 import { IsKnockedBack, PlayDodge, PlayHurtAnimation } from "../../Combat/Knockback"
 import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
 import { CanHit, IsDead } from "../../Core/Entity"
@@ -15,8 +16,8 @@ import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 
 -- SSChara's Throw (Knives page's fourth skill), the user's own (2026-12-25) with the original's animation:
 -- three knives thrown at each of its two swings, which fly at the locked target, else the cursor, wherever
--- it goes (her Config's AimTime), through the map. She stands still and is invulnerable until the animation
--- ends, then is free while they fly on.
+-- it goes (her Config's AimTime), through the map. She stands still and is invulnerable, flashing, until the
+-- animation ends, then is free while they fly on.
 -- A knife ends in the one it hits, or in their block, but stays on one with Dodge left, hitting them again
 -- every HIT_EVERY. All are stunned by it; in a knockback, that does nothing (Combat/Stun) and only the damage
 -- is taken
@@ -26,8 +27,8 @@ const RunService = game:GetService("RunService")
 -- How long before one knife can hit the same one again: only one with Dodge left is hit twice
 const HIT_EVERY = 0.5
 const STUN = 0.7
--- 0.5 before Defense, at her Attack 125
-const HIT: DamageInfo = { Damage: 0.5 * 100 / 125, KR: false, BreakBlock: false }
+-- 0.5 before Defense, at her Attack 90: phase 2's, the only one with it
+const HIT: DamageInfo = { Damage: 0.5 * 100 / 90, KR: false, BreakBlock: false }
 
 type Knife = {
     Id: number,
@@ -61,6 +62,8 @@ export function Throw(Context: SkillContext) {
     const EndInvulnerable = HoldInvulnerable(Character)
     const Watch = WatchInterrupt(Character)
     let Casting = true
+    let Interrupted = false
+    FlashInvulnerable(Character, ANIM_LENGTH, () => not Interrupted)
     const EndCast = () => {
         if(not Casting) return
         Casting = false
@@ -72,6 +75,7 @@ export function Throw(Context: SkillContext) {
     const Anim = FoundAnim and FoundAnim:IsA("Animation") ? FoundAnim : nil
     -- Only by what goes past being invulnerable: what is not thrown yet is not
     Watch.OnInterrupt(() => {
+        Interrupted = true
         if(Anim) StopAnimations(Character, [Anim], 0.1)
         EndCast()
     })

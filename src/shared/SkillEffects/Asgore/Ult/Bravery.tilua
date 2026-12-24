@@ -38,8 +38,8 @@ const HIT_LEAD = 0.9
 const HIT_LEADS = [0.1, 0.24]
 const HIT_HOLD = 0.05
 const HIT_FADE = 0.14
-const HIT_BURSTS = [3, 5]
-const LAST_BURST = 11
+const HIT_BURSTS = [3, 2]
+const LAST_BURST = 5
 
 -- The copies' poses: degrees about the torso's axes (X pitch, Y yaw, Z roll), as
 -- animations/AsgoreUltAnims.luau has them. M moves the torso (studs)
@@ -185,6 +185,7 @@ function MakeClone(Caster: Model): CloneBody | nil {
     }
     UseMotors(Copy)
     const Parts: BasePart[] = []
+    const Decals: Decal[] = []
     for(const [_, Item] of ipairs(Copy:GetDescendants())) {
         if(Item:IsA("BasePart")) {
             Item.Anchored = Item == Root
@@ -195,6 +196,9 @@ function MakeClone(Caster: Model): CloneBody | nil {
             Item.Massless = true
             Item.LocalTransparencyModifier = 1
             Parts:push(Item)
+        } else if(Item:IsA("Decal")) {
+            Item.LocalTransparencyModifier = 1
+            Decals:push(Item)
         }
     }
     Humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
@@ -213,13 +217,14 @@ function MakeClone(Caster: Model): CloneBody | nil {
             }
         }
     }
-    return { Model: Copy, Root: Root, Parts: Parts, Gloves: Gloves, Rig: RigOf(Copy), Scale: Copy:GetScale(), Seen: 0 }
+    return { Model: Copy, Root: Root, Parts: Parts, Decals: Decals, Gloves: Gloves, Rig: RigOf(Copy), Scale: Copy:GetScale(), Seen: 0 }
 }
 
 function SetSeen(Clone: CloneBody, Seen: number) {
     if(Clone.Seen == Seen) return
     Clone.Seen = Seen
     for(const Part of Clone.Parts) Part.LocalTransparencyModifier = 1 - Seen
+    for(const Decal of Clone.Decals) Decal.LocalTransparencyModifier = 1 - Seen
 }
 
 -- Where the Index-th dash starts from, and the way it goes
@@ -278,17 +283,29 @@ function HitMove(Play: Playing, Top: Vector3, Index: number, Since: number): Clo
     return { At: Facing(HIT_REACH - 0.4 * Through), Pose: BlendPose(Strike.Hit, Strike.Through, 1 - (1 - Through) ^ 2), Seen: 1 - Smooth(Through) }
 }
 
--- A streak of light left along a dash, thinning out
+-- Thin lines of light left round a dash's way, thinning out: round it, not down its middle, where
+-- one covered the copy
+const STREAKS = 9
+const STREAK_TIME = 0.24
 function Streak(From: Vector3, To: Vector3) {
     const Length = (To - From).Magnitude
-    const Part = LightBall("BraveryStreak", COLOR, 1, (From + To) / 2)
-    Part.Shape = Enum.PartType.Cylinder
-    Part.Transparency = 0.35
-    Part.Size = Vector3.new(Length, 0.7, 0.7)
-    -- The cylinder's length is its X
-    Part.CFrame = CFrame.lookAt((From + To) / 2, To) * CFrame.Angles(0, math.pi / 2, 0)
-    TweenService:Create(Part, TweenInfo.new(0.22, Enum.EasingStyle.Quad), { Size: Vector3.new(Length, 0.02, 0.02), Transparency: 1 }):Play()
-    task.delay(0.22, () => Part:Destroy())
+    const Along = CFrame.lookAt(From, To)
+    const Random_ = Random.new()
+    for(i = 1, STREAKS) {
+        const Turn = (i + Random_:NextNumber(-0.3, 0.3)) / STREAKS * math.pi * 2
+        const Out = Random_:NextNumber(1, 2.6)
+        const Long = Length * Random_:NextNumber(0.35, 0.7)
+        const Ahead = Random_:NextNumber(0, Length - Long)
+        const Wide = Random_:NextNumber(0.05, 0.13)
+        const Part = LightBall("BraveryStreak", COLOR:Lerp(Color3.new(1, 1, 1), Random_:NextNumber(0, 0.5)), 1, From)
+        Part.Shape = Enum.PartType.Cylinder
+        Part.Transparency = 0.15
+        Part.Size = Vector3.new(Long, Wide, Wide)
+        -- The cylinder's length is its X
+        Part.CFrame = Along * CFrame.new(math.cos(Turn) * Out, math.sin(Turn) * Out, -Ahead - Long / 2) * CFrame.Angles(0, math.pi / 2, 0)
+        TweenService:Create(Part, TweenInfo.new(STREAK_TIME, Enum.EasingStyle.Quad), { Size: Vector3.new(Long, 0.01, 0.01), Transparency: 1 }):Play()
+        task.delay(STREAK_TIME, () => Part:Destroy())
+    }
 }
 
 -- Assets.Models.Asgore.Spear, BIG_SPEAR_SCALE times its size, under the ground at Floor
@@ -488,9 +505,10 @@ export function BraveryShot(Play: Playing, Since: number, T: Vector3): Shot {
     const Times = BRAVERY_TIMES
     const Top = Bravery?.Top
     if(Since < Times.Gather or not Bravery or not Top) {
-        -- Low beside it on the ground, then going up with it
-        const From = T + Right * 14
-        return { Name: "BraveryUp", At: CFrame.lookAt(Vector3.new(From.X, math.max(T.Y - 1.5, Floor.Y + 1.5), From.Z), T), Fov: Play.Fov, Rate: 10, Cut: true }
+        -- Beside it on the ground, over the fire, then going up with it: held to it, not eased,
+        -- which left it out of the picture at that speed
+        const From = T + Right * 15
+        return { Name: "BraveryUp", At: CFrame.lookAt(Vector3.new(From.X, math.max(T.Y - 1.5, Floor.Y + 5), From.Z), T), Fov: Play.Fov, Rate: 0 }
     }
     if(Since < Times.Dashes[1]) {
         -- The one that shows: in front of it, low, pushed in
@@ -531,10 +549,11 @@ export function BraveryShot(Play: Playing, Since: number, T: Vector3): Shot {
         -- Driven down: from beside the caster, looking down after it
         return { Name: "BraveryFall", At: CFrame.lookAt(Top + Up * 5 + Right * 5, T), Fov: Play.Fov, Rate: 0 }
     }
-    -- From the ground beside where it lands: it, then the caster after it
+    -- Where it lands, from over the ring of rubble thrown up round it (15 to 20 out, CounterEffect):
+    -- it, then the caster after it
     const Push = Smooth((Since - Times.Landed) / (Times.End - Times.Landed))
-    const From = Floor + Right * (13 - 3 * Push) + Forward * 5 + Up * 2
-    return { Name: "BraveryCrash", At: CFrame.lookAt(From, Floor - Forward + Up * 2.4), Fov: 62, Rate: 0 }
+    const From = Floor + (Right * 24 + Forward * 9 + Up * 17) * (1 - 0.3 * Push)
+    return { Name: "BraveryCrash", At: CFrame.lookAt(From, Floor - Forward + Up * 1.5), Fov: 55, Rate: 0 }
 }
 
 -- Everything of Bravery put back or taken away, however it ended

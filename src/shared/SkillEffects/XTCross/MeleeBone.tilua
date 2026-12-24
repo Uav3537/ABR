@@ -1,4 +1,4 @@
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { PlaySound } from "../../Effects/Effects"
 
 -- X-Event's bone, held in his right hand while he swings on the Normal page, as the original's
@@ -33,7 +33,7 @@ function Burst(Character: Model, Bone: Instance) {
         }
     }
     Glitch(Target, true)
-    const Spawn = FindPath(FindClassFolder("Sounds", "XTCross", 1), "Knives/Spawn")
+    const Spawn = FindClassAsset("Sounds", "XTCross", 1, "Knives/Spawn")
     if(Spawn and Spawn:IsA("Sound")) PlaySound(Spawn, Character)
     task.delay(GLITCH_TIME, () => {
         Glitch(Target, false)

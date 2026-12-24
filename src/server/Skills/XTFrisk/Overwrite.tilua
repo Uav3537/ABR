@@ -19,12 +19,10 @@ const HAND_FADE = 0.2
 const BUTTON_GONE = 0.15
 
 -- The button beside Character, as the original's: jointed to its root. Name: which of his
--- buttons (Assets.Models.XTFrisk.<Name>; Reset's Save and Reset2), the OVERWRITE one standing in
--- for one Studio doesn't have, named Name all the same (XTFriskButton finds it by it). Gives back
--- what takes it away
+-- buttons (Assets.Models.XTFrisk.<Name>; Reset's Save and Reset2), none for one Studio doesn't have
+-- (XTFriskButton finds it by its name). Gives back what takes it away
 export function PutButton(Character: Model, Root: BasePart, Name: string = "Overwrite"): () => void {
-    const Models = AssetModels:FindFirstChild("XTFrisk")
-    const Template = Models?:FindFirstChild(Name) ?? Models?:FindFirstChild("Overwrite")
+    const Template = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild(Name)
     if(not Template or not Template:IsA("Model")) return () => {}
     const Button = Template:Clone()
     Button.Name = Name

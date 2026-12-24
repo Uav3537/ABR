@@ -1,10 +1,13 @@
 -- Where animations and sounds are in ReplicatedStorage.Assets (tools/RestructureAssets):
 --   <Kind>/Common/...                              what every class uses (knockback, hurt, block)
 --   <Kind>/Classes/<Class>/<Skin>/...              a class without phases (Sans, Asgore)
---   <Kind>/Classes/<Class>/<Skin>/Phase<N>/...     a class with phases (GTFrisk)
--- Under a class's folder: its own (Idle, Lmbs, Theme, ...) and a folder per page (Bones,
--- Determination, ...) with what that page's skills use. Each phase has all it uses, what two
--- phases share copied into both. Skins: only Default so far
+--   <Kind>/Classes/<Class>/<Skin>/Phase<N>/...     the body's own in each phase of a class with phases
+-- Under a class's folder: its body's own (Idle, Walk, Lmbs, Block, Theme, Chat, ...) and a folder per
+-- page (Bones, Determination, ...) with what that page's skills use. A class with phases (GTFrisk,
+-- XTFrisk, XTCross) has only the body's own in Phase<N>, all of it in each phase, a page's stance as well
+-- (XTCross's Knives: its own Idle, Lmbs, ...). What skills, cutscenes and phase changes play is outside,
+-- once for every phase; one that differs in a phase is in that Phase<N>'s page folder instead
+-- (GTFrisk's SlashSpam), which FindClassAsset looks in first. Skins: only Default so far
 
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -33,6 +36,12 @@ export function ClassFolder(Kind: AssetKind, Class: string, Phase?: number, Skin
 export function FindClassFolder(Kind: AssetKind, Class: string, Phase?: number, Skin?: string): Instance | nil {
     const SkinFolder = Assets:FindFirstChild(Kind)?:FindFirstChild("Classes")?:FindFirstChild(Class)?:FindFirstChild(Skin ?? DEFAULT_SKIN)
     return Phase ~= nil ? SkinFolder?:FindFirstChild(`Phase${Phase}`) : SkinFolder
+}
+
+-- What Class plays at Path ("Overwrite/Heal") in Phase: that phase's own, else the one its phases share.
+-- nil when Studio has neither
+export function FindClassAsset(Kind: AssetKind, Class: string, Phase: number, Path: string, Skin?: string): Instance | nil {
+    return FindPath(FindClassFolder(Kind, Class, Phase, Skin), Path) ?? FindPath(FindClassFolder(Kind, Class, nil, Skin), Path)
 }
 
 -- Folder's descendant at Path ("Fire/Ult/Kick"), nil when it isn't there

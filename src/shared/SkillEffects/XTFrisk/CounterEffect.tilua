@@ -9,7 +9,7 @@ import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { BigParticles, Disc, SmallParticles } from "../../Effects/EffectParts"
 import { CloseScreen, FlashScreen, IsViewer, OpenScreen, PlayEncounter, PlayFlat, TakeCamera } from "../../Effects/Cutscene"
 import { LmbHitEffects } from "../../Effects/HitEffects"
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder } from "../../Common/Folders"
 import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 import { GetTarget } from "../../Camera/Camera"
@@ -363,7 +363,7 @@ function PlayViewer(Now: () => number, Origin: CFrame, Void: CFrame, Scale: numb
         task.delay(Time, () => StopShake(Made, 0.2))
     }
     const PlayOwn = (Path: string) => {
-        const Found = FindPath(FindClassFolder("Sounds", "XTFrisk", Phase), Path)
+        const Found = FindClassAsset("Sounds", "XTFrisk", Phase, Path)
         if(Found and Found:IsA("Sound")) PlayFlat(Found)
     }
 

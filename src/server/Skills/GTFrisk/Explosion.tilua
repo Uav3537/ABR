@@ -3,7 +3,6 @@ import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
 import { ABOVE, BELOW, ExplosionRootAt, GTFriskExplosionTimes as Times, HIT_INTERVAL, JUMP_FORWARD, JUMP_UP, RADIUS, SWORD_AHEAD, SWORD_RIGHT, TICKS } from "../../../shared/SkillEffects/GTFrisk/ExplosionTimeline"
 import { KNOCKBACK_SAMPLE_TIME } from "../../../shared/Knockback/KnockbackPath"
 import { MapParams } from "../../../shared/Common/Folders"
-import { CommonFolder, FindPath } from "../../../shared/Common/AssetFolders"
 import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
 import { Damage } from "../../Combat/Damage"
 import { CancelKnockback, FootDepth, IsKnockedBack, Knockback, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
@@ -32,7 +31,8 @@ import { Flat } from "../../../shared/Common/Math"
 -- End to Recover it kneels there, stunned, and can be hit. Everyone else sees only what is in the
 -- world: the jump, the dive, the cracks and the explosion. Its Ult and cooldown are its Config's.
 -- An original skill: its shape is the user's (2026-12-09); the radius, the times between its
--- parts and the knockback are placeholders, its sounds the common ones until it has its own
+-- parts and the knockback are placeholders. Its sounds (Assets.Sounds.Classes.GTFrisk.Default.
+-- Determination.Explosion*) are each its own: one Studio doesn't have is not heard
 
 const RunService = game:GetService("RunService")
 
@@ -56,13 +56,6 @@ const CEILING_GAP = 4
 const MIN_UP = 8
 -- How far above where it stood the ground it lands on is looked for from
 const GROUND_LIFT = 20
-
--- Sound Name of the Determination page (phase Phase), else the common one at Fallback
--- (Assets.Sounds.Common), if any
-function ExplosionSound(Phase: number, Name: string, Fallback: string): Sound | nil {
-    const Found = GTFriskSound(Phase, "Determination", Name) ?? FindPath(CommonFolder("Sounds"), Fallback)
-    return Found and Found:IsA("Sound") ? Found : nil
-}
 
 -- Everyone it can hit within RADIUS of Center across the ground, from BELOW under it to ABOVE over it
 function FindCaught(Character: Model, Center: Vector3): Model[] {
@@ -177,8 +170,8 @@ export function Explosion(Context: SkillContext) {
         }
         return not Gone()
     }
-    const Sound = (Name: string, Fallback: string, At: Vector3 | BasePart) => {
-        const Template = ExplosionSound(Phase, Name, Fallback)
+    const Sound = (Name: string, At: Vector3 | BasePart) => {
+        const Template = GTFriskSound(Phase, "Determination", Name)
         if(Template) PlaySound(Template, At)
     }
     const LetGo = () => {
@@ -199,28 +192,28 @@ export function Explosion(Context: SkillContext) {
     let Completed = false
     const Result = pcall(() => {
         if(not WaitFor(Times.Takeoff)) return
-        Sound("ExplosionJump", "Knockback", Root)
+        Sound("ExplosionJump", Root)
         if(not WaitFor(Times.Dive)) return
-        Sound("ExplosionDive", "BlackFlash/SFX", Root)
+        Sound("ExplosionDive", Root)
         if(not WaitFor(Times.Impact)) return
         Root.CFrame = CFrame.new(Land) * Rotation
-        Sound("ExplosionImpact", "GroundHit2", Center)
-        Sound("ExplosionCrack", "Earthcrumble", Center)
+        Sound("ExplosionImpact", Center)
+        Sound("ExplosionCrack", Center)
         if(not WaitFor(Times.Impact + 0.25)) return
-        Sound("ExplosionCharge", "BlackFlash/Charge", Center)
+        Sound("ExplosionCharge", Center)
 
         -- It explodes: a hit every HIT_INTERVAL, then the last blast
         if(not WaitFor(Times.Explode)) return
-        Sound("ExplosionBlast", "BlackFlash/Unleash", Center)
-        Sound("ExplosionRumble", "BlackFlash/Thunder", Center)
+        Sound("ExplosionBlast", Center)
+        Sound("ExplosionRumble", Center)
         for(i = 0, TICKS - 1) {
             if(not WaitFor(Times.Explode + i * HIT_INTERVAL)) return
-            if(i > 0 and i % 4 == 0) Sound("ExplosionPulse", "GroundHit", Center)
+            if(i > 0 and i % 4 == 0) Sound("ExplosionPulse", Center)
             Blast(Character, Center, TICK, false, i % 2 == 0, Facing)
         }
         if(not WaitFor(Times.Final)) return
-        Sound("ExplosionFinal", "BlackFlash/Unleash", Center)
-        Sound("ExplosionFinalImpact", "GroundHit2", Center)
+        Sound("ExplosionFinal", Center)
+        Sound("ExplosionFinalImpact", Center)
         Blast(Character, Center, FINAL, true, true, Facing)
 
         -- The cutscene over, it kneels there stunned until Recover, and can be hit: hit, that hit's

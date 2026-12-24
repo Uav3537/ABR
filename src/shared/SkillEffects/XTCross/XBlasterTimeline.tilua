@@ -25,7 +25,7 @@ export const XBlasterTimeline = {
     MaxLength: 500,
     Width: 27.5,
     -- The mouth opens as it is about to fire (its own animations, Assets.Animations.Classes.XTCross.
-    -- Default.Phase1.Normal's XBlasterOpen, then XBlasterHold looped), OpenBefore ahead of it and held
+    -- Default.Normal's XBlasterOpen, then XBlasterHold looped), OpenBefore ahead of it and held
     -- OpenTime; XBlasterClose plays as the beam ends
     OpenBefore: 0.132,
     OpenTime: 0.25,

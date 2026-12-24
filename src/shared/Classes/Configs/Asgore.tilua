@@ -14,7 +14,6 @@ import { SOULS } from "../../SkillEffects/Asgore/UltTimeline"
 const Animations = ClassFolder("Animations", "Asgore")
 const Sounds = ClassFolder("Sounds", "Asgore")
 
--- Asgore's own Hitbox folder, if Studio has one yet
 const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("Asgore")
 
 const Lmbs = Animations:WaitForChild("Lmbs")

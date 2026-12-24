@@ -3,7 +3,7 @@ import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { IsViewer, TakeCamera } from "../../Effects/Cutscene"
 import { Blunt } from "../../Effects/HitEffects"
 import { SayOver } from "../../Effects/Speech"
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder } from "../../Common/Folders"
 import { GetConfig } from "../../Classes/ClassConfig"
 import { BASE_FOV } from "../../Camera/Fov"
@@ -72,7 +72,7 @@ export function PlayXTFriskReset(Id: number, StartedAt: number, CasterName: stri
 
     Rig = MakeRig(Origin * CFrame.new(CAMERA_RIG_AT * Size) * CFrame.Angles(0, CAMERA_RIG_TURN, 0), Size)
     const Head = Rig?:FindFirstChild("Head") as BasePart | nil
-    const Anim = FindPath(FindClassFolder("Animations", "XTFrisk", Phase), "Normal/ResetCamera")
+    const Anim = FindClassAsset("Animations", "XTFrisk", Phase, "Normal/ResetCamera")
     const Animator = Rig?:FindFirstChildOfClass("Humanoid")?:FindFirstChildOfClass("Animator")
     let Track: AnimationTrack | nil = nil
     if(Anim and Anim:IsA("Animation") and Animator) {

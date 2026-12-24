@@ -1,0 +1,11 @@
+import { PlayBlaster } from "./BlasterEffect"
+import { TIMES } from "./Blasters1Timeline"
+
+-- The blaster of SSChara's Blasters1 as each client sees it, from what the server sends once, at the press
+-- (server/Skills/SSChara/Blasters1). Nothing calls it off: she hit, it fires all the same and only its hit,
+-- the server's, does nothing
+
+-- StartedAt: the server's time she pressed. From and Place: where it comes out, and ends up
+export function PlayBlasters1(StartedAt: number, From: CFrame, Place: CFrame) {
+    PlayBlaster(StartedAt, From, Place, TIMES)
+}

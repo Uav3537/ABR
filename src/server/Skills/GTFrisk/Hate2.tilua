@@ -29,7 +29,7 @@ import { Flat } from "../../../shared/Common/Math"
 -- and the caster is let go then. Hit while it throws, the caster lets go of it all; a sword
 -- already thrown flies on. Cooldown and Mana are its Config's. An original skill, not the
 -- original game's: by the user (2026-12-09); the summon's sound is theirs to add
--- (Assets.Sounds.Classes.GTFrisk.Default.Phase2.Hate.Hate2Summon)
+-- (Assets.Sounds.Classes.GTFrisk.Default.Hate.Hate2Summon)
 
 -- From the press: the sword leaves the hand (the animation's THROW_AT)
 const THROW_AT = 0.5

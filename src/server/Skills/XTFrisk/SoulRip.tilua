@@ -1,10 +1,10 @@
 import type { SkillContext } from "../Skills"
 import type { KnockbackInfo } from "../../../shared/Classes/Stats"
-import { KICK_DISTANCE, XTFriskSoulRipTimes as Times } from "../../../shared/SkillEffects/XTFrisk/SoulRipTimeline"
+import { XTFriskSoulRipTimes as Times } from "../../../shared/SkillEffects/XTFrisk/SoulRipTimeline"
 import { FlatUnit } from "../../../shared/Common/Math"
 import { IsBlocking } from "../../Combat/Block"
 import { HoldInvulnerable, IsInvulnerable } from "../../Combat/Invulnerable"
-import { CancelKnockback, FootDepth, IsKnockedBack, Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { CancelKnockback, IsKnockedBack, Knockback, PlayHurtSound } from "../../Combat/Knockback"
 import { AddTag } from "../../Combat/PvP"
 import { HoldStun } from "../../Combat/Stun"
 import { Warn } from "../../Combat/Warn"
@@ -23,10 +23,10 @@ import { XTFriskAnimation } from "./Animations"
 -- Config's TargetRange) is warned for WARN_TIME, and judged only as that ends: blocking or
 -- invulnerable, it just fails, the Mana and the cooldown taken. If not, the cutscene, on SkillEffects/
 -- XTFrisk/SoulRipTimeline's clock, shown by each client (SoulRipEffect) with R15 stand-ins, the two
--- alone in Counter's black ball: its soul torn out of its chest, thrown down and stamped on. The kick
--- lands (weakened then: no damage, but its Attack and Defense are down WEAKEN_AMOUNT (shown stats) for
--- WEAKEN_TIME, server/Combat/Weaken), both frozen on it for the timeline's hit stop; at Launch they are
--- back where he was, and it is sent off the way he faces
+-- alone in Counter's black ball: its soul torn out of its chest, thrown down and stamped on. As the
+-- soul gives it is weakened (no damage, but its Attack and Defense are down WEAKEN_AMOUNT (shown
+-- stats) for WEAKEN_TIME, server/Combat/Weaken); at Launch they are back where each was, and it is
+-- sent off from there toward him (the user's, 2026-12-24)
 
 const RunService = game:GetService("RunService")
 
@@ -62,7 +62,7 @@ function PlayScene(Player: Player, Character: Model, Target: Model, Phase: numbe
     const CasterGone = () => Player.Parent == nil or Character.Parent == nil or IsDead(Character) or (not Struck and Hold.Scene.Left())
     const TargetGone = () => Target.Parent == nil or TargetRoot.Parent == nil or IsDead(Target)
     const Result = pcall(() => {
-        -- From where he stands, facing the target: the way the kick sends it
+        -- From where he stands, facing the target
         const From = CasterRoot.Position
         const Look = FlatUnit(CasterRoot.CFrame.LookVector, Vector3.new(0, 0, -1))
         const Forward = FlatUnit(TargetRoot.Position - From, Look)
@@ -81,18 +81,16 @@ function PlayScene(Player: Player, Character: Model, Target: Model, Phase: numbe
         FireAll("XTFriskSoulRip", Id, StartedAt, Player.Name, Target.Name,
             StandIn ? StandIn.Name : "", StandIn ? RootHeight(StandIn) : 0, Scale,
             TargetStandIn ? TargetStandIn.Name : "", TargetStandIn ? RootHeight(TargetStandIn) : 0, TargetScale,
-            Origin, PickVoid(Ground), Phase)
+            Origin, PickVoid(Ground), TargetRoot.Position, Phase)
         if(StandIn) ShowCharacter = HideCharacter(Character)
         if(TargetStandIn) ShowTarget = HideCharacter(Target)
 
-        -- Both where they are once it is over: him facing the way he kicks, the target before him
+        -- Both stay where they are, only turned to each other
         CasterRoot.CFrame = OpenTeleportGoal(Character, CasterRoot, CFrame.lookAt(From, From + Forward))
-        const Spot = Ground + Forward * KICK_DISTANCE * Scale
-        const SpotFloor = GroundHeight(Spot) ?? Floor
-        const Place = Vector3.new(Spot.X, SpotFloor + FootDepth(Target, TargetRoot), Spot.Z)
-        TargetRoot.CFrame = OpenTeleportGoal(Target, TargetRoot, CFrame.lookAt(Place, Place - Forward))
+        const Place = TargetRoot.Position
+        TargetRoot.CFrame = CFrame.lookAt(Place, Place - Forward)
 
-        -- Waits until time At: false if either went meanwhile (the target only matters until the kick)
+        -- Waits until time At: false if either went meanwhile (the target only matters until its soul gives)
         const WaitFor = (At: number): boolean => {
             while(workspace:GetServerTimeNow() - StartedAt < At) {
                 if(CasterGone() or (not Struck and TargetGone())) return false
@@ -101,8 +99,8 @@ function PlayScene(Player: Player, Character: Model, Target: Model, Phase: numbe
             return not CasterGone() and (Struck or not TargetGone())
         }
 
-        -- The kick lands: weakened at once, but both held, frozen on it, until Launch
-        if(not WaitFor(Times.Kick)) return
+        -- Its soul gives: weakened at once, but both held until Launch
+        if(not WaitFor(Times.Shatter)) return
         Struck = true
         -- No damage, but the two are in combat as from a hit
         AddTag(Character, Target, 0.01)
@@ -113,12 +111,12 @@ function PlayScene(Player: Player, Character: Model, Target: Model, Phase: numbe
         ShowTarget?.()
         ShowTarget = nil
 
-        -- Let go of and sent off, unless it went during the hit stop
+        -- Let go of and sent off toward him, unless it went meanwhile
         if(not WaitFor(Times.Launch)) return
         Hold.Release()
         Held.Release()
         if(not TargetGone()) {
-            const Way = Forward + Vector3.yAxis * THROW_UP
+            const Way = -Forward + Vector3.yAxis * THROW_UP
             Knockback(Target, Way.X, Way.Y, Way.Z, THROW)
         }
 

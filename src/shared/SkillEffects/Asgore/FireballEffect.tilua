@@ -9,12 +9,10 @@ import { AssetModels } from "../../Common/AssetFolders"
 
 const RunService = game:GetService("RunService")
 
--- Assets.Models.Asgore.Fireball (the original's Fireball2), or, until Studio has it,
--- Assets.Models.Effects.Fireball. With neither, none is drawn (its hits are the server's all
--- the same)
+-- Assets.Models.Asgore.Fireball (the original's Fireball2). Without it none is drawn (its hits are
+-- the server's all the same)
 function GetTemplate(): PVInstance | nil {
-    const Models: Instance = AssetModels
-    const Found = Models:FindFirstChild("Asgore")?:FindFirstChild("Fireball") ?? Models:FindFirstChild("Effects")?:FindFirstChild("Fireball")
+    const Found = AssetModels:FindFirstChild("Asgore")?:FindFirstChild("Fireball")
     if(Found and Found:IsA("PVInstance")) return Found
     return nil
 }

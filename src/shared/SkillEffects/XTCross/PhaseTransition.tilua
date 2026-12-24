@@ -6,7 +6,7 @@ import { CloseScreen, FlashScreen, OpenScreen, TakeCamera } from "../../Effects/
 import type { CutsceneScreen } from "../../Effects/Cutscene"
 import { ShakeNear, Tween } from "../../Effects/EffectParts"
 import { SayOver } from "../../Effects/Speech"
-import { AssetModels, FindClassFolder } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder, MapParams } from "../../Common/Folders"
 import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
@@ -166,10 +166,9 @@ export function PlayPhaseTransition(Character: Model, StartedAt: number) {
     const Viewer = Character == Players.LocalPlayer.Character
     const Now = () => workspace:GetServerTimeNow() - StartedAt
     const Place = (Offset: CFrame) => Start * CFrame.new(Offset.Position * Scale) * Offset.Rotation
-    const Sounds = FindClassFolder("Sounds", "XTCross", 2)
     const Rng = Random.new()
 
-    const Blip = Sounds?:FindFirstChild("Knives")?:FindFirstChild("Say") as Sound | nil
+    const Blip = FindClassAsset("Sounds", "XTCross", 2, "Knives/Say") as Sound | nil
 
     let Ended = false
     let Waved = false
@@ -184,7 +183,7 @@ export function PlayPhaseTransition(Character: Model, StartedAt: number) {
     const Hidden: BillboardGui[] = []
 
     const Hear = (Name: string) => {
-        const Sound = Sounds?:FindFirstChild(Name)
+        const Sound = FindClassAsset("Sounds", "XTCross", 2, Name)
         if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Root)
     }
     const DropHearts = () => {

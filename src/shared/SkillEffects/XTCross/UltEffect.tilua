@@ -1,4 +1,4 @@
-import { CastFrame, CasterSeen, CasterUlt, SEAT, SEAT_HEIGHT, SEAT_LEAN, TargetUlt, XTCrossUltCast as Cast, XTCrossUltTimes as Times } from "./UltTimeline"
+import { CastFrame, CasterSeen, CasterUlt, PAST, SEAT, SEAT_SWORD_SCALE, SeatSword, TargetUlt, XTCrossUltCast as Cast, XTCrossUltTimes as Times } from "./UltTimeline"
 import type { RewriteFrame } from "../XTFrisk/RewriteTimeline"
 import { Drive, DropActor, Glitch, NewActor, Ring, Sparks, SpeedLines, Sphere } from "../XTFrisk/RewriteEffect"
 import { WideFov } from "../GTGaster/CounterEffect"
@@ -7,7 +7,7 @@ import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { InRange, Tween } from "../../Effects/EffectParts"
 import { CloseScreen, FlashScreen, IsViewer, OpenScreen, SetBlack, TakeCamera } from "../../Effects/Cutscene"
 import type { CutsceneScreen } from "../../Effects/Cutscene"
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder, RuntimeFolders } from "../../Common/Folders"
 import { Clamp01, EaseOut, Lerp, Smooth, Flat } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
@@ -358,8 +358,8 @@ function Cracks(At: Vector3, Long: number, Hold: number) {
     }
 }
 
--- The greatsword stood in the ground for him to sit on, its flat to the front
-function StandSword(Origin: CFrame, Scale: number): Model | nil {
+-- The greatsword he drives into the ground and sits on, put where SeatSword has it each frame
+function MakeSeatSword(At: CFrame): Model | nil {
     const Template = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("Knife")
     if(not Template or not Template:IsA("Model")) return nil
     const Model = Template:Clone()
@@ -377,10 +377,8 @@ function StandSword(Origin: CFrame, Scale: number): Model | nil {
         Item.CanQuery = false
         Item.CanTouch = false
     }
-    -- The handle's end, from Main: the blade lies along Main's -Z, under it
-    const End = Vector3.new(0, -1.58, 0.6)
-    const Top = Origin * CFrame.new((SEAT + Vector3.new(0, SEAT_HEIGHT, 0)) * Scale)
-    Main.CFrame = Top * CFrame.Angles(math.rad(SEAT_LEAN - 90), 0, 0) * CFrame.Angles(0, 0, math.pi / 2) * CFrame.new(-End)
+    Model:ScaleTo(SEAT_SWORD_SCALE)
+    Main.CFrame = At
     Model.Parent = EffectsFolder
     return Model
 }
@@ -466,7 +464,7 @@ function MakeStage(Origin: CFrame, Scale: number, Mine: (Model | nil)[]): Stage 
     const Made: Instance[] = []
     const Radius = STAGE_RADIUS * Scale
     const Middle = Origin * (STAGE_MIDDLE * Scale)
-    const Void = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("Void")?:Clone()
+    const Void = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("Void")?:Clone()
     if(Void and Void:IsA("BasePart")) {
         Void.Anchored = true
         Void.CanCollide = false
@@ -650,7 +648,7 @@ export function PlayXTCrossUlt(Id: number, StartedAt: number, CasterName: string
     OnCancel(Id, Finish)
 
     const Play = (Path: string, Speed?: number) => {
-        const Found = FindPath(FindClassFolder("Sounds", "XTCross", Phase), Path)
+        const Found = FindClassAsset("Sounds", "XTCross", Phase, Path)
         if(Found and Found:IsA("Sound")) PlaySound(Found, Under(), 0, Speed)
     }
 
@@ -660,8 +658,15 @@ export function PlayXTCrossUlt(Id: number, StartedAt: number, CasterName: string
             Play("Knives/KnifeSlashSnap", 0.9)
             Play("Lmb", 0.7)
         } },
+        { At: Times.Through, Do: () => {
+            -- Out of their back, along the way he goes
+            const At = Middle()
+            CutLight(At, Forward, 13 * TS, 0.16 * TS, 0.06)
+            Ring(At + Forward * 1.2 * TS, Forward, 0.5 * TS, 9 * TS, 0.5 * TS, 0.28, WHITE, 0.3)
+            Sparks(At, Forward, 14, WHITE, TS)
+        } },
         { At: Times.Passed, Do: () => {
-            const At = Origin * (Vector3.new(7, 0, -11.2) * Scale)
+            const At = Origin * (Flat(PAST) * Scale)
             Ring(At, Vector3.yAxis, 2 * Scale, 15 * Scale, 0.6 * Scale, 0.4, DUST, 0.35)
             Sparks(At, Forward + Vector3.yAxis * 0.4, 14, DUST, Scale)
         } },
@@ -669,7 +674,7 @@ export function PlayXTCrossUlt(Id: number, StartedAt: number, CasterName: string
             Play("Knives/LmbHit", 0.85)
             Play("Knives/KnifeImpale")
             const At = Middle()
-            CutLight(At, Side + Vector3.yAxis * 0.42, 16 * TS, 0.5 * TS, 0.24)
+            CutLight(At, Forward + Vector3.yAxis * 0.42, 16 * TS, 0.5 * TS, 0.24)
             Ring(At, Forward, 1 * TS, 14 * TS, 0.7 * TS, 0.35, WHITE, 0.2)
             Sparks(At, -Forward, 26, RED, 1.3 * TS)
             Sparks(At, Side, 12, WHITE, 1.2 * TS)
@@ -713,9 +718,8 @@ export function PlayXTCrossUlt(Id: number, StartedAt: number, CasterName: string
             Ring(At, Forward, 2 * TS, 26 * TS, 1 * TS, 0.4, RED, 0.1)
             Sparks(At, nil, 30, RED, 1.5 * TS)
         } },
-        { At: Times.Plant, Do: () => {
-            Play("Knives/KnifeImpale", 0.9)
-            const Made = StandSword(Origin, Scale)
+        { At: Times.Fallen, Do: () => {
+            const Made = MakeSeatSword(Origin * SeatSword(Now(), Scale))
             Stood = Made
             if(Made) {
                 if(Viewer) RimLight(Made)
@@ -727,8 +731,12 @@ export function PlayXTCrossUlt(Id: number, StartedAt: number, CasterName: string
                     }
                 }
             }
-            const At = Origin * (SEAT * Scale)
-            Cracks(At, 3.6 * Scale, 1.6)
+        } },
+        { At: Times.Plant, Do: () => {
+            Play("Knives/KnifeImpale", 0.9)
+            -- Where its point goes in, on his left
+            const At = Origin * ((SEAT + V(-3.8, 0, 0.2)) * Scale)
+            Cracks(At, 2.6 * Scale, 1)
             Ring(At, Vector3.yAxis, 1 * Scale, 17 * Scale, 0.8 * Scale, 0.4, WHITE, 0.25)
             Sparks(At, Vector3.yAxis, 14, DUST, Scale)
         } },
@@ -748,7 +756,7 @@ export function PlayXTCrossUlt(Id: number, StartedAt: number, CasterName: string
         while(Next <= Moments.length and Cut >= Moments[Next].At) {
             const Moment = Moments[Next]
             Next += 1
-            if(Cut - Moment.At < LATE or Moment.At == Times.Plant) Moment.Do()
+            if(Cut - Moment.At < LATE or Moment.At == Times.Fallen) Moment.Do()
         }
         if(Caster) SetLocalHidden(Caster, CasterActor.Item.Model ? 1 : 0)
         if(Target) SetLocalHidden(Target, TargetActor.Item.Model ? 1 : 0)
@@ -758,6 +766,9 @@ export function PlayXTCrossUlt(Id: number, StartedAt: number, CasterName: string
         const Shaken = Since > 0 and Cut < Times.Rip ? 0.18 * (1 - Clamp01(Since / 0.45)) : 0
         const Jitter = (Amount: number, Seed: number): CFrame =>
             CFrame.new(math.sin(Cut * 97 + Seed) * Amount, math.cos(Cut * 83 + Seed) * Amount * 0.5, math.sin(Cut * 71 + Seed) * Amount * 0.4)
+
+        const SeatMain = Stood?:FindFirstChild("Main")
+        if(SeatMain and SeatMain:IsA("BasePart")) SeatMain.CFrame = Origin * SeatSword(Cut, Scale)
 
         const His = CasterUlt(Cut)
         if(CasterSeen(Cut)) Drive(CasterActor, His, Jitter(Cut > Times.Slam ? Shaken * 0.4 * Scale : 0, 1.7) * Place(His, CasterHeight), Scale)
@@ -858,10 +869,10 @@ function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, TargetHeig
             if(Made) return Made
         }
         if(Cut < Times.Vanish + 0.15) {
-            -- On them, from the side he comes from; he goes by the lens and is past them before it is seen
+            -- From beside the line he takes: in at the left, through them, out on the right
             const Drift = Clamp01((Cut - Times.Facing) / (Times.Vanish - Times.Facing))
             const Hit = Punch(Cut - Times.Slash, 0.2)
-            return [Look(V(-1.5 + 0.3 * Drift, 1.7, 4.2 - 0.9 * Drift), V(1.5 - 0.7 * Hit, 2.6 + 0.6 * Hit, -4.8), 3 + 5 * Hit), WideFov(50 - 6 * Hit)]
+            return [Look(V(9.6 - 0.5 * Drift, 1.7, 1.6 - 0.4 * Drift), V(0, 2.6 + 0.4 * Hit, -6.8 + 0.8 * Hit), 3 + 4 * Hit), WideFov(50 - 5 * Hit)]
         }
         if(Cut < Times.Slam) {
             -- From the ground beyond them: their face as they look round, then up over them at him
@@ -880,7 +891,7 @@ function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, TargetHeig
         if(Cut < Times.Face) {
             const Alpha = Clamp01((Cut - Times.Fallen) / (Times.Face - Times.Fallen))
             const Hit = Punch(Cut - Times.Plant, 0.1)
-            return [Look(SEAT + V(4.4 - 0.8 * Alpha, 0.8, -8), SEAT + V(0.2, 2.5, 1), 4), WideFov(54 - 6 * Hit)]
+            return [Look(SEAT + V(-1.6, 1.6, -8.8 + 0.6 * Alpha), SEAT + V(-1.3, 2.7 - 0.2 * Alpha, 0), 3), WideFov(52 - 6 * Hit)]
         }
         -- His face on the left, room for his words on the right
         const Alpha = Smooth((Cut - Times.Face) / (Times.Blink - Times.Face))

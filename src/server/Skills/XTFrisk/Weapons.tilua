@@ -11,32 +11,35 @@ const KNIVES: { Name: string, Arm: string }[] = [
     { Name: "RKnife", Arm: "Right Arm" },
 ]
 
--- Puts both knives in Character, jointed to its arms, once. Until Studio has the models, it
--- holds none
+-- Puts a clone of Template in Character as Name, jointed to its ArmName, once. Nothing until Studio has
+-- the model. SSChara's knife too (server/Skills/SSChara/Weapons)
+export function AttachKnife(Character: Model, Template: Instance | nil, Name: string, ArmName: string) {
+    if(Character:FindFirstChild(Name)) return
+    const Arm = Character:FindFirstChild(ArmName)
+    if(not Template or not Template:IsA("Model") or not Arm or not Arm:IsA("BasePart")) return
+    const Knife = Template:Clone()
+    const Joint = Knife:FindFirstChild("AttachKnife")
+    if(not Joint or not Joint:IsA("Motor6D") or not Joint.Part1) {
+        Knife:Destroy()
+        return
+    }
+    for(const [_, Part] of ipairs(Knife:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = false
+        Part.Massless = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+    }
+    Knife.Name = Name
+    Knife:PivotTo(Arm.CFrame)
+    Joint.Part0 = Arm
+    Knife.Parent = Character
+}
+
+-- Puts both knives in Character
 export function AttachKnives(Character: Model) {
     const Folder = AssetModels:FindFirstChild("XTFrisk")
     if(not Folder) return
-    for(const [_, Each] of ipairs(KNIVES)) {
-        if(Character:FindFirstChild(Each.Name)) continue
-        const Template = Folder:FindFirstChild(Each.Name)
-        const Arm = Character:FindFirstChild(Each.Arm)
-        if(not Template or not Template:IsA("Model") or not Arm or not Arm:IsA("BasePart")) continue
-        const Knife = Template:Clone()
-        const Joint = Knife:FindFirstChild("AttachKnife")
-        if(not Joint or not Joint:IsA("Motor6D") or not Joint.Part1) {
-            Knife:Destroy()
-            continue
-        }
-        for(const [_, Part] of ipairs(Knife:GetDescendants())) {
-            if(not Part:IsA("BasePart")) continue
-            Part.Anchored = false
-            Part.Massless = true
-            Part.CanCollide = false
-            Part.CanQuery = false
-            Part.CanTouch = false
-        }
-        Knife:PivotTo(Arm.CFrame)
-        Joint.Part0 = Arm
-        Knife.Parent = Character
-    }
+    for(const [_, Each] of ipairs(KNIVES)) AttachKnife(Character, Folder:FindFirstChild(Each.Name), Each.Name, Each.Arm)
 }

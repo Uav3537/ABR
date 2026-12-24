@@ -249,6 +249,8 @@ export type ClassConfig = {
         -- Each swing, and each hit it lands (played on who is hit)
         Lmb: Sound,
         LmbHit: Sound,
+        -- A swing's own sound by its number in its combo (from 1), in place of Lmb (SwingSound)
+        Lmbs?: { [Swing: number]: Sound },
         -- A hit's own sound by the swing's number in its combo (from 1), in place of LmbHit
         LmbHits?: { [Swing: number]: Sound },
         -- Left out for a class with no dash sound, or no teleport
@@ -373,6 +375,12 @@ export type ClassConfig = {
         SetDown?: number,
         Refill?: boolean
     }
+}
+
+-- What Config's swing Swing sounds like
+export function SwingSound(Config: ClassConfig, Swing: number): Sound {
+    const Own = Config.Sounds.Lmbs
+    return (Own ? Own[Swing] : nil) ?? Config.Sounds.Lmb
 }
 
 -- A class's Config: one ClassConfig for a class with a single phase, or one per phase in order,

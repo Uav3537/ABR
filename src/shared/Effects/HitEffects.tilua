@@ -1,4 +1,4 @@
-import { BigCircleParticles, BigParticles, CircleParticles, CurveParticles, Disc, Overlay, ShakeNear, SmallParticles } from "./EffectParts"
+import { BigCircleParticles, BigParticles, CircleParticles, CurveParticles, Disc, Overlay, ShakeNear, SlashParticle, SmallParticles } from "./EffectParts"
 import { PlaySound } from "./Effects"
 import { CommonFolder } from "../Common/AssetFolders"
 
@@ -69,6 +69,24 @@ export function Knife(Character: Model) {
     Shake(Character)
 }
 
+-- HitEffectLibrary.Knife2: Knife's with twice the blades (SSChara's swings). Its KnifeSlashHit is the
+-- class's hit sound
+export function Knife2(Character: Model) {
+    SmallParticles(Character, 5, RED)
+    CurveParticles(Character, 10, RED)
+    BigCircleParticles(Character, 1, RED)
+    Shake(Character)
+}
+
+-- HitEffectLibrary.KnifeSSC, each cut of SSChara's Slashes: red blades, a red ball swelling off, a long
+-- red streak through them, and a shake
+export function KnifeSSC(Character: Model) {
+    CurveParticles(Character, 5, RED)
+    BigCircleParticles(Character, 1, RED)
+    SlashParticle(Character, RED)
+    Shake(Character)
+}
+
 -- HitEffectLibrary.Color: streaks and balls of the colour, and a shake (X-Event's Knives swing sends it red)
 export function ColorHit(Character: Model, Color: Color3) {
     SmallParticles(Character, 8, Color)
@@ -89,14 +107,15 @@ export function XFriskHit(Character: Model, Red: boolean = false) {
 
 -- What a swing's hit can look like (ClassConfig's LmbHitEffect), as the effect the original's
 -- server sends for it by name (PremadeEffect). Only the look: the sound is the class's own
-export type LmbHitEffectType = "Punch" | "Blunt" | "Sword" | "XFrisk" | "XFriskRed" | "ColorRed"
+export type LmbHitEffectType = "Punch" | "Blunt" | "Sword" | "XFrisk" | "XFriskRed" | "ColorRed" | "Knife2"
 export const LmbHitEffects: { [Kind in LmbHitEffectType]: (Character: Model) => void } = {
     Punch: Punch,
     Blunt: (Character) => Blunt(Character, true),
     Sword: Sword,
     XFrisk: (Character) => XFriskHit(Character),
     XFriskRed: (Character) => XFriskHit(Character, true),
-    ColorRed: (Character) => ColorHit(Character, RED)
+    ColorRed: (Character) => ColorHit(Character, RED),
+    Knife2: Knife2
 }
 
 -- A red flash over who is hit (CreateOverlay "F", 0.15 s at 0.75), as some skills' hits have it

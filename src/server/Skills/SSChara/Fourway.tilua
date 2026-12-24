@@ -1,0 +1,123 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { FindClassAsset, FindClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { FlownAt, KnifeAt, LIFETIME, SPEED, THROW_AT, WAYS } from "../../../shared/SkillEffects/SSChara/FourwayTimeline"
+import { Damage } from "../../Combat/Damage"
+import { PlayDodge, PlayHurtAnimation } from "../../Combat/Knockback"
+import { IsHitStunned, Stun } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { PlayAnimation } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+
+-- SSChara's Fourway (Knives page's second skill), as the original's, seen live 2026-12-25
+-- (observed/SSChara/Fourway): four knives come out round where she aimed as she pressed (the locked target,
+-- else the cursor), one on each side along the world's axes, and fly through it. They go through the map.
+-- Each is gone in the one it hits, or in their block, and goes on past one with Dodge left, who dodges where
+-- they stand. No stun nor knockback for anyone; one in a knockback is hit and flies on.
+-- The user's word on it: she hit, they fly all the same, but one that reaches someone while she is stunned by
+-- a hit goes through them and does nothing. Used 3 times before its cooldown (its Config's Uses)
+
+const RunService = game:GetService("RunService")
+
+const CASTER_STUN = 0.265
+-- They meet no farther from her root than this
+const RANGE = 125
+-- The original's own part, along the way it flies
+const KNIFE_SIZE = Vector3.new(0.75, 2.25, 11.5)
+-- Each 0.8571 on Defense 150 at her Attack 125
+const HIT: DamageInfo = { Damage: 6 / 7 * 150 / 125, KR: false, BreakBlock: false }
+
+type Knife = {
+    Id: number,
+    Way: Vector3,
+    -- Who it has met, each once: those it went past
+    Met: { [Model]: boolean },
+}
+
+function FindSound(Name: string): Sound | nil {
+    const Found = FindPath(FindClassFolder("Sounds", "SSChara"), `Knives/${Name}`)
+    return Found and Found:IsA("Sound") ? Found : nil
+}
+
+export function Fourway(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const StartedAt = workspace:GetServerTimeNow()
+    const Offset = Context.Aim - Root.Position
+    const Centre = Offset.Magnitude > RANGE ? Root.Position + Offset.Unit * RANGE : Context.Aim
+
+    Stun(Character, CASTER_STUN, true)
+    const Anim = FindClassAsset("Animations", "SSChara", Context.Phase, "Knives/Fourway")
+    if(Anim and Anim:IsA("Animation")) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    const SpawnSound = FindSound("FourwaySpawn")
+    if(SpawnSound) PlaySound(SpawnSound, Root)
+    const HitSound = FindSound("FourwayHit")
+
+    let Live: Knife[] = WAYS:map((Way) => ({ Id: NewEffectId(), Way: Way, Met: {} }))
+    FireAll("Fourway", Live:map((Each) => Each.Id), StartedAt, Centre)
+
+    -- Whether the knife ends in Victim
+    const Strike = (Knife: Knife, Victim: Model): boolean => {
+        Knife.Met[Victim] = true
+        if(IsHitStunned(Character)) return false
+        const Result = Damage(Character, Victim, HIT)
+        if(Result.Blocked) return true
+        if(Result.Dodged) {
+            PlayDodge(Victim, false)
+            return false
+        }
+        PlayHurtAnimation(Victim)
+        const VictimRoot = Victim:FindFirstChild("HumanoidRootPart")
+        if(HitSound and VictimRoot and VictimRoot:IsA("BasePart")) PlaySound(HitSound, VictimRoot)
+        FireAll("KnifeHit", Victim)
+        return true
+    }
+
+    -- Whether the knife ends in someone between Before and Now, how far along it was and is
+    const Fly = (Knife: Knife, Before: number, Now: number, Params: OverlapParams): boolean => {
+        -- An overlap over all it went through this step, not a cast: a cast passes who it starts in
+        const Box = KNIFE_SIZE + Vector3.new(0, 0, Now - Before)
+        const Near: { Victim: Model, Along: number }[] = []
+        const Seen: { [Model]: boolean } = {}
+        for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(KnifeAt(Centre, Knife.Way, (Before + Now) / 2), Box, Params))) {
+            const Victim = GetEntityOf(Part)
+            if(not Victim or Seen[Victim] or Knife.Met[Victim]) continue
+            Seen[Victim] = true
+            Near:push({ Victim: Victim, Along: (Victim:GetPivot().Position - Centre):Dot(Knife.Way) })
+        }
+        -- The one it meets first
+        table.sort(Near, (A, B) => A.Along < B.Along)
+        for(const Each of Near) {
+            if(Strike(Knife, Each.Victim)) return true
+        }
+        return false
+    }
+
+    let Flown = 0
+    while(Live.length > 0) {
+        RunService.Heartbeat:Wait()
+        -- Dead or gone, nothing of hers is left out
+        if(Character.Parent == nil or IsDead(Character)) {
+            for(const Each of Live) CancelEffect(Each.Id)
+            return
+        }
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        if(Time < THROW_AT) continue
+        const Before = Flown
+        const Now = FlownAt(Time)
+        Flown = Now
+        const Params = OverlapParams.new()
+        Params.FilterType = Enum.RaycastFilterType.Include
+        Params.FilterDescendantsInstances = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner))
+        Live = Live:filter((Each) => {
+            if(not Fly(Each, Before, Now, Params)) return true
+            CancelEffect(Each.Id)
+            return false
+        })
+        if(Now >= SPEED * LIFETIME) return
+    }
+}

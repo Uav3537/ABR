@@ -14,7 +14,7 @@ import { HoldFacing, KeepFacing, StopPush } from "../shared/Knockback/Knockback"
 import { IsMobile, MobileControls, StartMobileControls } from "../shared/Classes/MobileControls"
 import { IsSoulKey, OpenSoulChoice, SoulPicked } from "../shared/UIs/SoulChoice"
 import { PlayMeleeSlash } from "../shared/SkillEffects/Common/SlashEffect"
-import { BLOCK_GAP, BLOCK_ATTACK_GAP, LUNGE_DISTANCE, GetConfig } from "../shared/Classes/ClassConfig"
+import { BLOCK_GAP, BLOCK_ATTACK_GAP, LUNGE_DISTANCE, GetConfig, SwingSound } from "../shared/Classes/ClassConfig"
 import type { ActionType, ClassAnims, ClassConfig, DashDirectionType, SkillConfig, SkillKeyType } from "../shared/Classes/ClassConfig"
 
 -- This client's control of its own character: input, movement, swings, blocks and skills, sent
@@ -546,7 +546,7 @@ export function Runtime(Send: ServerSend, Pro: Instance) {
         if(MeleeAnimator and SwingTrack) PlayOver(MeleeAnimator, SwingTrack, MELEE_FADE_TIME)
 
         const Character = CurrentHumanoid.Parent as Model
-        PlaySound(Config.Sounds.Lmb, Character)
+        PlaySound(SwingSound(Config, Combo), Character)
         PlayMeleeSlash(Character, (Config as ClassConfig).MeleeSlashes, Combo)
         Send("Swing")
         -- Hit here, on this client, Delay into the swing, and told to the server. Not if the character went, died or started blocking in the meantime
@@ -1292,7 +1292,7 @@ export function Runtime(Send: ServerSend, Pro: Instance) {
             return
         }
 
-        const CanHint = UserInputService.MouseEnabled and GetTarget() == nil
+        const CanHint = UserInputService.MouseEnabled and GetTarget() == nil and not IsCameraSuspended()
         ShowHint(CanHint and GetMouseTarget(Player) or nil)
 
         -- A swallowed key let go while its release was missed (the window lost focus) is free
@@ -1324,7 +1324,8 @@ export function Runtime(Send: ServerSend, Pro: Instance) {
         -- controls), standing where it is. Not while the server has it (a knockback, a
         -- cutscene): that turns it as it moves it
         const Body = CurrentHumanoid.Parent as Model
-        const BodyRoot = Body:WaitForChild("HumanoidRootPart", 0.5) as BasePart | nil
+        -- Not WaitForChild: this must not yield, or CurrentHumanoid can be gone by the time it goes on
+        const BodyRoot = Body:FindFirstChild("HumanoidRootPart") as BasePart | nil
         const HoldTurn = State ~= nil and (State.Stats.HitStunned or os.clock() < PushedUntil)
             and not State.Stats.Knockbacked and not State.Stats.Cutscene
             and BodyRoot ~= nil and not BodyRoot.Anchored

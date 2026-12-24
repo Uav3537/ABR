@@ -1,0 +1,133 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { FindClassAsset } from "../../../shared/Common/AssetFolders"
+import { Flat } from "../../../shared/Common/Math"
+import { BLASTERS, BlasterAt, FIRE_AT } from "../../../shared/SkillEffects/SSChara/MirrorTimeline"
+import { LowerBlock } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { FindInBall, FlatFacing, HoldBefore } from "../XTFrisk/Catch"
+import { InBeam, StrikeInBeam } from "./BlasterBeam"
+
+-- SSChara's Mirror (Knives page's third skill), as the original's, seen live 2026-12-25
+-- (observed/SSChara/Mirror, Mirror_Capture, Mirror_Reset). At HIT_AT she gets hold of one in the ball before
+-- her, past a block, and drives them into the ground, where they are left lying; missed, nothing more comes.
+-- Caught, two blasters come out behind her (shared/SkillEffects/SSChara/MirrorEffect) and fire through where
+-- they lie, hitting everyone in their beams, a block taking those hits as any.
+-- The one caught has their block lowered (the user's word), so only others can block the beams.
+-- The user's word on it: the beams' last hit sends everyone it lands on flying away from her, not along the
+-- beam; one with Dodge left, or already in a knockback, is caught and sent flying the same. She hit before
+-- the catch, it is called off; after it, the blasters fire all the same but do nothing, and the one caught
+-- lies there until they get up
+
+const RunService = game:GetService("RunService")
+
+-- The original's lengths are those of a character at this scale (her own Size)
+const OWN_SCALE = 0.85
+
+-- From the press, in seconds: the catch, and how long she is stunned, missed or not
+const HIT_AT = 0.855
+const MISS_STUN = 2.1
+const STUN = 2.22
+const ANIM_SPEED = 0.75
+-- The ball it catches in: its radius, centred this far before her root
+const RADIUS = 5.5
+const FORWARD = 5
+-- How far before her the one caught is driven down
+const HOLD_DISTANCE = 4
+-- The beams' hits, from the shot
+const FIRST_HIT = 0.055
+const HIT_EVERY = 0.035
+const HITS = 4
+
+-- 4.286 and 1.243 on Defense 150 at her Attack 125
+const CATCH: DamageInfo = { Damage: 30 / 7 * 150 / 125, KR: false, BreakBlock: false, IgnoreBlock: true }
+const BEAM: DamageInfo = { Damage: 8.7 / 7 * 150 / 125, KR: false, BreakBlock: false }
+-- The original's Vels: 0.5 down, then 2 across, studs a 1/60 s, "Fall" 0.265 s after
+const SLAM_SPEED = 0.5 * 60
+const THROW: KnockbackInfo = { Strength: 2 * 60, AirTime: 0.265, SlideDivide: 1.03, CentreLanding: true }
+
+const LINE = "Hello Mirror =)"
+
+export function Mirror(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Size = Character:GetScale() / OWN_SCALE
+    const Found = FindClassAsset("Animations", "SSChara", Context.Phase, "Knives/Mirror")
+    const Anim = Found and Found:IsA("Animation") ? Found : nil
+
+    const StartedAt = os.clock()
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while she casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(() => {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        ReleaseCaster()
+    })
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    -- Once her stun, Seconds from the press, is over
+    const Finish = (Seconds: number) => {
+        if(not Gone()) WaitUnlessInterrupted(StartedAt + Seconds - os.clock(), Watch)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart", ANIM_SPEED)
+    if(not WaitUnlessInterrupted(StartedAt + HIT_AT - os.clock(), Watch) or Gone()) {
+        Finish(0)
+        return
+    }
+
+    const Victim = FindInBall(Character, Root.CFrame, FORWARD * Size, RADIUS * Size, Context.Target)
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    -- Blocked all the same: a block nothing goes past (Asgore's SpearBlock)
+    if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart") or Damage(Character, Victim, CATCH).Blocked) {
+        Finish(MISS_STUN)
+        return
+    }
+
+    LowerBlock(Victim)
+    const CaughtAt = os.clock()
+    const Way = FlatFacing(Root)
+    const Stand = CFrame.lookAt(Root.Position, Root.Position + Way)
+    const Release = HoldBefore(Root, Way, HOLD_DISTANCE * Size, Victim, VictimRoot)
+    const Target = VictimRoot.Position
+    if(not IsDead(Victim)) {
+        Knockback(Victim, 0, -1, 0, { Strength: SLAM_SPEED, AirTime: 0, SlideDivide: 1, GetupWay: Way, WallSlam: true })
+    }
+    -- After the knockback has its own hold on them, so they are not let go in between
+    Release()
+    PlayHurtSound(Victim)
+    const HitSound = FindClassAsset("Sounds", "SSChara", Context.Phase, "Knives/MirrorHit")
+    if(HitSound and HitSound:IsA("Sound")) PlaySound(HitSound, VictimRoot)
+    const Blip = FindClassAsset("Sounds", "SSChara", Context.Phase, "Chat")
+    FireAll("XTCrossSay", Character, LINE, Blip and Blip:IsA("Sound") ? Blip : nil)
+    FireAll("Mirror", Victim, workspace:GetServerTimeNow(), Stand, Size, Target)
+
+    for(i = 1, HITS) {
+        const At = CaughtAt + FIRE_AT + FIRST_HIT + (i - 1) * HIT_EVERY
+        while(os.clock() < At) RunService.Heartbeat:Wait()
+        if(Watch.Interrupted() or Gone()) break
+        const Landed: { [Model]: boolean } = {}
+        for(Index = 1, BLASTERS) {
+            for(const Each of InBeam(Character, BlasterAt(Stand, Size, Index, Target))) {
+                if(StrikeInBeam(Character, Each, BEAM)) Landed[Each] = true
+            }
+        }
+        if(i < HITS) continue
+        for(const [Each] of pairs(Landed)) {
+            const EachRoot = Each:FindFirstChild("HumanoidRootPart")
+            if(not EachRoot or not EachRoot:IsA("BasePart")) continue
+            const Away = Flat(EachRoot.Position - Root.Position)
+            const Off = Away.Magnitude > 1e-3 ? Away.Unit : Way
+            Knockback(Each, Off.X, 0, Off.Z, THROW)
+        }
+    }
+    Finish(STUN)
+}

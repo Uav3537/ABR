@@ -6,7 +6,7 @@ import { Fill, Picture } from "./UltEffect"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { InRange, Tween } from "../../Effects/EffectParts"
 import { CloseScreen, FlashScreen, IsViewer, OpenScreen, PlayFlat, SetBlack, TakeCamera } from "../../Effects/Cutscene"
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder } from "../../Common/Folders"
 import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
@@ -487,7 +487,7 @@ type Stage = { Step: (Cut: number, Delta: number, Here: CFrame) => void, Drop: (
 -- Real: the two themselves, whose guis are hidden meanwhile
 function MakeStage(Scale: number, Real: (Model | nil)[]): Stage {
     const Made: Instance[] = []
-    const Void = AssetModels:FindFirstChild("XTFrisk")?:FindFirstChild("Void")?:Clone()
+    const Void = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("Void")?:Clone()
     if(Void and Void:IsA("BasePart")) {
         Void.Anchored = true
         Void.CanCollide = false
@@ -649,7 +649,7 @@ export function PlayXSlash(Id: number, StartedAt: number, CasterName: string, Ta
     OnCancel(Id, Finish)
 
     const Play = (Path: string, At: Vector3, Speed?: number) => {
-        const Found = FindPath(FindClassFolder("Sounds", "XTCross", Phase), Path)
+        const Found = FindClassAsset("Sounds", "XTCross", Phase, Path)
         if(Found and Found:IsA("Sound")) PlaySound(Found, At, 0, Speed)
     }
     -- Where the two really are: they go there and come back there
@@ -773,7 +773,7 @@ function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, CasterStan
     }
 
     const FindSound = (Path: string): Sound | nil => {
-        const Found = FindPath(FindClassFolder("Sounds", "XTCross", Phase), Path)
+        const Found = FindClassAsset("Sounds", "XTCross", Phase, Path)
         return Found and Found:IsA("Sound") ? Found : nil
     }
     const Play = (Path: string, At: Vector3, Speed?: number) => {

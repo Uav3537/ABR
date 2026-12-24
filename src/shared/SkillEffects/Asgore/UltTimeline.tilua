@@ -79,12 +79,12 @@ export const DETERMINATION_TIMES = {
     -- slowing, for SlideTime from the throw
     LandTime: 0.12,
     SlideTime: 1.1,
-    -- The camera watches it go from behind the caster, then rushes to its face, slowing as it
-    -- gets there (CloseUp, for CloseTime); the dark comes in round the face as it slows (Blind,
-    -- for BlindTime)
-    CloseUp: 1.5,
+    -- The camera goes along beside it, then closes in on its face (CloseUp, for CloseTime), not
+    -- before it has stopped rolling (Kneel): the head whirling round, the camera went through the
+    -- body. The dark comes in round the face meanwhile (Blind, for BlindTime)
+    CloseUp: 1.95,
     CloseTime: 0.6,
-    Blind: 1.75,
+    Blind: 2.05,
     BlindTime: 0.5,
     -- Stopped, it comes up onto its knees (over KneelTime), facing the caster
     Kneel: 1.95,
@@ -380,7 +380,7 @@ export const INTEGRITY_TIMES = {
     Vanish: 0.75,
     Appear: 1.15,
     FlipTime: 0.3,
-    HitInFlip: 0.15,
+    HitInFlip: 0.125,
     Landed: 2.7,
     -- The flips over, the caster comes down behind it (on the ground at CasterLand, Ult.ChainLand)
     CasterLand: 3.0,

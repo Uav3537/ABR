@@ -1,4 +1,4 @@
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { MovesFolder } from "../../Common/Folders"
 import { PlaySound } from "../../Common/Sound"
 import { Disc, InRange } from "../../Effects/EffectParts"
@@ -131,7 +131,7 @@ export function ThrowKnives(Id: number, ThrownAt: number, Indices: number[], Aim
         const Knife = Run.Knives[Index]
         if(Knife and not Knife.Gone) Knife.Thrown = { From: ThrownCFrame(Run.Start, Run.Size, Knife.Spot, Aim), At: ThrownAt }
     }
-    const Sound = FindPath(FindClassFolder("Sounds", "XTFrisk", Run.Phase), "Normal/KnifeRunThrow")
+    const Sound = FindClassAsset("Sounds", "XTFrisk", Run.Phase, "Normal/KnifeRunThrow")
     if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Run.Root ?? Run.Start.Position)
 }
 

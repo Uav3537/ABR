@@ -1,0 +1,39 @@
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { BEAM_LENGTH, BEAM_WIDTH, BeamFrom } from "../../../shared/SkillEffects/SSChara/BlasterTimeline"
+import { Damage } from "../../Combat/Damage"
+import { IsKnockedBack, PlayDodgeAnimation, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
+import { CanHit, IsDead } from "../../Core/Entity"
+
+-- The hits of a beam of SSChara's blaster (Mirror, Blasters1): what each is, and when, is the skill's own
+
+-- Everyone Attacker can hit in the beam of a blaster at Place, those in a knockback too
+export function InBeam(Attacker: Model, Place: CFrame): Model[] {
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
+    const Box = Vector3.new(BEAM_WIDTH, BEAM_WIDTH, BEAM_LENGTH)
+    const Met: { [Model]: boolean } = {}
+    const Victims: Model[] = []
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(BeamFrom(Place) * CFrame.new(0, 0, -BEAM_LENGTH / 2), Box, Params))) {
+        const Each = GetEntityOf(Part)
+        if(not Each or Met[Each]) continue
+        Met[Each] = true
+        Victims:push(Each)
+    }
+    return Victims
+}
+
+-- One hit of it, giving no stun nor knockback: one with Dodge left dodges where they stand. False when a
+-- block took it
+export function StrikeInBeam(Attacker: Model, Victim: Model, Info: DamageInfo): boolean {
+    const Result = Damage(Attacker, Victim, Info)
+    if(Result.Blocked) return false
+    if(not Result.Dodged) {
+        PlayHurtAnimation(Victim)
+        PlayHurtSound(Victim)
+    } else if(not IsKnockedBack(Victim)) {
+        PlayDodgeAnimation(Victim)
+    }
+    return true
+}

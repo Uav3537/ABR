@@ -24,9 +24,6 @@ const CAMERA_PRIORITY = Enum.RenderPriority.Camera.Value - 1
 -- shown by shared/UIs/CutsceneUI)
 const SCREEN_TEMPLATE = "Blaster4"
 export const SCREEN_NAME = "Cutscene"
--- With no template: the bars' height (a share of the screen) and the gui's DisplayOrder
-const BAR_HEIGHT = 0.12
-const SCREEN_ORDER = 100
 -- The bars slide in (when not under the black) and out over this
 const BAR_TIME = 0.4
 const FLASH_Z = 10
@@ -110,44 +107,14 @@ export type CutsceneScreen = {
     Closed: boolean,
 }
 
-function Bar(Gui: ScreenGui, Name: string, Top: boolean): Frame {
-    const Made = Instance.new("Frame")
-    Made.Name = Name
-    Made.BackgroundColor3 = Color3.new(0, 0, 0)
-    Made.BorderSizePixel = 0
-    Made.AnchorPoint = Vector2.new(0, Top ? 0 : 1)
-    Made.Position = UDim2.fromScale(0, Top ? 0 : 1)
-    Made.Size = UDim2.fromScale(1, BAR_HEIGHT)
-    Made.ZIndex = 2
-    Made.Parent = Gui
-    return Made
-}
-
--- The screen as the template is, or made here should Studio not have it
-function MakeGui(): ScreenGui {
-    const Template = Assets:WaitForChild("UIs"):WaitForChild(SCREEN_TEMPLATE, ASSET_WAIT)
-    if(Template and Template:IsA("ScreenGui")) return Template:Clone()
-    const Gui = Instance.new("ScreenGui")
-    Gui.IgnoreGuiInset = true
-    Gui.DisplayOrder = SCREEN_ORDER
-    const Blackout = Instance.new("Frame")
-    Blackout.Name = "Blackout"
-    Blackout.BackgroundColor3 = Color3.new(0, 0, 0)
-    Blackout.BorderSizePixel = 0
-    Blackout.Size = UDim2.fromScale(1, 1)
-    Blackout.ZIndex = 3
-    Blackout.Parent = Gui
-    Bar(Gui, "LetterboxTop", true)
-    Bar(Gui, "LetterboxBottom", false)
-    return Gui
-}
-
 -- The viewer's screen: the letterbox bars, and the black over everything if Black (the bars put
 -- up under it at once; without it, they slide in). Yields a moment the first time (the template)
 export function OpenScreen(Black: boolean): CutsceneScreen | nil {
     const PlayerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
     if(not PlayerGui) return nil
-    const Gui = MakeGui()
+    const Template = Assets:WaitForChild("UIs"):WaitForChild(SCREEN_TEMPLATE, ASSET_WAIT)
+    if(not Template or not Template:IsA("ScreenGui")) return nil
+    const Gui = Template:Clone()
     Gui.Name = SCREEN_NAME
     Gui.ResetOnSpawn = false
     -- Edge to edge on phones too: the device's safe insets (notch, rounded corners) would leave

@@ -1,0 +1,15 @@
+import { PlayBlaster } from "./BlasterEffect"
+import { BLASTERS, BlasterAt, BlasterFrom, SPAWN_AT, TimesOf } from "./MirrorTimeline"
+
+-- The two blasters of SSChara's Mirror as each client sees them, from what the server sends once, at the
+-- catch (server/Skills/SSChara/Mirror). Nothing calls them off: she hit, they fire all the same and only
+-- their hits, the server's, do nothing
+
+-- StartedAt: the server's time of the catch. Stand, Size and Target: as MirrorTimeline's
+export function PlayMirror(StartedAt: number, Stand: CFrame, Size: number, Target: Vector3) {
+    for(i = 1, BLASTERS) {
+        task.delay(math.max(StartedAt + SPAWN_AT[i] - workspace:GetServerTimeNow(), 0), () => {
+            PlayBlaster(StartedAt + SPAWN_AT[i], BlasterFrom(Stand, Size), BlasterAt(Stand, Size, i, Target), TimesOf(i))
+        })
+    }
+}

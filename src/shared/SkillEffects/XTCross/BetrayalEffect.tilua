@@ -1,4 +1,4 @@
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder } from "../../Common/Folders"
 import { GetConfig } from "../../Classes/ClassConfig"
 import { AnimatorOf, CloneStandIn, CloseScreen, IsViewer, OpenScreen, PlayEncounter, SetBlack, TakeCamera } from "../../Effects/Cutscene"
@@ -72,7 +72,7 @@ export function PlayBetrayal(Id: number, StartedAt: number, Caster: string, Targ
             }
             Model.Parent = EffectsFolder
             Friend = Model
-            const Anim = FindPath(FindClassFolder("Animations", "XTCross", Phase), "Overwrite/BetrayalFriend")
+            const Anim = FindClassAsset("Animations", "XTCross", Phase, "Overwrite/BetrayalFriend")
             const Animator = AnimatorOf(Model)
             if(Anim and Anim:IsA("Animation") and Animator) {
                 const Track = Animator:LoadAnimation(Anim)
@@ -93,7 +93,7 @@ export function PlayBetrayal(Id: number, StartedAt: number, Caster: string, Targ
         if(CasterCharacter and CasterCharacter.Parent ~= nil and Chat) SayOver(CasterCharacter, `${CASTER_LINE} ${Target}`, Chat.Color, Chat.Sound)
     })
     At(Times.VictimLine, () => {
-        const Blip = FindPath(FindClassFolder("Sounds", "XTCross", Phase), "Overwrite/BetrayalVictimSay")
+        const Blip = FindClassAsset("Sounds", "XTCross", Phase, "Overwrite/BetrayalVictimSay")
         if(TargetCharacter and TargetCharacter.Parent ~= nil) SayOver(TargetCharacter, VictimLine, VICTIM_COLOR, Blip and Blip:IsA("Sound") ? Blip : nil)
     })
 
@@ -158,7 +158,7 @@ export function PlayBetrayal(Id: number, StartedAt: number, Caster: string, Targ
     })
 
     At(Times.Pan, () => {
-        const Template = FindPath(FindClassFolder("Sounds", "XTCross", Phase), "Overwrite/BetrayalMusic")
+        const Template = FindClassAsset("Sounds", "XTCross", Phase, "Overwrite/BetrayalMusic")
         if(not Template or not Template:IsA("Sound")) return
         const Music = Template:Clone()
         Music.Parent = SoundService

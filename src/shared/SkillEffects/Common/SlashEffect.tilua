@@ -1,7 +1,7 @@
 import { EffectsFolder } from "../../Common/Folders"
 import { AssetModels } from "../../Common/AssetFolders"
 
--- A slash swept round a character, as the original's SlashHandler draws it: Assets.Models.Asgore.Slash
+-- A slash swept round a character, as the original's SlashHandler draws it: Assets.Models.Effects.Slash
 -- (a Model whose PrimaryPart is Base, two meshes of decals round it) held to the character's
 -- root, swung from 110 degrees down to 10 as it grows and fades. Each client draws its own
 -- from what the server sends (server/Skills/Asgore/Tridents' SpearHits)
@@ -23,7 +23,7 @@ const GLOW = 5
 
 function GetTemplate(): Model | nil {
     const Models: Instance = AssetModels
-    const Found: Instance | nil = Models:FindFirstChild("Asgore")?:FindFirstChild("Slash")
+    const Found: Instance | nil = Models:FindFirstChild("Effects")?:FindFirstChild("Slash")
     if(Found and Found:IsA("Model") and Found.PrimaryPart) return Found
     return nil
 }

@@ -6,7 +6,7 @@ import type { StandIn } from "../GTGaster/CounterEffect"
 import { SetLocalHidden } from "../Sans/TeleCounterEffect"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { CloseScreen, FlashScreen, IsViewer, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
-import { FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { FindClassAsset } from "../../Common/AssetFolders"
 import { MovesFolder } from "../../Common/Folders"
 import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
@@ -120,9 +120,8 @@ export function PlayXTFriskRally(Id: number, StartedAt: number, CasterName: stri
 
     const Stand = Height > 0 ? Height : STAND_HEIGHT * Scale
     const CasterDouble = ReadyStandIn(StandInName, Scale, Origin * CFrame.new(0, Stand, 0), Caster)
-    const Sounds = FindClassFolder("Sounds", "XTFrisk", Phase)
     const Play = (Path: string, At: Vector3 | BasePart, Speed?: number) => {
-        const Found = FindPath(Sounds, Path)
+        const Found = FindClassAsset("Sounds", "XTFrisk", Phase, Path)
         if(Found and Found:IsA("Sound")) PlaySound(Found, At, 0, Speed)
     }
 

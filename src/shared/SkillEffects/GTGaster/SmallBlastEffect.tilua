@@ -42,8 +42,9 @@ export function Ball(Template: BasePart, Color: Color3, Transparency: number, Li
 }
 
 -- The beam itself, from From the way it faces: Length studs long once grown, Width across.
--- BigBlast's too (BigBlastEffect). Gives back what takes it away at once, before it is over
-export function DrawBeam(From: CFrame, FiredAt: number, Times: SmallBlastTimes, Length: number, Width: number): () => void {
+-- BigBlast's too (BigBlastEffect). Rainbow: going round the hues once a second in place of red
+-- (SSChara's Mirror). Gives back what takes it away at once, before it is over
+export function DrawBeam(From: CFrame, FiredAt: number, Times: SmallBlastTimes, Length: number, Width: number, Rainbow: boolean = false): () => void {
     if(not InRange(From.Position)) return () => {}
     const Template = GetTemplate(["Ball"])
     if(not Template) return () => {}
@@ -74,6 +75,10 @@ export function DrawBeam(From: CFrame, FiredAt: number, Times: SmallBlastTimes, 
         MouthOuter.Size = Vector3.one * MouthSize
         MouthInner.CFrame = MouthAt
         MouthInner.Size = Vector3.one * (MouthSize * 0.8)
+        if(Rainbow) {
+            Outer.Color = Color3.fromHSV(math.max(Time, 0) % 1, 1, 1)
+            MouthOuter.Color = Outer.Color
+        }
     })
     task.delay(math.max(FiredAt + Times.Beam - workspace:GetServerTimeNow(), 0), () => {
         Connection:Disconnect()

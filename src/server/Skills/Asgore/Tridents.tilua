@@ -206,7 +206,7 @@ function SpearHits(Context: SkillContext) {
     const Swings = [AsgoreAnimation("Tridents", "SwingLeft"), AsgoreAnimation("Tridents", "SwingRight")]
     const Bling = AsgoreSound("Tridents", "Bling")
     -- The original's AsgoreSpear, heard with every swing: the same sound as SpearSummon's
-    const SwingSound = AsgoreSound("Tridents", "SpearSwing") ?? AsgoreSound("Tridents", "SpearSummon")
+    const SwingSound = AsgoreSound("Tridents", "SpearSummon")
 
     if(Prep) PlayAnimation(Character, Prep, Enum.AnimationPriority.Action, 0.1, "None", "Restart")
     const PrepFrom = os.clock()
@@ -476,7 +476,7 @@ function SpearTele(Context: SkillContext) {
     -- on whoever the thrust hits its AsgoreSpear at volume 2 (SpearTeleHit) and Hurt2, the same
     -- sound as Asgore's LmbHit, in place of the plain hurt
     const Whoosh = AsgoreSound("Tridents", "SpearTele")
-    const HitSound = AsgoreSound("Tridents", "SpearTeleHit") ?? AsgoreSound("Tridents", "SpearSummon")
+    const HitSound = AsgoreSound("Tridents", "SpearTeleHit")
     const HurtSound = AsgoreSound("Tridents", "LmbHit")
 
     const ReleaseHold = HoldStun(Character, true)

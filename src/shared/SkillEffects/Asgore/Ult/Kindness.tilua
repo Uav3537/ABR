@@ -12,15 +12,17 @@ const TweenService = game:GetService("TweenService")
 
 -- Kindness: motes of light, one every MOTE_EVERY, coming in to the caster's torso from this far
 -- out (over MOTE_TIME); the caster glowing more and more as they do
-const MOTE_EVERY = 0.035
+const MOTE_EVERY = 0.015
 
-const MOTE_FROM = [6, 10]
+const MOTE_FROM = [6, 12]
 
-const MOTE_SIZE = 0.35
+const MOTE_SIZE = 0.2
 
 const MOTE_TIME = 0.45
 
-const GLOW_FILL = 0.55
+const MOTE_CLEAR = 6
+
+const GLOW_FILL = 0.25
 
 const GLOW_LIGHT = 3
 
@@ -64,6 +66,8 @@ const WAVE_DUST = 24
 function Mote(Torso: BasePart, Random_: Random) {
     const Way = Random_:NextUnitVector()
     const From = Torso.Position + Vector3.new(Way.X, math.abs(Way.Y) * 0.8, Way.Z).Unit * Random_:NextNumber(MOTE_FROM[1], MOTE_FROM[2])
+    -- Not past the camera, which one going by covers
+    if((From - workspace.CurrentCamera.CFrame.Position).Magnitude < MOTE_CLEAR) return
     const Part = LightBall("KindnessMote", SOULS[5].Color:Lerp(WAVE_COLOR, Random_:NextNumber()), MOTE_SIZE, From)
     Part.Transparency = 0.2
     const Tween = TweenService:Create(Part, TweenInfo.new(MOTE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Position: Torso.Position, Size: Vector3.one * MOTE_SIZE * 0.4 })
@@ -116,7 +120,9 @@ function HealBurst(At: Vector3) {
 function KindnessWave(Center: Vector3, Late: number) {
     const Started = os.clock() - Late
     const Ball = LightBall("KindnessWaveBall", SOULS[5].Color, 2, Center + Vector3.new(0, WAVE_BALL_UP, 0))
-    Ball.Transparency = 0.5
+    -- A shell of light, brighter at its rim: Neon was a flat disc over the caster
+    Ball.Material = Enum.Material.ForceField
+    Ball.Transparency = 0
     const Pieces: Part[] = []
     const Make = (Name: string, Shape: Enum.PartType): Part => {
         const Part = Instance.new("Part")
@@ -151,7 +157,7 @@ function KindnessWave(Center: Vector3, Late: number) {
         -- The ball: out fast, then fading
         const Grow = 1 - (1 - Clamp01(Since / WAVE_BALL_TIME)) ^ 3
         Ball.Size = Vector3.one * (2 + (WAVE_BALL - 2) * Grow)
-        Ball.Transparency = 0.5 + 0.5 * Smooth(Since / WAVE_BALL_FADE)
+        Ball.Transparency = Smooth(Since / WAVE_BALL_FADE)
         -- The ring and the disc under it
         const Radius = math.max(KindnessReach(Since), 0.5)
         const Fade = Clamp01(Since / Over)

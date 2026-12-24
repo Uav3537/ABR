@@ -1,26 +1,26 @@
-import { FindClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { FindClassAsset } from "../../../shared/Common/AssetFolders"
 
 -- GTFrisk's skill animations and sounds, decided by the server and played by every client
 -- (server/Core/Animation's PlayAnimation, server/Core/Sound's PlaySound), as Asgore's. Each is
--- looked up in Studio's Assets as it is needed (shared/Common/AssetFolders), in the folder of the
--- phase the skill was used in: one Studio doesn't have yet is nil, and that part of the skill
--- goes on without it
+-- looked up in Studio's Assets as it is needed (shared/Common/AssetFolders), those of the
+-- phase the skill was used in first, then what the phases share: one
+-- Studio doesn't have yet is nil, and that part of the skill goes on without it
 
--- Assets.<Kind>.Classes.GTFrisk.Default.Phase<Phase>.<Page>.<Name>, if Studio has it
+-- Assets.<Kind>.Classes.GTFrisk.Default.[Phase<Phase>.]<Page>.<Name>, if Studio has it
 function Find(Kind: "Animations" | "Sounds", Phase: number, Page: string, Name: string): Instance | nil {
-    return FindPath(FindClassFolder(Kind, "GTFrisk", Phase), `${Page}/${Name}`)
+    return FindClassAsset(Kind, "GTFrisk", Phase, `${Page}/${Name}`)
 }
 
--- Assets.Animations.Classes.GTFrisk.Default.Phase<Phase>.<Page>.<Name>
+-- Assets.Animations.Classes.GTFrisk.Default.[Phase<Phase>.]<Page>.<Name>
 export function GTFriskAnimation(Phase: number, Page: string, Name: string): Animation | nil {
     const Found = Find("Animations", Phase, Page, Name)
     if(Found and Found:IsA("Animation")) return Found
     return nil
 }
 
--- Assets.Sounds.Classes.GTFrisk.Default.Phase<Phase>.<Page>.<Name>, or the phase's own <Name>
+-- Assets.Sounds.Classes.GTFrisk.Default.[Phase<Phase>.]<Page>.<Name>, or the phase's own <Name>
 export function GTFriskSound(Phase: number, Page: string, Name: string): Sound | nil {
-    const Found = Find("Sounds", Phase, Page, Name) ?? FindClassFolder("Sounds", "GTFrisk", Phase)?:FindFirstChild(Name)
+    const Found = Find("Sounds", Phase, Page, Name) ?? FindClassAsset("Sounds", "GTFrisk", Phase, Name)
     if(Found and Found:IsA("Sound")) return Found
     return nil
 }

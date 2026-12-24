@@ -1,0 +1,24 @@
+-- SSChara's blaster (Assets.Models.SSChara.MirrorBlaster, the original's ChaosBlaster), what every skill that
+-- fires one has the same (Mirror, Blasters1): its beam, as both sides place it (server/Skills/SSChara/
+-- BlasterBeam, BlasterEffect), as seen live 2026-12-25 (observed/SSChara/Mirror_Capture, Blast1)
+
+-- The beam's own part: as wide and as high as BEAM_WIDTH, from MOUTH ahead of the blaster's root. It goes
+-- through the map
+export const BEAM_WIDTH = 7
+export const BEAM_LENGTH = 150
+const MOUTH = 5.375
+
+-- Seconds from its coming out: it slides into place over Slide (Quart Out), fires at Fire for Beam, and from
+-- Shrink swells and fades out over ShrinkTime
+export type BlasterTimes = {
+    Slide: number,
+    Fire: number,
+    Beam: number,
+    Shrink: number,
+    ShrinkTime: number,
+}
+
+-- Where the beam of a blaster in place starts, facing the way it goes
+export function BeamFrom(Place: CFrame): CFrame {
+    return Place * CFrame.new(0, 0, -MOUTH)
+}

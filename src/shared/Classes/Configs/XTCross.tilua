@@ -23,8 +23,8 @@ import { PhaseTransitionTimes } from "../../SkillEffects/XTCross/PhaseTransition
 
 const Animations = ClassFolder("Animations", "XTCross", 1)
 const Sounds = ClassFolder("Sounds", "XTCross", 1)
--- Placeholder: XTFrisk's, the original's sphere of 2.5 studs is the same (his Module's HitDistEquation)
-const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("XTFrisk")
+-- The original's sphere of 2.5 studs, as XTFrisk's (his Module's HitDistEquation)
+const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("XTCross")
 
 -- The original's: his model's scale, live
 const SIZE = 0.95

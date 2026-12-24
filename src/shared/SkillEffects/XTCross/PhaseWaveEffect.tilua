@@ -1,7 +1,7 @@
 import { PhaseWave } from "./PhaseTransitionTimeline"
 import { Sphere } from "../XTFrisk/RewriteEffect"
 import { InRange, ShakeNear, Tween } from "../../Effects/EffectParts"
-import { FindClassFolder } from "../../Common/AssetFolders"
+import { FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder, MapParams } from "../../Common/Folders"
 import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
@@ -380,7 +380,7 @@ export function PlayPhaseWave(Character: Model, Root: BasePart): PhaseWaveShow |
     const Anchor = MakeAnchor(CFrame.new(At))
     Debris:AddItem(Anchor, LAST)
 
-    const Explosion = FindClassFolder("Sounds", "XTCross", 2)?:FindFirstChild("PhaseExplosion")
+    const Explosion = FindClassAsset("Sounds", "XTCross", 2, "PhaseExplosion")
     -- 1.5 s of it are quiet, skipped as the original does
     if(Explosion and Explosion:IsA("Sound")) PlaySound(Explosion, At, 1.5)
 

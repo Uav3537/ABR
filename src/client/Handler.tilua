@@ -2,7 +2,7 @@ import { z } from "zod"
 import { defineClient } from "../shared/Network/Handler"
 import { ClassStatsSchema, EntityStatsSchema } from "../shared/Classes/Stats"
 import { RemoveEntity, SetEntity, SyncEntities } from "../shared/State/EntityState"
-import { ClassesSchema, SkillKeysSchema, GetConfig, PageMeleeOf, PageSwingEffect } from "../shared/Classes/ClassConfig"
+import { ClassesSchema, SkillKeysSchema, GetConfig, PageMeleeOf, PageSwingEffect, SwingSound } from "../shared/Classes/ClassConfig"
 import { AnimationSchema, BasePartSchema, CFrameSchema, Color3Schema, ModelSchema, SoundSchema, Vector3Schema } from "../shared/Network/Schemas"
 import { PlayAnimation, SetAnimationSpeed, StopAnimations } from "../shared/Effects/Animations"
 import { CombatLinkSchema, CombatModeSchema, PlayerSchema, SetCombat } from "../shared/State/CombatState"
@@ -23,6 +23,11 @@ import { PlayBarrageKnife, ThrowBarrageKnife } from "../shared/SkillEffects/XTCr
 import { PlayKnifeSlash } from "../shared/SkillEffects/XTCross/KnifeSlashEffect"
 import { PlayTakedown, StopTakedown } from "../shared/SkillEffects/XTCross/TakedownEffect"
 import { PlayRapidHitsWind, RAPID_HITS_COLOR } from "../shared/SkillEffects/XTCross/RapidHitsEffect"
+import { PlayFourway } from "../shared/SkillEffects/SSChara/FourwayEffect"
+import { PlayBlasters1 } from "../shared/SkillEffects/SSChara/Blasters1Effect"
+import { PlayMirror } from "../shared/SkillEffects/SSChara/MirrorEffect"
+import { AimThrow, PlayThrow } from "../shared/SkillEffects/SSChara/ThrowEffect"
+import { PlaySlashesScreen } from "../shared/SkillEffects/SSChara/SlashesEffect"
 import { PlayImpaleCarry, PlayImpaleScreen } from "../shared/SkillEffects/XTCross/KnifeImpaleEffect"
 import { GlowGreatsword, PlayKnifeSlamRise, StopKnifeSlamRise } from "../shared/SkillEffects/XTCross/KnifeSlamEffect"
 import { PlayStaticBone } from "../shared/SkillEffects/Sans/StaticBoneEffect"
@@ -42,7 +47,7 @@ import { BlockRefused, CooldownsEnded, PushedByServer, SetState, SkillKeysOpened
 import { CanLockOn, GetTarget, SetTarget, ShiftCamera } from "../shared/Camera/Camera"
 import { Teleport as TeleportEffect, PlaySound } from "../shared/Effects/Effects"
 import { Burst, Face, Knockback, StopPush } from "../shared/Knockback/Knockback"
-import { Block as BlockEffect, BlockBreak as BlockBreakEffect, BlockStart as BlockStartEffect, ColorHit, Clash as ClashEffect, Blunt, GetupEnd, GetupFlash, PerfectBlock as PerfectBlockEffect, Punch2, Knife as KnifeEffect, LmbHitEffects, RedFlash, Sword as SwordEffect } from "../shared/Effects/HitEffects"
+import { Block as BlockEffect, BlockBreak as BlockBreakEffect, BlockStart as BlockStartEffect, ColorHit, Clash as ClashEffect, Blunt, GetupEnd, GetupFlash, PerfectBlock as PerfectBlockEffect, Punch2, Knife as KnifeEffect, KnifeSSC, LmbHitEffects, RedFlash, Sword as SwordEffect } from "../shared/Effects/HitEffects"
 import { AddDealt, ShowDamage } from "../shared/Effects/DamageNumbers"
 import { PlayHealEffect } from "../shared/Effects/HealEffect"
 import { BigCircleParticles, SmallParticles, SpawnBurst } from "../shared/Effects/EffectParts"
@@ -225,7 +230,7 @@ export const ClientHandler = {
         const Character = FindCharacter(Name)
         const Config = GetConfig(Class, Phase)
         if(Character and Config) {
-            PlaySound(Config.Sounds.Lmb, Character)
+            PlaySound(SwingSound(Config, Swing), Character)
             PlayMeleeSlash(Character, Config.MeleeSlashes, Swing)
         }
     }),
@@ -600,6 +605,41 @@ export const ClientHandler = {
     KnifeImpaleScreen: defineClient([], () => {
         PlayImpaleScreen()
     }),
+    -- SSChara's Slashes (server/Skills/SSChara/Slashes): this client's own character is in it, having caught
+    -- someone or been caught, and each of its cuts on Victim, for everyone
+    SlashesScreen: defineClient([], () => {
+        PlaySlashesScreen()
+    }),
+    KnifeSSCHit: defineClient([ModelSchema], (Victim) => {
+        KnifeSSC(Victim)
+    }),
+    -- SSChara's Fourway (server/Skills/SSChara/Fourway), for everyone: its knives' ids, the server's time she
+    -- pressed, and where they meet. Each called off by SkillCancel as it ends in someone
+    Fourway: defineClient([z.array(z.number()), z.number(), Vector3Schema], (Ids, StartedAt, Centre) => {
+        PlayFourway(Ids, StartedAt, Centre)
+    }),
+    -- SSChara's Mirror (server/Skills/SSChara/Mirror) having caught Victim, for everyone: the server's time of
+    -- it, where she stood, her scale over her usual one, and where the two blasters aim
+    Mirror: defineClient([ModelSchema, z.number(), CFrameSchema, z.number(), Vector3Schema], (Victim, StartedAt, Stand, Size, Target) => {
+        SwordEffect(Victim)
+        PlayMirror(StartedAt, Stand, Size, Target)
+    }),
+    -- SSChara's Blasters1 (server/Skills/SSChara/Blasters1), for everyone: the server's time she pressed, and
+    -- where its blaster comes out and ends up
+    Blasters1: defineClient([z.number(), CFrameSchema, CFrameSchema], (StartedAt, From, Place) => {
+        PlayBlasters1(StartedAt, From, Place)
+    }),
+    -- SSChara's Throw (server/Skills/SSChara/Throw), for everyone, each of its two throws: the cast's id, which
+    -- throw it is, its knives' ids, the server's time they left, where she stood, her scale, and what they fly
+    -- at. Each called off by SkillCancel as it ends in someone. Target goes by name: a Model this client has
+    -- none of (not streamed in) arrives as a table, which would have the whole message dropped
+    ThrowKnives: defineClient([z.number(), z.number(), z.array(z.number()), z.number(), CFrameSchema, z.number(), Vector3Schema, z.optional(z.string())], (CastId, Throw, Ids, ThrownAt, Stand, Size, Aim, Target) => {
+        PlayThrow(CastId, Throw, Ids, ThrownAt, Stand, Size, Aim, Target ~= nil ? FindCharacter(Target) : nil)
+    }),
+    -- What the cast's knives fly at changed
+    ThrowAim: defineClient([z.number(), Vector3Schema, z.optional(z.string())], (CastId, Aim, Target) => {
+        AimThrow(CastId, Aim, Target ~= nil ? FindCharacter(Target) : nil)
+    }),
     -- The server aimed a Bone as it set off, grown: where it flies from facing the way it goes,
     -- its velocity, and how far it flies before the map stops it
     BoneAim: defineClient([z.number(), CFrameSchema, Vector3Schema, z.number()], (Id, Start, Velocity, Reach) => {
@@ -777,9 +817,9 @@ export const ClientHandler = {
     -- XTFrisk's SoulRip having landed, for everyone (shared/SkillEffects/XTFrisk/SoulRipEffect): its
     -- id, when the server started it, the caster's and the target's names, each one's stand-in ("" for
     -- none), how high its root stands and its scale, the ground under the caster facing the target,
-    -- where the black ball goes, and the caster's phase
-    XTFriskSoulRip: defineClient([z.number(), z.number(), z.string(), z.string(), z.string(), z.number(), z.number(), z.string(), z.number(), z.number(), CFrameSchema, Vector3Schema, z.number()], (Id, StartedAt, Caster, Target, CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, VoidAt, Phase) => {
-        PlayXTFriskSoulRip(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, VoidAt, Phase)
+    -- where the black ball goes, the target's own root, and the caster's phase
+    XTFriskSoulRip: defineClient([z.number(), z.number(), z.string(), z.string(), z.string(), z.number(), z.number(), z.string(), z.number(), z.number(), CFrameSchema, Vector3Schema, Vector3Schema, z.number()], (Id, StartedAt, Caster, Target, CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, VoidAt, TargetAt, Phase) => {
+        PlayXTFriskSoulRip(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, VoidAt, TargetAt, Phase)
     }),
     -- XTFrisk's Rewrite (phase 2's Overwrite4) having caught one, for everyone (shared/SkillEffects/
     -- XTFrisk/RewriteEffect): its id, when the server started it, the caster's and the target's names,
@@ -841,7 +881,8 @@ export const ClientHandler = {
     KnifeRunHit: defineClient([ModelSchema], (Victim) => {
         RedFlash(Victim)
     }),
-    -- XTFrisk's Teleporto going into someone, or a knife of X-Event's KnifeBarrage (shared/Effects/HitEffects)
+    -- XTFrisk's Teleporto going into someone, or a knife of X-Event's KnifeBarrage or
+    -- SSChara's Fourway or Throw (shared/Effects/HitEffects)
     KnifeHit: defineClient([ModelSchema], (Victim) => {
         KnifeEffect(Victim)
     }),

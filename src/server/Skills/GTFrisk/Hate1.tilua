@@ -11,7 +11,6 @@ import { PlaySound } from "../../Core/Sound"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { OpenTeleportGoal } from "../../Movement/Movement"
 import { GetTargets, PickOne } from "../../../shared/Common/Hitbox"
-import { CommonFolder, FindPath } from "../../../shared/Common/AssetFolders"
 import { GTFriskAnimation, GTFriskSound } from "./Animations"
 import { FireAll } from "../../Core/ClientSend"
 import { Flat } from "../../../shared/Common/Math"
@@ -28,7 +27,8 @@ import { Flat } from "../../../shared/Common/Math"
 --   degrees up, twice as far as a finisher.
 -- The caster hit meanwhile calls it all off, the one stabbed let go. Cooldown and Mana are its
 -- Config's. An original skill, not the original game's: its times are by the user (2026-12-09),
--- CHARGE_TIME and the sounds placeholders
+-- CHARGE_TIME a placeholder. Hate1Charge and Hate1Burst (Assets.Sounds.Classes.GTFrisk.Default.Hate)
+-- are its own: one Studio doesn't have is not heard
 
 const Players = game:GetService("Players")
 
@@ -54,12 +54,6 @@ const BURST: DamageInfo = { Damage: 10, KR: false, BreakBlock: false, IgnoreBloc
 const THRUST_UP = 15
 -- Twice a finisher's (shared/Classes/Configs/GTFrisk: Strength 75)
 const THROW: KnockbackInfo = { Strength: 150, AirTime: 0.5, SlideDivide: 1.03, Color: Color3.fromRGB(255, 0, 0) }
-
--- Sound Name of the Hate page, else the common one at Fallback (Assets.Sounds.Common), if any
-function HateSound(Phase: number, Name: string, Fallback: string): Sound | nil {
-    const Found = GTFriskSound(Phase, "Hate", Name) ?? FindPath(CommonFolder("Sounds"), Fallback)
-    return Found and Found:IsA("Sound") ? Found : nil
-}
 
 -- The one it stabs in the REACH box before Root: Locked (the caster's lock) if it is in it,
 -- else the one nearest the box's middle (Hitbox's PickOne)
@@ -139,7 +133,7 @@ export function Hate1(Context: SkillContext) {
     const Torso = Victim:FindFirstChild("Torso")
     const Wound = (Torso and Torso:IsA("BasePart") ? Torso.Position : VictimRoot.Position) - Way * 0.6 * Victim:GetScale()
     FireAll("Hate1Charge", Id, Victim, Wound, workspace:GetServerTimeNow(), CHARGE_TIME)
-    const Charge = HateSound(Phase, "Hate1Charge", "BlackFlash/Charge")
+    const Charge = GTFriskSound(Phase, "Hate", "Hate1Charge")
     if(Charge) PlaySound(Charge, VictimRoot)
 
     const LetGo = () => {
@@ -157,7 +151,7 @@ export function Hate1(Context: SkillContext) {
     -- The burst: let go, hit past any block, and thrown along the thrust
     LetGo()
     FireAll("Hate1Burst", Wound)
-    const Burst = HateSound(Phase, "Hate1Burst", "BlackFlash/Unleash")
+    const Burst = GTFriskSound(Phase, "Hate", "Hate1Burst")
     if(Burst) PlaySound(Burst, VictimRoot)
     const Burned = Damage(Character, Victim, BURST)
     if(not Burned.Blocked) {

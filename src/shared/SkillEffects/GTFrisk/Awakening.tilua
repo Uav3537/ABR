@@ -13,8 +13,8 @@ import { Smooth, Clamp01 } from "../../Common/Math"
 --
 -- His own player alone gets the cutscene, as Sans's Ult Blaster (Blaster4Cutscene): the camera,
 -- the letterbox bars and the lines typed out in the bottom bar, in red, with the Awakening sound
--- (Assets.Sounds.Classes.GTFrisk.Default.Phase2.Awakening). His client plays the Awakening animation
--- (Assets.Animations.Classes.GTFrisk.Default.Phase2.Awakening) on his character, which Roblox shows everyone. Everyone
+-- (Assets.Sounds.Classes.GTFrisk.Default.Awakening). His client plays the Awakening animation
+-- (Assets.Animations.Classes.GTFrisk.Default.Awakening) on his character, which Roblox shows everyone. Everyone
 -- else gets his lines over his head, as a chat message is said (shared/Effects/Speech).
 --
 -- The fifth line names Target: the player tagged with him the most (server/Combat/PvP's
@@ -96,10 +96,9 @@ function LineStart(Index: number): number {
     return At
 }
 
--- Phase 2's: the cutscene brings him into it
 const GTFriskAssets = () => {
-    const Sounds = ClassFolder("Sounds", "GTFrisk", 2)
-    const Animation = ClassFolder("Animations", "GTFrisk", 2):WaitForChild("Awakening", ASSET_WAIT) as Animation | nil
+    const Sounds = ClassFolder("Sounds", "GTFrisk")
+    const Animation = ClassFolder("Animations", "GTFrisk"):WaitForChild("Awakening", ASSET_WAIT) as Animation | nil
     const Sound = Sounds:WaitForChild("Awakening", ASSET_WAIT) as Sound | nil
     const LevelUp = Sounds:WaitForChild("LevelUp", ASSET_WAIT) as Sound | nil
     return { Animation: Animation, Sound: Sound, LevelUp: LevelUp }

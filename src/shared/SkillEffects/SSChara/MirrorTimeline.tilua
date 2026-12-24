@@ -1,0 +1,36 @@
+import type { BlasterTimes } from "./BlasterTimeline"
+
+-- The two blasters of SSChara's Mirror, as both sides place and time them (server/Skills/SSChara/Mirror,
+-- MirrorEffect), as the original's, seen live 2026-12-25 (observed/SSChara/Mirror, Mirror_Capture, Mirror_Reset)
+
+-- From the catch, in seconds: each comes out, slides into place over SLIDE_TIME (Quart Out), and both fire
+-- at FIRE_AT for BEAM_TIME. From SHRINK_AT they swell and fade out over SHRINK_TIME
+export const SPAWN_AT = [0.14, 0.18]
+const SLIDE_TIME = 0.5
+export const FIRE_AT = 0.63
+const BEAM_TIME = 0.2
+const SHRINK_AT = FIRE_AT + 0.33
+const SHRINK_TIME = 0.5
+
+-- The Index-th's times from when it comes out itself
+export function TimesOf(Index: number): BlasterTimes {
+    const At = SPAWN_AT[Index]
+    return { Slide: SLIDE_TIME, Fire: FIRE_AT - At, Beam: BEAM_TIME, Shrink: SHRINK_AT - At, ShrinkTime: SHRINK_TIME }
+}
+
+-- Where both come out, and where each ends up: right, up and back from where she stood at the catch, as
+-- she faced then
+const FROM = Vector3.new(-20, -10, 5)
+const PLACES = [Vector3.new(17, 0, 17), Vector3.new(-17, 0, 17)]
+export const BLASTERS = PLACES.length
+
+-- Stand: her root at the catch, level. Size: her scale over her usual one
+export function BlasterFrom(Stand: CFrame, Size: number): CFrame {
+    return Stand * CFrame.new(FROM * Size)
+}
+
+-- The Index-th in place, turned level to Target, the one caught
+export function BlasterAt(Stand: CFrame, Size: number, Index: number, Target: Vector3): CFrame {
+    const At = (Stand * CFrame.new(PLACES[Index] * Size)).Position
+    return CFrame.lookAt(At, Vector3.new(Target.X, At.Y, Target.Z))
+}

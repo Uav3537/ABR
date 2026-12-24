@@ -1,0 +1,115 @@
+import { AssetModels } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { AimOffset, FADE_TIME, FlyTo, LIFETIME, SPEED, STARTS } from "./ThrowTimeline"
+
+-- The knives of SSChara's Throw as each client sees them (Assets.Models.SSChara.ThrowKnife, the one in her
+-- hand in red neon), flown here every frame at the aim the server last told of (AimThrow). Its hits are the
+-- server's (server/Skills/SSChara/Throw), which calls a knife off (SkillCancel) as it ends in someone
+
+const RunService = game:GetService("RunService")
+
+-- The mesh lies along its X, tip first
+const BLADE = CFrame.Angles(0, math.pi / 2, 0)
+
+type Knife = {
+    Id: number,
+    Part: BasePart,
+    At: CFrame,
+    Offset: Vector3,
+    ThrownAt: number,
+    -- The server's time it has been flown up to
+    FlownTo: number,
+}
+type Cast = { Aim: Vector3, Target: Model | nil, Knives: Knife[] }
+-- By the cast's id, while any of its knives is left
+const Casts: { [number]: Cast } = {}
+
+function MakePart(Size: number): BasePart | nil {
+    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild("ThrowKnife")
+    if(not Template or not Template:IsA("BasePart")) return nil
+    const Part = Template:Clone()
+    Part.Size *= Size
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanQuery = false
+    Part.CanTouch = false
+    return Part
+}
+
+function GoalOf(Cast: Cast): Vector3 {
+    const Root = Cast.Target?:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root.Position : Cast.Aim
+}
+
+function Step(Cast: Cast) {
+    const Now = workspace:GetServerTimeNow()
+    const Goal = GoalOf(Cast)
+    for(const Each of Cast.Knives) {
+        Each.At = FlyTo(Each.At, Goal + Each.Offset, SPEED * math.max(Now - Each.FlownTo, 0))
+        Each.FlownTo = math.max(Now, Each.FlownTo)
+        Each.Part.CFrame = Each.At * BLADE
+        Each.Part.Transparency = math.clamp((Now - Each.ThrownAt - LIFETIME) / FADE_TIME, 0, 1)
+    }
+}
+
+function Remove(Cast: Cast, Gone: Knife) {
+    ClearCancel(Gone.Id)
+    Gone.Part:Destroy()
+    Cast.Knives = Cast.Knives:filter((Each) => Each ~= Gone)
+}
+
+function Follow(CastId: number, Cast: Cast) {
+    const Connection = RunService.RenderStepped:Connect(() => {
+        const Now = workspace:GetServerTimeNow()
+        for(const Each of Cast.Knives) {
+            if(Now - Each.ThrownAt >= LIFETIME + FADE_TIME) Remove(Cast, Each)
+        }
+        if(Cast.Knives.length == 0) {
+            Connection:Disconnect()
+            if(Casts[CastId] == Cast) Casts[CastId] = nil
+            return
+        }
+        Step(Cast)
+    })
+}
+
+-- One of the cast's two throws, the Throw-th: its knives' ids in STARTS' order, the server's time they left
+-- Stand (her root's), her scale, and what they fly at
+export function PlayThrow(CastId: number, Throw: number, Ids: number[], ThrownAt: number, Stand: CFrame, Size: number, Aim: Vector3, Target: Model | nil) {
+    let Cast = Casts[CastId]
+    const New = Cast == nil
+    if(not Cast) {
+        Cast = { Aim: Aim, Target: Target, Knives: [] }
+        Casts[CastId] = Cast
+    }
+    const Own = Cast
+    Own.Aim = Aim
+    Own.Target = Target
+    for(const [Index, Id] of ipairs(Ids)) {
+        const Part = MakePart(Size)
+        if(not Part) continue
+        const Made: Knife = {
+            Id: Id,
+            Part: Part,
+            At: Stand * CFrame.new(STARTS[Index] * Size),
+            Offset: AimOffset((Throw - 1) * STARTS.length + Index),
+            ThrownAt: ThrownAt,
+            FlownTo: ThrownAt,
+        }
+        Own.Knives:push(Made)
+        OnCancel(Id, () => Remove(Own, Made))
+    }
+    -- Placed before they are first seen
+    Step(Own)
+    for(const Each of Own.Knives) Each.Part.Parent = MovesFolder
+    if(New) Follow(CastId, Own)
+}
+
+-- The cast's knives fly at Target from now on, or at Aim without one
+export function AimThrow(CastId: number, Aim: Vector3, Target: Model | nil) {
+    const Cast = Casts[CastId]
+    if(not Cast) return
+    Cast.Aim = Aim
+    Cast.Target = Target
+}

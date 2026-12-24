@@ -1,4 +1,4 @@
-import { FindPath, FindClassFolder, AssetModels } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { MovesFolder } from "../../Common/Folders"
 import { PlaySound } from "../../Common/Sound"
 import { InRange, Spawn, Tween } from "../../Effects/EffectParts"
@@ -46,7 +46,7 @@ function GetTemplate(Name: string): BasePart | nil {
 
 -- Name heard from At, Elapsed seconds late
 function Play(Phase: number, Name: string, At: Vector3 | BasePart, Elapsed: number) {
-    const Found = FindPath(FindClassFolder("Sounds", "XTFrisk", Phase), `Normal/${Name}`)
+    const Found = FindClassAsset("Sounds", "XTFrisk", Phase, `Normal/${Name}`)
     if(Found and Found:IsA("Sound")) PlaySound(Found, At, SOUND_FROM + Elapsed)
 }
 

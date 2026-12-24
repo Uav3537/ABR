@@ -148,6 +148,20 @@ export function BigParticles(Character: Model, Count: number, Color?: Color3) {
     }
 }
 
+-- EffectsModule.slasheffect: one long streak right through the character, thinning as it fades
+export function SlashParticle(Character: Model, Color?: Color3) {
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart") or not InRange(Root.Position)) return
+    const Template = GetTemplate(["Combat", "Thing"])
+    if(not Template) return
+    const Part = Spawn(Template, 0.7)
+    Part.Transparency = 0
+    Part.Size = Vector3.new(3, 3, 15)
+    Part.Color = Color ?? Color3.new(1, 1, 1)
+    Part.CFrame = CFrame.new(Root.Position, Root.Position + RandomWay(Random.new()))
+    Tween(Part, 0.19, { Transparency: 1, Size: Vector3.new(1, 1, 35) })
+}
+
 -- EffectsModule.circleparticleeffect: Count small glowing balls shot out of the character,
 -- fading as they go
 export function CircleParticles(Character: Model, Count: number, Color?: Color3) {

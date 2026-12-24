@@ -1,20 +1,20 @@
-import { FindClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { FindClassAsset } from "../../../shared/Common/AssetFolders"
 
 -- X-Event's animations and sounds, decided by the server and played by every client (server/Core/
 -- Animation's PlayAnimation, server/Core/Sound's PlaySound), as XTFrisk's (server/Skills/XTFrisk/
--- Animations): looked up in Studio's Assets as they are needed, in the folder of his phase and page.
--- One Studio doesn't have yet is nil, and that part of what plays goes on without it
+-- Animations): looked up in Studio's Assets as they are needed, those of his phase
+-- first, then what the phases share. One Studio doesn't have yet is nil, and that part of what plays goes on without it
 
--- Assets.Animations.Classes.XTCross.Default.Phase<Phase>.<Page>.<Name>
+-- Assets.Animations.Classes.XTCross.Default.[Phase<Phase>.]<Page>.<Name>
 export function XTCrossAnimation(Phase: number, Page: string, Name: string): Animation | nil {
-    const Found = FindPath(FindClassFolder("Animations", "XTCross", Phase), `${Page}/${Name}`)
+    const Found = FindClassAsset("Animations", "XTCross", Phase, `${Page}/${Name}`)
     if(Found and Found:IsA("Animation")) return Found
     return nil
 }
 
--- Assets.Sounds.Classes.XTCross.Default.Phase<Phase>.<Page>.<Name>
+-- Assets.Sounds.Classes.XTCross.Default.[Phase<Phase>.]<Page>.<Name>
 export function XTCrossSound(Phase: number, Page: string, Name: string): Sound | nil {
-    const Found = FindPath(FindClassFolder("Sounds", "XTCross", Phase), `${Page}/${Name}`)
+    const Found = FindClassAsset("Sounds", "XTCross", Phase, `${Page}/${Name}`)
     if(Found and Found:IsA("Sound")) return Found
     return nil
 }

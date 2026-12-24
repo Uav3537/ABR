@@ -246,3 +246,14 @@ export function BreakThrough(Victim: Model): "Open" | "Broken" | "Unbreakable" {
     PlayGuardEffect(Victim, "Break")
     return "Broken"
 }
+
+-- Ends Victim's block with nothing shown, for one caught past it (SSChara's Mirror), who would otherwise
+-- go on blocking what follows as long as the key is held. The catch's own stun is to follow, which has the
+-- client let go of its block. One that can't be broken is left up
+export function LowerBlock(Victim: Model) {
+    const Raised = Blocking[Victim]
+    if(not Raised or Raised.Guard.Unbreakable) return
+    Blocking[Victim] = nil
+    HideShield(Victim)
+    Raised.Guard.OnBreak()
+}

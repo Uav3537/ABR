@@ -268,7 +268,7 @@ export const XTFriskConfig = [
                     -- and thrown down (server/Skills/XTFrisk/Rally). ABR's own, the user's: 15 Mana, 30 s
                     { Cooldown: 70, Ult: 0, Holdable: false, Mana: 15, NoAim: true },
                     -- SoulRip: after a warning on the locked target, judged once as it ends, its soul torn
-                    -- out, thrown down and stamped on in a cutscene, then a kick away; no damage, its Attack
+                    -- out, thrown down and stamped on in a cutscene, then it is sent off toward him; no damage, its Attack
                     -- and Defense down a while (server/Skills/XTFrisk/SoulRip). ABR's own, the user's; its
                     -- Cooldown and Mana the original's third (100 s, 17.5, seen live), and its range
                     { Cooldown: 100, Ult: 0, Holdable: false, Mana: 17.5, NeedsTarget: true, TargetRange: 150, NoAim: true },

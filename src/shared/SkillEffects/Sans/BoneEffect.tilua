@@ -11,6 +11,8 @@ const RunService = game:GetService("RunService")
 const TweenService = game:GetService("TweenService")
 
 const Template = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForChild<BasePart>("SingleBone")
+-- X-Event's, for a Long one
+const LongTemplate = AssetModels:WaitForChild("XTCross"):WaitForChild<BasePart>("LongBone")
 
 type Flying = {
     Part: BasePart,
@@ -169,9 +171,7 @@ function Step() {
 -- A Bone the server fired: Id is what its stop is sent with
 export function PlayBone(Id: number, Start: CFrame, Velocity: Vector3, StartedAt: number, Lifetime: number, Appear: Vector3, GrowTime: number, HoldTime: number, FadeTime: number, Reach: number, Long: boolean) {
     Remove(Id)
-    -- Long: X-Event's bone, which Studio may not have yet: Sans's stands in
-    const Own = Long ? AssetModels:FindFirstChild("XTCross")?:FindFirstChild("LongBone") : nil
-    const Part = (Own and Own:IsA("BasePart") ? Own : Template):Clone()
+    const Part = (Long ? LongTemplate : Template):Clone()
     -- The root is the hitbox's shape, unseen; the mesh welded to it is what shows
     Part.Anchored = true
     Part.CanCollide = false

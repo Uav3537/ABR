@@ -23,11 +23,15 @@ export const SLOW_SATURATION = -0.8
 
 export const SLOW_CONTRAST = 0.15
 
--- The spear going in: a ball and a ring of the soul's colour thrown out from it, this big, over
--- this long
+-- A hit's burst: a star, a ring and sparks of the soul's colour out of it, this big across
 const IMPALE_BURST = 8
 
-const IMPALE_BURST_TIME = 0.35
+-- The textures of the particles made here (the star's and the ring's are the gun's own, Assets.
+-- Models.Asgore.Gun): UltCutscene has them drawn ahead, or their first burst would not show
+const STAR_TEXTURE = "rbxassetid://16034740932"
+const RING_TEXTURE = "rbxassetid://15982238722"
+const SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+export const BURST_TEXTURES = [STAR_TEXTURE, RING_TEXTURE, SMOKE_TEXTURE]
 
 export const CHAIN_SEEN = 0.35
 
@@ -84,6 +88,8 @@ export type CloneBody = {
     Root: BasePart,
     -- Its own parts and its gloves'
     Parts: BasePart[],
+    -- Its face: a part's LocalTransparencyModifier leaves its decals showing
+    Decals: Decal[],
     Gloves: Model | nil,
     Rig: PoseRig,
     Scale: number,
@@ -179,6 +185,8 @@ export type Playing = {
     Screen: CutsceneScreen | nil,
     Gui: ScreenGui | nil,
     ReleaseCamera: (() => void) | nil,
+    -- The two's name tags and damage numbers, hidden for the viewers until it is over
+    Tags: BillboardGui[],
     Fov: number,
     -- How much closer in the view is for a hit just landed (degrees off the shot's), dying down
     Punch: number,
@@ -215,27 +223,41 @@ export function PartOf(Model: Model | nil, Name: string): BasePart | nil {
 
 -- Dragged along the ground (Determination) ----------------------------------------------------
 
-export function Puff(At: Vector3, Color: Color3, Size: number, Away: Vector3) {
+-- An unseen point at At, its front looking along Way, for particles to come out of, gone after Life
+function Source(Name: string, At: Vector3, Way: Vector3, Life: number): Part {
     const Part = Instance.new("Part")
-    Part.Name = "Dust"
-    Part.Shape = Enum.PartType.Ball
+    Part.Name = Name
     Part.Anchored = true
     Part.CanCollide = false
     Part.CanQuery = false
     Part.CanTouch = false
-    Part.CastShadow = false
-    Part.Material = Enum.Material.SmoothPlastic
-    Part.Color = Color
-    Part.Transparency = 0.35
-    Part.Size = Vector3.one * Size * 0.4
-    Part.CFrame = CFrame.new(At)
+    Part.Transparency = 1
+    Part.Size = Vector3.one * 0.1
+    const Upward = math.abs(Way.Unit.Y) > 0.99 ? Vector3.xAxis : Vector3.yAxis
+    Part.CFrame = CFrame.lookAt(At, At + Way, Upward)
     Part.Parent = EffectsFolder
-    TweenService:Create(Part, TweenInfo.new(DUST_LIFE, Enum.EasingStyle.Quad), {
-        Size: Vector3.one * Size,
-        Transparency: 1,
-        CFrame: CFrame.new(At + Away + Vector3.new(0, Size * 0.4, 0)),
-    }):Play()
-    task.delay(DUST_LIFE, () => Part:Destroy())
+    task.delay(Life, () => Part:Destroy())
+    return Part
+}
+
+export function Puff(At: Vector3, Color: Color3, Size: number, Away: Vector3) {
+    const Drift = Away + Vector3.new(0, Size * 0.4, 0)
+    const Smoke = Instance.new("ParticleEmitter")
+    Smoke.Enabled = false
+    Smoke.Texture = SMOKE_TEXTURE
+    Smoke.Color = ColorSequence.new(Color)
+    Smoke.Size = NumberSequence.new(Size * 0.5, Size * 1.4)
+    Smoke.Transparency = NumberSequence.new([NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(0.4, 0.6), NumberSequenceKeypoint.new(1, 1)])
+    Smoke.Lifetime = NumberRange.new(DUST_LIFE * 0.8, DUST_LIFE * 1.5)
+    Smoke.Rotation = NumberRange.new(0, 360)
+    Smoke.RotSpeed = NumberRange.new(-50, 50)
+    Smoke.EmissionDirection = Enum.NormalId.Front
+    Smoke.Speed = NumberRange.new(Drift.Magnitude * 1.5, Drift.Magnitude * 3)
+    Smoke.Drag = 2.5
+    Smoke.SpreadAngle = Vector2.new(25, 25)
+    Smoke.LightInfluence = 1
+    Smoke.Parent = Source("Dust", At, Drift, DUST_LIFE * 1.6)
+    Smoke:Emit(2)
 }
 
 -- Hides everything of Root (its parts, faces, sparks, lights, name over its head) until Reveal
@@ -317,31 +339,48 @@ export function RopePart(Name: string, Size: Vector3): Part {
     return Part
 }
 
--- The spear going in: a ball and a ring of the soul's colour thrown out from At, facing Way
+-- A hit's burst at At: a star and a ring that open and are gone, and sparks thrown out mostly along
+-- Way. In Color (Patience's own if left out), Size across
 export function ImpaleBurst(At: Vector3, Way: Vector3, Color?: Color3, Size?: number) {
     const Burst = Size ?? IMPALE_BURST
-    const Info = TweenInfo.new(IMPALE_BURST_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-    const Ball = RopePart("PatienceBurst", Vector3.one)
-    Ball.Shape = Enum.PartType.Ball
-    Ball.Transparency = 0.3
-    Ball.CFrame = CFrame.new(At)
-    Ball.Parent = EffectsFolder
-    TweenService:Create(Ball, Info, { Size: Vector3.one * Burst * 0.6, Transparency: 1 }):Play()
-    const Ring = RopePart("PatienceBurst", Vector3.new(0.2, 1, 1))
-    Ring.Shape = Enum.PartType.Cylinder
-    Ring.Transparency = 0.2
-    -- The cylinder's length (its X) along the spear
-    Ring.CFrame = CFrame.lookAt(At, At + Way) * CFrame.Angles(0, math.pi / 2, 0)
-    Ring.Parent = EffectsFolder
-    if(Color) {
-        Ball.Color = Color
-        Ring.Color = Color
+    const Tint = Color ?? SOULS[4].Color
+    const From = Source("AsgoreUltBurst", At, Way, 0.8)
+    const Make = (Texture: string, Brightness: number): ParticleEmitter => {
+        const Emitter = Instance.new("ParticleEmitter")
+        Emitter.Enabled = false
+        Emitter.Texture = Texture
+        Emitter.Color = ColorSequence.new(Tint:Lerp(Color3.new(1, 1, 1), 0.35), Tint)
+        Emitter.LightEmission = 1
+        Emitter.LightInfluence = 0
+        Emitter.Brightness = Brightness
+        -- In front of the body it is on, which would hide the middle of it
+        Emitter.ZOffset = 1.5
+        Emitter.Parent = From
+        return Emitter
     }
-    TweenService:Create(Ring, Info, { Size: Vector3.new(0.05, Burst, Burst), Transparency: 1 }):Play()
-    task.delay(IMPALE_BURST_TIME, () => {
-        Ball:Destroy()
-        Ring:Destroy()
-    })
+    const Star = Make(STAR_TEXTURE, 3)
+    Star.Size = NumberSequence.new([NumberSequenceKeypoint.new(0, Burst * 0.5), NumberSequenceKeypoint.new(0.3, Burst * 1.3), NumberSequenceKeypoint.new(1, 0)])
+    Star.Lifetime = NumberRange.new(0.14, 0.18)
+    Star.Rotation = NumberRange.new(0, 360)
+    Star.Speed = NumberRange.new(0)
+    const Ring = Make(RING_TEXTURE, 2)
+    Ring.Size = NumberSequence.new(Burst * 0.2, Burst * 1.4)
+    Ring.Transparency = NumberSequence.new(0.1, 1)
+    Ring.Lifetime = NumberRange.new(0.25)
+    Ring.Speed = NumberRange.new(0)
+    const Sparks = Make(STAR_TEXTURE, 3)
+    Sparks.Size = NumberSequence.new(Burst * 0.12, 0)
+    -- Drawn out along the way each flies
+    Sparks.Orientation = Enum.ParticleOrientation.VelocityParallel
+    Sparks.Squash = NumberSequence.new(2)
+    Sparks.Lifetime = NumberRange.new(0.2, 0.45)
+    Sparks.EmissionDirection = Enum.NormalId.Front
+    Sparks.SpreadAngle = Vector2.new(80, 80)
+    Sparks.Speed = NumberRange.new(Burst * 3, Burst * 8)
+    Sparks.Drag = 5
+    Star:Emit(1)
+    Ring:Emit(1)
+    Sparks:Emit(math.floor(6 + Burst * 1.5))
 }
 
 -- A glowing ball of the soul's light, touching nothing

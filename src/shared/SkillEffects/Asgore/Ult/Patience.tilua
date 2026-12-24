@@ -12,19 +12,23 @@ const RunService = game:GetService("RunService")
 const TweenService = game:GetService("TweenService")
 
 -- Patience: the rope (a Beam, the soul's colour) from the caster's left hand, this wide, thrown
--- out in waves this big (studs) that die down as it goes; caught, two rings of it round the one
--- caught's torso, this big across, this far over and under its middle
+-- out in waves this big (studs) that die down as it goes; caught, coils of it round the one
+-- caught's torso (four bars each), this thick, this far over and under its middle (shares of its
+-- height), tilted one way and the other (degrees)
 const ROPE_WIDTH = 0.2
 
 const ROPE_WAVE = 2.5
 
 const ROPE_FADE = 0.25
 
-const RING_SIZE = 2.7
+const RING_THICK = 0.14
 
-const RING_THICK = 0.3
+const RING_SPOTS = [0.3, 0.12, -0.06, -0.24]
 
-const RING_SPOTS = [0.45, -0.35]
+const RING_TILT = 6
+
+-- The burst as the spear goes in: small, the camera being right behind the one on it
+const IMPALE_BURST = 4
 
 -- How grey and blue the screen gets as time slows (its two's)
 const PATIENCE_TINT = Color3.fromRGB(205, 245, 255)
@@ -60,7 +64,7 @@ function ThrowRope(Patience: PatienceState, Caster: Model) {
     Patience.Tip = Tip
 }
 
--- The rope's end round the one caught: two rings round its torso, the rope tied on there
+-- The rope's end round the one caught: coils round its torso, the rope tied on there
 function CatchRope(Patience: PatienceState, Target: Model) {
     const Torso = PartOf(Target, "Torso") ?? RootOf(Target)
     const Rope = Patience.Rope
@@ -73,22 +77,31 @@ function CatchRope(Patience: PatienceState, Target: Model) {
     Patience.Caught = Caught
     Patience.Tip?:Destroy()
     Patience.Tip = nil
-    for(const Spot of RING_SPOTS) {
-        const Ring = RopePart("PatienceRing", Vector3.new(RING_THICK, RING_SIZE, RING_SIZE))
-        Ring.Shape = Enum.PartType.Cylinder
-        Ring.Anchored = false
-        Ring.Massless = true
-        Ring.Transparency = 0.2
-        -- The cylinder's length (its X) along the torso's up
-        const Offset = CFrame.new(0, Spot, 0) * CFrame.Angles(0, 0, math.pi / 2)
-        Ring.CFrame = Torso.CFrame * Offset
-        const Weld = Instance.new("Weld")
-        Weld.Part0 = Torso
-        Weld.Part1 = Ring
-        Weld.C0 = Offset
-        Weld.Parent = Ring
-        Ring.Parent = EffectsFolder
-        Patience.Rings:push(Ring)
+    -- The torso's own size and a little over (the root has the same), so a coil lies on it
+    const Wide = Torso.Size.X + RING_THICK
+    const Deep = Torso.Size.Z + RING_THICK
+    for(const [Index, Spot] of ipairs(RING_SPOTS)) {
+        const Coil = CFrame.new(0, Spot * Torso.Size.Y, 0) * CFrame.Angles(0, 0, math.rad(Index % 2 == 0 ? RING_TILT : -RING_TILT))
+        const Sides = [
+            { Size: Vector3.new(Wide + RING_THICK, RING_THICK, RING_THICK), At: Vector3.new(0, 0, Deep / 2) },
+            { Size: Vector3.new(Wide + RING_THICK, RING_THICK, RING_THICK), At: Vector3.new(0, 0, -Deep / 2) },
+            { Size: Vector3.new(RING_THICK, RING_THICK, Deep), At: Vector3.new(Wide / 2, 0, 0) },
+            { Size: Vector3.new(RING_THICK, RING_THICK, Deep), At: Vector3.new(-Wide / 2, 0, 0) },
+        ]
+        for(const Side of Sides) {
+            const Ring = RopePart("PatienceRing", Side.Size)
+            Ring.Anchored = false
+            Ring.Massless = true
+            const Offset = Coil * CFrame.new(Side.At)
+            Ring.CFrame = Torso.CFrame * Offset
+            const Weld = Instance.new("Weld")
+            Weld.Part0 = Torso
+            Weld.Part1 = Ring
+            Weld.C0 = Offset
+            Weld.Parent = Ring
+            Ring.Parent = EffectsFolder
+            Patience.Rings:push(Ring)
+        }
     }
 }
 
@@ -161,7 +174,7 @@ export function StepPatience(Play: Playing) {
     if(Once("Impale", PATIENCE_TIMES.Impale) and Torso) {
         const CasterRoot = RootOf(Caster)
         const Way = CasterRoot ? Torso.Position - CasterRoot.Position : Play.Forward
-        ImpaleBurst(Torso.Position, Way.Magnitude > 1e-3 ? Way.Unit : Play.Forward)
+        ImpaleBurst(Torso.Position, Way.Magnitude > 1e-3 ? Way.Unit : Play.Forward, SOULS[4].Color, IMPALE_BURST)
     }
     if(Once("RopeGone", PATIENCE_TIMES.RopeGone)) DropRope(Patience, ROPE_FADE)
 }

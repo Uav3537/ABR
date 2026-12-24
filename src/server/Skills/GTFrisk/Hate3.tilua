@@ -3,7 +3,7 @@ import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
 import type { Hate3Catch, Hate3Layout } from "../../../shared/SkillEffects/GTFrisk/Hate3Timeline"
 import { CATCH_BELOW, CATCH_MARGIN, CaughtAt, CasterAt, Hate3Cut as Cut, Hate3Times as Times, KickWay, LayoutApex, LayoutDir, LayoutKick, MOVE_TIME, ORBIT_TIME, PUSH_DISTANCE, RadiusAt, RISE_TIME, SLASH_COUNT, SLASH_LEAVE, SLASH_TRAVEL, STAB_EVERY, TargetAt, TICK_EVERY, TICKS, VORTEX_AHEAD, VORTEX_HEIGHT, VORTEX_SPEED, VortexCenter } from "../../../shared/SkillEffects/GTFrisk/Hate3Timeline"
 import { MapParams } from "../../../shared/Common/Folders"
-import { CommonFolder, FindPath } from "../../../shared/Common/AssetFolders"
+import { CommonFolder } from "../../../shared/Common/AssetFolders"
 import { GetTargetEntities } from "../../../shared/Common/Hitbox"
 import { Damage } from "../../Combat/Damage"
 import { CancelKnockback, FootDepth, IsKnockedBack, Knockback, PlayHurtAnimation, PlayHurtSound } from "../../Combat/Knockback"
@@ -39,7 +39,7 @@ import { RootOf } from "../../../shared/Common/Instances"
 -- Only the two of them see it through the cutscene's camera; everyone else sees it in the world.
 -- Skipped (both voted), what is left of its damage is dealt at once and it is thrown away as at
 -- its end. Every number not the user's is a placeholder; its sounds are empty slots the user fills
--- (Assets.Sounds.Classes.GTFrisk.Default.Phase2.Hate.Hate3*)
+-- (Assets.Sounds.Classes.GTFrisk.Default.Hate.Hate3*)
 
 const RunService = game:GetService("RunService")
 
@@ -78,14 +78,10 @@ const FlyAnim = KnockbackAnims:WaitForChild<Animation>("Fly")
 const LayAnim = KnockbackAnims:WaitForChild<Animation>("Lay")
 const GetupAnim = KnockbackAnims:WaitForChild<Animation>("Getup")
 
--- Sound Name of the Hate page, else the common one at Fallback (Assets.Sounds.Common), if any.
--- One with no SoundId yet (a slot the user hasn't filled) is as good as none
-function HateSound(Phase: number, Name: string, Fallback?: string): Sound | nil {
+-- Sound Name of the Hate page, if any. One with no SoundId yet (a slot the user hasn't filled) is as good as none
+function HateSound(Phase: number, Name: string): Sound | nil {
     const Own = GTFriskSound(Phase, "Hate", Name)
-    if(Own and Own.SoundId ~= "") return Own
-    if(not Fallback) return nil
-    const Found = FindPath(CommonFolder("Sounds"), Fallback)
-    return Found and Found:IsA("Sound") and Found.SoundId ~= "" ? Found : nil
+    return Own and Own.SoundId ~= "" ? Own : nil
 }
 
 -- One vortex, as it goes
@@ -272,8 +268,8 @@ function PlayCutscene(Vortex: Vortex, Target: Model, TargetRoot: BasePart, Catch
         Dealt += Amount
         return Damage(Character, Target, Hit(Amount, true))
     }
-    const Sound = (Name: string, At: Vector3 | BasePart, Fallback?: string) => {
-        const Template = HateSound(Phase, Name, Fallback)
+    const Sound = (Name: string, At: Vector3 | BasePart) => {
+        const Template = HateSound(Phase, Name)
         if(Template) PlaySound(Template, At)
     }
     const Anim = (Name: string) => GTFriskAnimation(Phase, "Hate", Name)
@@ -326,7 +322,7 @@ function PlayCutscene(Vortex: Vortex, Target: Model, TargetRoot: BasePart, Catch
         PlayCaster(RunAnim, 0.1, "None")
         if(not At(Cut.RunEnd)) return
         PlayCaster(JumpAnim, 0.05, "Hold")
-        Sound("Hate3Jump", CasterRoot, "Knockback")
+        Sound("Hate3Jump", CasterRoot)
         if(not At(Cut.KickStart)) return
         PlayCaster(KickAnim, 0.05, "Hold")
         Sound("Hate3KickSwing", CasterRoot)
@@ -336,13 +332,13 @@ function PlayCutscene(Vortex: Vortex, Target: Model, TargetRoot: BasePart, Catch
         const Kick = Deal(KICK_DAMAGE)
         if(not Kick.Dodged) PlayHurtSound(Target)
         PlayTarget(FlyAnim, "Hold")
-        Sound("Hate3Kick", TargetRoot, "Knockback")
+        Sound("Hate3Kick", TargetRoot)
         if(not At(Cut.TurnStart)) return
         PlayCaster(JumpAnim, 0.15, "Hold")
         if(not At(Cut.Land)) return
         PlayTarget(LayAnim, "Hold")
         FireAll("KnockbackImpact", "Ground", CFrame.lookAt(Land - Vector3.new(0, TargetFeet, 0), Land - Vector3.new(0, TargetFeet, 0) + Vector3.yAxis), nil)
-        Sound("Hate3KickImpact", Land, "GroundHit2")
+        Sound("Hate3KickImpact", Land)
         if(not At(Cut.TurnEnd)) return
         StopAnimations(Character, CasterAnims, 0.2)
 
@@ -371,7 +367,7 @@ function PlayCutscene(Vortex: Vortex, Target: Model, TargetRoot: BasePart, Catch
         -- caster's hands
         if(not At(Cut.PushStart)) return
         PlayTarget(FlyAnim, "Hold")
-        Sound("Hate3Push", TargetRoot, "Knockback")
+        Sound("Hate3Push", TargetRoot)
         if(not At(Cut.Daggers)) return
         StopAnimations(Character, CasterAnims, 0.2)
         Sound("Hate3Daggers", CasterRoot)
@@ -416,7 +412,7 @@ function PlayCutscene(Vortex: Vortex, Target: Model, TargetRoot: BasePart, Catch
     if(not IsDead(Character)) Stun(Character, AFTER_STUN, true)
     const Left = CUTSCENE_DAMAGE - Dealt
     if(Left > 0) Deal(Left)
-    Sound("Hate3Final", TargetRoot, "Knockback")
+    Sound("Hate3Final", TargetRoot)
     PlayHurtSound(Target)
     const Way = FlatUnit(TargetRoot.Position - CasterRoot.Position, Away)
     const Up = math.rad(FINAL_UP)
@@ -487,7 +483,7 @@ export function Hate3(Context: SkillContext) {
         Caught: {},
     }
     FireAll("Hate3Vortex", Vortex.Id, Vortex.ReleasedAt, Vortex.Start, Vortex.Distance)
-    const Sent = HateSound(Phase, "Hate3Vortex", "Knockback")
+    const Sent = HateSound(Phase, "Hate3Vortex")
     if(Sent) PlaySound(Sent, Root)
 
     -- It catches whoever it reaches while it goes, each spun on their own

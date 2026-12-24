@@ -1,7 +1,165 @@
-import type { ClassInfo } from "../ClassConfig"
+import type { ClassConfig, ClassInfo } from "../ClassConfig"
+import { ClassFolder, Assets } from "../../Common/AssetFolders"
 
--- SSChara: shown in the menu, not made yet, so it has no Config: only what the menu says of it
--- (shared/Classes/ClassConfig's ClassInfos), from the original game's ReplicatedStorage.CharacterInfo
+-- Storyshift Chara: three phases in the original, being made one at a time, so she can't be spawned yet
+-- (shared/Classes/ClassConfig's Classes and Configs). SSCharaPhase1 is her first phase's basics.
+--
+-- Values come from the original's Module and Controller (decompiled/ABL_dump/SSCharaControllerModule,
+-- SSCharaController) and the live game (observed/SSChara/Lmb, 2026-12-25). Nothing is filled in from another
+-- class (the user's word): what was not seen is left out, and named at SSCharaPhase1
+
+const Animations = ClassFolder("Animations", "SSChara", 1)
+const Sounds = ClassFolder("Sounds", "SSChara", 1)
+const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("SSChara")
+
+const Anim = (Name: string) => Animations:WaitForChild<Animation>(Name)
+const Lmbs = Animations:WaitForChild("Lmbs")
+const Swing = (Name: string) => Lmbs:WaitForChild<Animation>(Name)
+const Dashs = Animations:WaitForChild("Dashs")
+
+-- Each swing is one of two, sound and hit alike: a cut of her knife, or the fourth and the fifth, blunt
+const BluntSwing = Sounds:WaitForChild<Sound>("BluntLmb")
+const BluntHit = Sounds:WaitForChild<Sound>("BluntHit")
+
+-- What the formula (server/Combat/Damage's GetDamage) makes Seen, on the 150DefenseDummy at her Attack 125
+const Dealt = (Seen: number) => Seen * 150 / 125
+
+const RED = Color3.fromRGB(255, 0, 0)
+
+-- The same on every page and in every phase
+const Combo: ClassConfig["Combo"] = {
+    -- The original's Comboamt, attackdebounce, combodebounce, combodebounce2 (unset: 1.5) and the
+    -- Controller's 0.475 s swing
+    Amount: 6,
+    AttackDebounce: 0.28,
+    Debounce: 2,
+    Reset: 1.5,
+    SwingTime: 0.475,
+    -- Nothing is held out for the swings, so this is not used
+    BoneTime: 0,
+    Hitbox: {
+        -- The original's sphere of radius 2.5, 2.5 studs in front (her Module's HitDistEquation)
+        Shape: Hitboxes:WaitForChild<Part>("Lmb"),
+        Offset: 2.5,
+        -- The Controller's 0.15 + 0.05
+        Delay: 0.2,
+        -- Seen on Sans, whom the hits came slowly enough to: 7 studs a second for the 0.75 s of its stun
+        Knockback: 5.25,
+        KnockbackTime: 0.75,
+        Damage: { Damage: Dealt(1.714), KR: false, TrueDamage: false, BreakBlock: false, Melee: true },
+        Damages: {
+            [4]: { Damage: Dealt(0.857), KR: false, TrueDamage: false, BreakBlock: false, Melee: true },
+            [5]: { Damage: Dealt(0.857), KR: false, TrueDamage: false, BreakBlock: false, Melee: true }
+        },
+        Stun: 0.75
+    },
+    Finisher: {
+        -- The original's Combodel
+        ExtraDelay: 0.1,
+        -- Its Vel: 0.5 across and 0.25 up, studs a 1/60 s
+        Up: 0.5,
+        Damage: { Damage: Dealt(1.714), KR: false, TrueDamage: false, BreakBlock: true, Melee: true },
+        Knockback: {
+            Strength: 60 * math.sqrt(0.5 * 0.5 + 0.25 * 0.25),
+            -- Fell from 0.74 and 0.76 s
+            AirTime: 0.75,
+            SlideDivide: 1.03,
+            CentreLanding: true,
+            Color: RED
+        }
+    }
+}
+
+-- Phase 1. Left out until seen: Death, and the pages' other skills
+export const SSCharaPhase1 = {
+    Anims: {
+        Idle: Anim("Idle"),
+        Walk: Anim("Walk"),
+        Run: Anim("Run"),
+        Block: Anim("Block"),
+        BlockStart: Anim("Block"),
+        Dash: {
+            W: Dashs:WaitForChild<Animation>("Forward"),
+            A: Dashs:WaitForChild<Animation>("Left"),
+            S: Dashs:WaitForChild<Animation>("Backward"),
+            D: Dashs:WaitForChild<Animation>("Right")
+        },
+        Melee: [Swing("1"), Swing("2"), Swing("3"), Swing("4"), Swing("5"), Swing("6")]
+    },
+    -- Seen: 6 taken and 4 given back every 0.5 s, the first two times only 2, from 2 s after the last use
+    Stamina: { DashCost: 10, RunDrain: 12, Regen: 8, RegenDelay: 2 },
+    Music: Sounds:WaitForChild<Sound>("Theme"),
+    -- The original's ChatModule
+    Chat: { Color: RED, Sound: Sounds:WaitForChild<Sound>("Chat") },
+    Sounds: {
+        Lmb: Sounds:WaitForChild<Sound>("Lmb"),
+        Lmbs: { [4]: BluntSwing, [5]: BluntSwing },
+        LmbHit: Sounds:WaitForChild<Sound>("LmbHit"),
+        LmbHits: { [4]: BluntHit, [5]: BluntHit },
+        Teleport: Sounds:WaitForChild<Sound>("Teleport")
+    },
+    -- The original's walkspeed and runspeed, and the 90 studs a second its Vel pushes a dash at, having no dashspeed
+    Speed: { Walk: 9, Run: 45, Dash: 90 },
+    DashPush: true,
+    -- Aimed over 500 studs off, she went exactly 100 (observed/SSChara/Teleport)
+    TeleportRange: 100,
+    TeleportMana: 5,
+    -- Her model's GetScale, live
+    Size: 0.85,
+    DefaultCooldown: { Dash: 0.7, Teleport: 2 },
+    JumpCooldown: 0.15 + 10.69,
+    Combo: Combo,
+    Cooldown: {
+        -- The original's default dashtime
+        DashTime: 0.2,
+        Callback: () => {}
+    },
+    Pages: [
+        {
+            Name: "Knives",
+            Skills: [
+                -- Slashes: one before her held under a cutscene, cut six times and sent flying (server/Skills/
+                -- SSChara/Slashes). 30 s and 8.3 Mana seen live
+                { Cooldown: 30, Ult: 0, Holdable: false, Mana: 8.3, NoAim: true },
+                -- Fourway: four knives meeting where she aims (server/Skills/SSChara/Fourway). Seen live, but for
+                -- the uses coming back all at once as every class's do (the user's word), not each on its own
+                { Cooldown: 25, Ult: 0, Holdable: false, Mana: 5, Uses: 3 },
+                -- Mirror: one before her driven into the ground, then two blasters fired through them (server/
+                -- Skills/SSChara/Mirror). Seen live, a miss costing the same
+                { Cooldown: 40, Ult: 0, Holdable: false, Mana: 26, NoAim: true },
+                -- Throw: six knives that follow her aim (server/Skills/SSChara/Throw), the user's own. AimTime:
+                -- until the last of them is gone
+                { Cooldown: 35, Ult: 0, Holdable: false, Mana: 5, AimTime: 3 }
+            ],
+            OnChange: () => {}
+        },
+        {
+            Name: "Blasters",
+            Skills: [
+                -- Blasters1: a blaster fired where she aims (server/Skills/SSChara/Blasters1). Seen live, a miss
+                -- costing the same
+                { Cooldown: 18, Ult: 0, Holdable: false, Mana: 20 / 3 }
+            ],
+            OnChange: () => {}
+        }
+    ],
+    OnMelee: () => {},
+    LmbHitEffect: "Knife2",
+    LmbHitEffects: { [4]: "Blunt", [5]: "Blunt" },
+    -- The original's MeleeSlashDirs: none on the blunt two
+    MeleeSlashes: {
+        [1]: { Delay: 0.25, Rotation: CFrame.Angles(0, math.rad(25), math.rad(75)) * CFrame.Angles(math.rad(-45), 0, 0), Speed: 1, Color: RED },
+        [2]: { Delay: 0.25, Rotation: CFrame.Angles(0, math.rad(35), 0) * CFrame.Angles(0, 0, math.rad(-60)), Speed: 1, Color: RED },
+        [3]: { Delay: 0.25, Rotation: CFrame.Angles(0, math.rad(25), 0) * CFrame.Angles(0, 0, math.rad(110)) * CFrame.Angles(math.rad(-55), 0, 0), Speed: 1, Color: RED },
+        [6]: { Delay: 0.35, Rotation: CFrame.Angles(math.rad(30), 0, math.rad(180)), Speed: 0.8, Color: RED }
+    },
+    -- Seen: her dash shows and sounds of nothing
+    OnDash: () => {},
+    OnTeleport: () => {}
+} satisfies Partial<ClassConfig>
+
+-- What the menu says of her (shared/Classes/ClassConfig's ClassInfos), from the original game's
+-- ReplicatedStorage.CharacterInfo. Its two stats are the menu's; the third phase's are not known yet
 export const SSCharaInfo = {
     Name: "Chara",
     Image: 18756328975,

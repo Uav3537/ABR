@@ -1,4 +1,4 @@
-import { CasterSoulRip, DASH_FROM, KICK_DISTANCE, SOUL_FLOOR, SoulCrack, SoulSquash, TargetSoulRip, XTFriskSoulRipTimes as Times } from "./SoulRipTimeline"
+import { CasterSoulRip, DASH_FROM, SOUL_FLOOR, SoulCrack, SoulSquash, TARGET_DISTANCE, TargetSoulRip, XTFriskSoulRipTimes as Times } from "./SoulRipTimeline"
 import { DropStandIn, PoseStandIn, ReadyStandIn, Rush, WideFov } from "../GTGaster/CounterEffect"
 import type { StandIn } from "../GTGaster/CounterEffect"
 import { ApplyGrade, BEAT, Backdrop, CRIT_RED, InCrit, MakeMotes, MakePaint, MakeSpray, MakeStrands, SOUL_RED, SoulBeat, WHITE } from "./SoulRipParts"
@@ -6,7 +6,7 @@ import { BodyTrail, Glitch, Ring, Sparks, SpeedLines } from "./RewriteEffect"
 import { SetLocalHidden } from "../Sans/TeleCounterEffect"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { CloseScreen, FlashScreen, IsViewer, OpenScreen, PlayEncounter, PlayFlat, TakeCamera } from "../../Effects/Cutscene"
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder } from "../../Common/Folders"
 import { Clamp01, EaseOut, FlatUnit, Lerp, Smooth } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
@@ -15,14 +15,14 @@ import { BASE_FOV } from "../../Camera/Fov"
 import { StartShake, StopShake } from "../../Camera/CameraShaker"
 
 -- XTFrisk's SoulRip (Overwrite3, ABR's own) as each client sees it, on the server's clock
--- (SoulRipTimeline). The server holds both and kicks (server/Skills/XTFrisk/SoulRip); shown here,
+-- (SoulRipTimeline). The server holds both and sends it off (server/Skills/XTFrisk/SoulRip); shown here,
 -- both R15 stand-ins (ReplicatedStorage.StandIns) and the soul, Undertale's pixel heart, torn out,
 -- thrown down and stamped to pieces: flat red (a Highlight, as neon's glow hid its shape), always
 -- turned to whoever watches. The camera is laid out shot by shot (PlayViewer): one thing a shot, all
 -- from his right, so he is always on the left of the picture. The caster and the target alone see it in Counter's black ball
--- (Assets.Models.XTFrisk.Void), with the camera; everyone else sees it where they stand. The kick
--- lands there and both are frozen on it (the hit stop) until Launch, when it is back in the world,
--- the target itself again, sent off by its knockback. His hand going in is the critical hit: held
+-- (Assets.Models.XTFrisk.Void), with the camera; everyone else sees it where he stands. At
+-- Launch it is back in the world, the target itself again where it was before it, sent off his way
+-- by its knockback. His hand going in is the critical hit: held
 -- until CritEnd, red behind the two and both black. That, the rest of the colours and what flies off
 -- are SoulRipParts'. Its sounds are his phase's Overwrite/SoulRip* (animations/XTFriskSoulRipSetup)
 -- and SoulPull, but for the two's Encounter as it starts
@@ -34,8 +34,6 @@ const CAMERA_BIND = "XTFriskSoulRipCamera"
 const PURPLE = Color3.fromRGB(183, 0, 255)
 -- A moment this late (a client that came in late) is not played
 const LATE = 0.15
--- How far the two shake through the hit stop at scale 1, as it dies down
-const HIT_STOP_SHAKE = 0.06
 -- How often his dash leaves a copy of him
 const DASH_TRAIL = 0.04
 
@@ -181,14 +179,14 @@ const Playing: { [number]: () => void } = {}
 -- CasterName and TargetName: the two, as the server names them; Caster and Target: their models, if
 -- this client has them. Their stand-ins ("" for none), each one's root its Height over the ground, at
 -- its scale. Origin: the ground under the caster, facing the target. VoidAt: where the black ball
--- goes. Phase: his, for his sounds
-export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: string, TargetName: string, Caster: Model | nil, Target: Model | nil, CasterStandIn: string, CasterHeight: number, Scale: number, TargetStandIn: string, TargetHeight: number, TargetScale: number, Origin: CFrame, VoidAt: Vector3, Phase: number) {
+-- goes. TargetAt: the target's own root, where it is sent off from. Phase: his, for his sounds
+export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: string, TargetName: string, Caster: Model | nil, Target: Model | nil, CasterStandIn: string, CasterHeight: number, Scale: number, TargetStandIn: string, TargetHeight: number, TargetScale: number, Origin: CFrame, VoidAt: Vector3, TargetAt: Vector3, Phase: number) {
     const Now = () => workspace:GetServerTimeNow() - StartedAt
     if(Now() > Times.End) return
     Playing[Id]?.()
 
     const Viewer = IsViewer(CasterName, TargetName)
-    -- Where it is shown until Launch: in the black for the two, where they stand for the rest
+    -- Where it is shown until Launch: in the black for the two, where he stands for the rest
     const Scene = Viewer ? Origin.Rotation + VoidAt : Origin
     const CasterDouble: StandIn = ReadyStandIn(CasterStandIn, Scale, Scene * CFrame.new(0, CasterHeight, 0), Caster)
     const TargetDouble: StandIn = ReadyStandIn(TargetStandIn, TargetScale, Scene * CFrame.new(0, TargetHeight, 0), Target)
@@ -203,11 +201,11 @@ export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: st
     }
     const PhaseColor = Phase == 2 ? SOUL_RED : PURPLE
     const Forward = Scene.LookVector
-    const Chest = Scene * (Vector3.new(0, 3.1, -KICK_DISTANCE) * Scale)
+    const Chest = Scene * (Vector3.new(0, 3.1, -TARGET_DISTANCE) * Scale)
     const Floor = Scene * (SOUL_FLOOR * Scale)
     const Soul = MakeSoul(Scale, Floor.Y)
-    const PaintCaster = MakePaint(CasterDouble, false, Viewer, PhaseColor)
-    const PaintTarget = MakePaint(TargetDouble, true, Viewer, PhaseColor)
+    const PaintCaster = MakePaint(CasterDouble, false, Viewer)
+    const PaintTarget = MakePaint(TargetDouble, true, Viewer)
     const Spray = MakeSpray(Chest + Forward * 0.5 * Scale, Scene.Rotation, Scale, Viewer)
     const Strands = MakeStrands(Scale)
     -- The soul's light in the target's chest, as his hand closes on it and it comes
@@ -285,7 +283,7 @@ export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: st
         if(not Found or not Found:IsA("Sound") or Found.SoundId == "") return nil
         return Viewer ? PlayFlat(Found) : PlaySound(Found, At)
     }
-    const PlayOwn = (Name: string): Sound | nil => Play(FindPath(FindClassFolder("Sounds", "XTFrisk", Phase), `Overwrite/${Name}`), Origin.Position)
+    const PlayOwn = (Name: string): Sound | nil => Play(FindClassAsset("Sounds", "XTFrisk", Phase, `Overwrite/${Name}`), Origin.Position)
     -- His hand, and the target's chest, as they are
     const HandAt = (): Vector3 => {
         const Hand = CasterDouble.Model?:FindFirstChild("RightHand")
@@ -357,20 +355,11 @@ export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: st
             Ring(Floor + Vector3.yAxis * 0.1, Vector3.yAxis, 1 * Scale, 14 * Scale, 0.6 * Scale, 0.4, SOUL_RED, 0.1)
             Sparks(Floor + Vector3.yAxis * 0.3 * Scale, Vector3.yAxis, 26, SOUL_RED, Scale)
         } },
-        { At: Times.Whip, Do: () => PlayOwn("SoulRipSwing") },
-        -- The kick lands, on the target's stand-in: both frozen on it till Launch
-        { At: Times.Kick, Do: () => {
-            PlayOwn("SoulRipKick")
-            const At = ChestAt()
-            Ring(At + Forward * 0.8 * Scale, Forward, 1 * Scale, 7 * Scale, 0.5 * Scale, 0.25, WHITE, 0.3)
-            Sparks(At, Forward, 16, WHITE, Scale)
-            Sparks(At, Forward, 12, PhaseColor, Scale)
-        } },
+        -- Sent off his way
         { At: Times.Launch, Do: () => {
             PlayOwn("SoulRipLaunch")
-            const At = Origin * (Vector3.new(0, 3, -KICK_DISTANCE) * Scale)
-            Ring(At, Forward, 2 * Scale, 20 * Scale, 1.2 * Scale, 0.45, PhaseColor, 0.1)
-            Ring(At + Forward * 4 * Scale, Forward, 2 * Scale, 12 * Scale, 0.8 * Scale, 0.35, WHITE, 0.2)
+            Ring(TargetAt, -Forward, 2 * Scale, 20 * Scale, 1.2 * Scale, 0.45, PhaseColor, 0.1)
+            Ring(TargetAt - Forward * 4 * Scale, -Forward, 2 * Scale, 12 * Scale, 0.8 * Scale, 0.35, WHITE, 0.2)
         } },
     ]
     for(At = Times.Pull + BEAT, Times.Release, BEAT) Moments:push({ At: At, Do: () => PlayOwn("SoulRipBeat") })
@@ -383,7 +372,7 @@ export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: st
     Moments:sort((A, B) => A.At < B.At)
     let Next = 1
 
-    if(Viewer) ReleaseViewer = PlayViewer(Now, Origin, Scene, Scale, PhaseColor)
+    if(Viewer) ReleaseViewer = PlayViewer(Now, Origin.Rotation + (TargetAt - Vector3.yAxis * 3 * Scale), Scene, Scale, PhaseColor)
 
     -- The soul as it is Cut seconds in: in his hand, flying down, lying, or in pieces
     let Released: Vector3 | nil = nil
@@ -430,7 +419,7 @@ export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: st
 
     -- Each stand-in as State has it, in Base
     const Pose = (Item: StandIn, Base: CFrame, Height: number, ItemScale: number, State: ReturnType<typeof CasterSoulRip>, Turn: number, Shake: number) => {
-        const At = Base * CFrame.new(State.X * Scale + Shake, Height + State.Y * ItemScale, State.Z * Scale) * CFrame.Angles(0, Turn + State.Yaw, 0)
+        const At = Base * CFrame.new(State.X * Scale + Shake, Height + State.Y * ItemScale, State.Z * Scale) * CFrame.Angles(0, Turn, 0)
         PoseStandIn(Item, At, State.From, State.To, State.Alpha, ItemScale)
     }
 
@@ -451,12 +440,10 @@ export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: st
 
         if(Cut < Times.Launch) {
             if(Target) SetLocalHidden(Target, TargetDouble.Model ? 1 : 0)
-            -- Through the hit stop both shake on the spot, less and less
-            const Stopped = Cut >= Times.Kick ? math.sin(Cut * 90) * HIT_STOP_SHAKE * Scale * (1 - Clamp01((Cut - Times.Kick) / (Times.Launch - Times.Kick))) : 0
-            Pose(CasterDouble, Scene, CasterHeight, Scale, CasterSoulRip(Cut), 0, Stopped * 0.4)
+            Pose(CasterDouble, Scene, CasterHeight, Scale, CasterSoulRip(Cut), 0, 0)
             -- The target is jarred as the hand goes in, dead still while the red holds, then trembles
             -- until its soul is out, and as that is stood on
-            let Shake = Stopped
+            let Shake = 0
             if(InCrit(Cut)) {
                 Shake = math.sin(Cut * 90) * 0.12 * Scale * (1 - Clamp01((Cut - Times.Thrust) / 0.2))
             } elseif((Cut >= Times.CritEnd and Cut < Times.Out) or (Cut >= Times.Stomp and Cut < Times.Shatter)) {
@@ -472,11 +459,11 @@ export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: st
             StepGlow(Cut)
             -- Here, not a moment: one skipped for being late would leave them off
             if(Cut >= Times.CritEnd and Tags.length > 0) ShowTags()
-            if(Ball) Ball.Color = Backdrop(Cut, PhaseColor)
+            if(Ball) Ball.Color = Backdrop(Cut)
             return
         }
 
-        -- Back in the world: he follows through where he stood, the target itself again
+        -- Back in the world: he straightens up where he stood, the target itself again
         Pose(CasterDouble, Origin, CasterHeight, Scale, CasterSoulRip(Cut), 0, 0)
         PaintCaster(Cut)
         if(Launched) return
@@ -492,8 +479,9 @@ export function PlayXTFriskSoulRip(Id: number, StartedAt: number, CasterName: st
 }
 
 -- What the two see besides: the bars, the camera and the grade (PhaseColor: his phase's), all gone by
--- Times.End. Gives back what puts it all back sooner (called off)
-function PlayViewer(Now: () => number, Origin: CFrame, Void: CFrame, Scale: number, PhaseColor: Color3): () => void {
+-- Times.End. Sent: the ground under the target's own spot, turned as Void is. Gives back what puts it
+-- all back sooner (called off)
+function PlayViewer(Now: () => number, Sent: CFrame, Void: CFrame, Scale: number, PhaseColor: Color3): () => void {
     const Look = (Base: CFrame, From: Vector3, To: Vector3): CFrame => CFrame.lookAt(Base * (From * Scale), Base * (To * Scale))
     const Camera = workspace.CurrentCamera
     -- Where it was, and how far from its own character: where it goes back to at the end, as
@@ -538,13 +526,7 @@ function PlayViewer(Now: () => number, Origin: CFrame, Void: CFrame, Scale: numb
         -- Closer as it cracks
         { At: Times.Stomp, Over: Times.Shatter - Times.Stomp, From: V(3.6, 0.9, -1.3), Near: V(2.6, 0.7, -1.4), To: V(-0.1, 0.7, -1.5), Fov: 48, Roll: -4, Punch: 6 },
         -- It in pieces, and the one it was
-        { At: Times.Shatter, Over: Times.Turn - Times.Shatter, From: V(6.4, 3.6, -0.8), Near: V(7.2, 4.2, -0.8), To: V(0, 2, -1.9), Fov: 56, Roll: -5, Punch: 14 },
-        -- Before him as he walks off from it, it on its knees behind him
-        { At: Times.Turn, Over: Times.Whip - Times.Turn, From: V(2.8, 3.2, 6), Near: V(2.4, 3.1, 5.2), To: V(0.1, 3.1, -0.8), Fov: 48 },
-        -- Round, the leg coming up
-        { At: Times.Whip, Over: Times.Kick - Times.Whip, From: V(7.6, 2.4, -0.6), Near: V(7, 2.3, -0.9), To: V(0, 2.4, -1.2), Fov: 56 },
-        -- Where it lands, held through the hit stop
-        { At: Times.Kick, Over: Times.Launch - Times.Kick, From: V(6.2, 1.6, -1), Near: V(5.2, 1.5, -1.3), To: V(0, 2.7, -2.1), Fov: 56, Roll: 8, Punch: 10 },
+        { At: Times.Shatter, Over: Times.Launch - Times.Shatter, From: V(6.4, 3.6, -0.8), Near: V(7.2, 4.2, -0.8), To: V(0, 2, -1.9), Fov: 56, Roll: -5, Punch: 14 },
     ]
 
     let ReleaseCamera: (() => void) | nil = nil
@@ -589,11 +571,6 @@ function PlayViewer(Now: () => number, Origin: CFrame, Void: CFrame, Scale: numb
             Glitch(Screen, SOUL_RED, 0.2)
             Jolt(6, 0.3)
         } },
-        -- The hit, shaking through the hit stop
-        { At: Times.Kick, Do: () => {
-            SpeedLines(Screen, Times.Launch - Times.Kick, WHITE, PhaseColor)
-            Jolt(5, Times.Launch - Times.Kick, 30)
-        } },
         -- Cut back to the world as it is sent off
         { At: Times.Launch, Do: () => {
             FlashScreen(Screen, WHITE, 0.15, 0.35)
@@ -625,9 +602,9 @@ function PlayViewer(Now: () => number, Origin: CFrame, Void: CFrame, Scale: numb
             View = Leaving:Lerp(Start.Rotation + (HeadOf() + Offset), Alpha)
             Fov = Lerp(LeavingFov, BASE_FOV, Alpha)
         } elseif(Cut >= Times.Launch) {
-            -- In the world from the side, drawing back after the one sent flying
+            -- In the world from the side, drawing back after the one sent flying his way (+Z)
             const Alpha = EaseOut((Cut - Times.Launch) / (Times.Return - Times.Launch))
-            View = Look(Origin, Vector3.new(15 + 6 * Alpha, 5 + 2 * Alpha, -3 - 9 * Alpha), Vector3.new(0, 3.2, -4 - 11 * Alpha))
+            View = Look(Sent, Vector3.new(15 + 6 * Alpha, 5 + 2 * Alpha, 0.4 + 9 * Alpha), Vector3.new(0, 3.2, 1.4 + 11 * Alpha))
             Fov = BASE_FOV
         } else {
             let Shot = Shots[1]

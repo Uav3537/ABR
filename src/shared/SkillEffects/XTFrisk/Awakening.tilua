@@ -11,7 +11,7 @@ import { Smooth, Clamp01 } from "../../Common/Math"
 -- XTFRISK_AWAKENING_TIME.
 --
 -- His own player gets the camera, the letterbox bars and the lines typed out in the bottom bar, and
--- plays the animation (Assets.Animations.Classes.XTFrisk.Default.Phase2.Awakening) on his
+-- plays the animation (Assets.Animations.Classes.XTFrisk.Default.Awakening) on his
 -- character, which Roblox shows everyone. Everyone else gets the lines over his head. Both hear
 -- the scream and the blings, and see his eyes flash with each
 
@@ -48,9 +48,9 @@ const FLASH_COUNT = 1
 const FLASH_LIFE = 1
 
 const Assets = () => {
-    const Sounds = ClassFolder("Sounds", "XTFrisk", 2)
+    const Sounds = ClassFolder("Sounds", "XTFrisk")
     return {
-        Animation: ClassFolder("Animations", "XTFrisk", 2):WaitForChild("Awakening", ASSET_WAIT) as Animation | nil,
+        Animation: ClassFolder("Animations", "XTFrisk"):WaitForChild("Awakening", ASSET_WAIT) as Animation | nil,
         Scream: Sounds:WaitForChild("AwakenScream", ASSET_WAIT) as Sound | nil,
         Bling: Sounds:WaitForChild("AwakenBling", ASSET_WAIT) as Sound | nil
     }

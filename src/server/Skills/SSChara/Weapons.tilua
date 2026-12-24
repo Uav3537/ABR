@@ -1,0 +1,9 @@
+import { AssetModels } from "../../../shared/Common/AssetFolders"
+import { AttachKnife } from "../XTFrisk/Weapons"
+
+-- The knife SSChara holds in her left hand, as the original's: Assets.Models.SSChara.Knife, at scale 1
+-- (animations/SSCharaSetup). Her animations move its Handle by name. To be put in before the character is
+-- scaled, where Core/Ingame's SpawnCharacter puts the other classes' in
+export function AttachSSCharaKnife(Character: Model) {
+    AttachKnife(Character, AssetModels:FindFirstChild("SSChara")?:FindFirstChild("Knife"), "SSKnife", "Left Arm")
+}

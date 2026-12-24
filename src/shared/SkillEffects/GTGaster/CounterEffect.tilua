@@ -7,7 +7,7 @@ import { Disc, GetTemplate, InRange, Spawn, SpawnBurst, Tween } from "../../Effe
 import { CloneStandIn, CloseScreen, FlashScreen, IsViewer, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
 import { RigOf } from "../../Effects/PoseSequence"
 import type { PoseRig } from "../../Effects/PoseSequence"
-import { AssetModels, CommonFolder, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
 import { EffectsFolder, MovesFolder } from "../../Common/Folders"
 import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
@@ -179,9 +179,9 @@ function MakeShield(At: CFrame, Scale: number, Time: number): BasePart[] {
 }
 
 -- The shield struck, heard from At: the counter's own sound (Assets.Sounds.Classes.GTGaster.
--- Default.Normal.CounterShield), or a perfect block's should Studio not have it
+-- Default.Normal.CounterShield)
 function PlayShieldSound(At: Vector3) {
-    const Sound = FindPath(FindClassFolder("Sounds", "GTGaster"), "Normal/CounterShield") ?? CommonFolder("Sounds"):FindFirstChild("PerfectBlock")
+    const Sound = FindPath(FindClassFolder("Sounds", "GTGaster"), "Normal/CounterShield")
     if(Sound and Sound:IsA("Sound")) PlaySound(Sound, At)
 }
 

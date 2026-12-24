@@ -1,4 +1,4 @@
-import { FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder } from "../../Common/Folders"
 import { GetConfig } from "../../Classes/ClassConfig"
 import { AnimatorOf, CloneStandIn } from "../../Effects/Cutscene"
@@ -78,7 +78,7 @@ export function PlayOverwriteHeal(Id: number, Character: Model, StartedAt: numbe
         Model.Parent = EffectsFolder
         Follow = RunService.RenderStepped:Connect(Draw)
 
-        const Anim = FindPath(FindClassFolder("Animations", "XTFrisk", Phase), "Overwrite/Heal")
+        const Anim = FindClassAsset("Animations", "XTFrisk", Phase, "Overwrite/Heal")
         const Animator = AnimatorOf(Model)
         if(Anim and Anim:IsA("Animation") and Animator) {
             const Track = Animator:LoadAnimation(Anim)

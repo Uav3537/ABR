@@ -2,7 +2,7 @@ import type { BodyPose } from "../GTGaster/CounterTimeline"
 import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 
 -- XTFrisk's SoulRip (Overwrite3, ABR's own), shared by the server (server/Skills/XTFrisk/SoulRip),
--- which holds both and kicks, and every client (shared/SkillEffects/XTFrisk/SoulRipEffect), which
+-- which holds both and sends it off, and every client (shared/SkillEffects/XTFrisk/SoulRipEffect), which
 -- shows it with stand-ins. Times are seconds from the warning's end. Places are in studs at scale 1,
 -- from the ground under the caster (Origin), facing the target: X right, Y up, Z back, so the target
 -- is toward -Z. The same places hold in the black ball. The story is the user's, its staging redone
@@ -13,7 +13,7 @@ import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
 --   free (Out); it drops to its knees;
 --   he looks at the soul, it reaching up for it, and throws it down; his foot comes down on it
 --   (Stomp), it holds, squashed and cracking, and gives (Shatter);
---   he turns his back on it, then whips round into the kick (Kick), held until Launch
+--   at Launch it is back in the world where it was, and sent off his way
 
 export const XTFriskSoulRipTimes = {
     Dash: 0.8,
@@ -34,15 +34,11 @@ export const XTFriskSoulRipTimes = {
     Lift: 6.4,
     Stomp: 6.8,
     Shatter: 7.6,
-    -- His back turned on it, then the kick wound up, and landing: both frozen on it (a hit stop,
-    -- still in the black) until Launch, when it is back in the world and the target is sent off
-    Turn: 8.25,
-    Whip: 8.95,
-    Kick: 9.15,
-    Launch: 9.75,
+    -- Back in the world, the target sent off from where it was
+    Launch: 8.25,
     -- The camera goes back where it was; at End he can act
-    Return: 10.3,
-    End: 10.7,
+    Return: 8.8,
+    End: 9.2,
 }
 const Times = XTFriskSoulRipTimes
 
@@ -51,8 +47,8 @@ export const REACH_SNAP = 0.1
 -- How long his foot takes from the squashed soul to the ground as it gives
 const SHATTER_DROP = 0.05
 
--- How far before him the target stands, in the cutscene and as it is kicked
-export const KICK_DISTANCE = 2.6
+-- How far before him the target stands in the cutscene
+export const TARGET_DISTANCE = 2.6
 -- How far back he dashes from
 export const DASH_FROM = 6.5
 -- His root to his left of the target's, so his right hand meets its chest
@@ -289,70 +285,6 @@ const STAMPED: BodyPose = {
     LeftUpperLeg: J(-20, 0, -4),
     LeftLowerLeg: J(-36, 0, 0),
 }
--- Walking off from it, a foot ahead
-const LEAVING: BodyPose = {
-    UpperTorso: J(0, -6, 0),
-    Head: J(-14, 4, 0),
-    RightUpperArm: J(18, 0, 8),
-    RightLowerArm: J(10, 0, 0),
-    LeftUpperArm: J(-18, 0, -8),
-    RightUpperLeg: J(-16, 0, 3),
-    RightLowerLeg: J(-10, 0, 0),
-    LeftUpperLeg: J(22, 0, -3),
-    LeftLowerLeg: J(-8, 0, 0),
-}
--- Stopped, his eyes back over his shoulder as he gathers himself
-const GLANCING: BodyPose = {
-    UpperTorso: J(-6, 22, 0),
-    Head: J(-4, 50, 0),
-    RightUpperArm: J(18, 0, 14),
-    RightLowerArm: J(24, 0, 0),
-    LeftUpperArm: J(-14, 0, -8),
-    LeftLowerArm: J(16, 0, 0),
-    RightUpperLeg: J(-8, 0, 3),
-    RightLowerLeg: J(-26, 0, 0),
-    LeftUpperLeg: J(26, 0, -3),
-    LeftLowerLeg: J(-34, 0, 0),
-}
-const CHAMBERED: BodyPose = {
-    UpperTorso: J(6, 20, 0),
-    Head: J(-8, -10, 0),
-    RightUpperArm: J(25, 0, 40),
-    RightLowerArm: J(50, 0, 0),
-    LeftUpperArm: J(35, 0, -40),
-    LeftLowerArm: J(55, 0, 0),
-    RightUpperLeg: J(100, 0, 14),
-    RightLowerLeg: J(-118, 0, 0),
-    LeftUpperLeg: J(0, 0, -3),
-    LeftLowerLeg: J(-12, 0, 0),
-}
-const KICKED: BodyPose = {
-    LowerTorso: J(26, 0, 0),
-    UpperTorso: J(12, -16, 0),
-    Head: J(-36, 14, 0),
-    RightUpperArm: J(-40, 0, 44),
-    RightLowerArm: J(14, 0, 0),
-    LeftUpperArm: J(50, 0, -46),
-    LeftLowerArm: J(40, 0, 0),
-    RightUpperLeg: J(72, 0, -6),
-    RightLowerLeg: J(-2, 0, 0),
-    LeftUpperLeg: J(-34, 0, -5),
-    LeftLowerLeg: J(-4, 0, 0),
-    RightFoot: J(-6, 0, 0),
-}
--- After the kick, the leg thrown on through
-const FOLLOWED: BodyPose = {
-    LowerTorso: J(30, 0, 0),
-    UpperTorso: J(14, -22, 0),
-    Head: J(-38, 18, 0),
-    RightUpperArm: J(-50, 0, 50),
-    LeftUpperArm: J(44, 0, -54),
-    RightUpperLeg: J(88, 0, -8),
-    LeftUpperLeg: J(-36, 0, -5),
-    LeftLowerLeg: J(-8, 0, 0),
-    RightFoot: J(-10, 0, 0),
-}
-
 -- The target: startled, then flinching off his hand
 const STARTLED: BodyPose = {
     UpperTorso: J(8, 0, 0),
@@ -491,33 +423,8 @@ const BROKEN: BodyPose = {
     RightLowerArm: J(24, 0, 0),
     LeftLowerArm: J(24, 0, 0),
 }
-const EMPTY: BodyPose = {
-    ...KNEES,
-    UpperTorso: J(-20, 0, 6),
-    Head: J(-42, 0, 10),
-    RightUpperArm: J(18, 0, 6),
-    LeftUpperArm: J(18, 0, -6),
-}
--- Folded round his foot, taken off its knees
-const STRUCK: BodyPose = {
-    LowerTorso: J(-16, 0, 0),
-    UpperTorso: J(-42, 0, 0),
-    Head: J(-24, 0, 0),
-    RightUpperArm: J(96, 0, 26),
-    LeftUpperArm: J(56, 0, -44),
-    RightLowerArm: J(14, 0, 0),
-    LeftLowerArm: J(14, 0, 0),
-    RightUpperLeg: J(58, 0, 10),
-    LeftUpperLeg: J(44, 0, -10),
-    RightLowerLeg: J(-30, 0, 0),
-    LeftLowerLeg: J(-48, 0, 0),
-    RightFoot: J(-30, 0, 0),
-    LeftFoot: J(-30, 0, 0),
-}
-
--- From At on, being Pose and standing at (X, Z), turned Yaw degrees (left positive) and Air off the
--- ground; it is reached from the key before over Over, by Ease (Smooth when left out)
-type Key = { At: number, Over: number, Pose: BodyPose, X: number, Z: number, Yaw?: number, Air?: number, Ease?: (Alpha: number) => number }
+-- From At on, being Pose and standing at (X, Z), Air off the ground; it is reached from the key before over Over, by Ease (Smooth when left out)
+type Key = { At: number, Over: number, Pose: BodyPose, X: number, Z: number, Air?: number, Ease?: (Alpha: number) => number }
 
 const Even = (Alpha: number): number => Alpha
 const Rising = (Alpha: number): number => Alpha * Alpha
@@ -546,15 +453,10 @@ const CASTER: Key[] = Levelled([
     { At: Times.Stomp, Over: 0.09, Pose: PRESSED, X: SIDE, Z: -0.45, Ease: Rising },
     { At: Times.Shatter - 0.05, Over: 0.6, Pose: BEARING, X: SIDE, Z: -0.45 },
     { At: Times.Shatter + SHATTER_DROP, Over: SHATTER_DROP, Pose: STAMPED, X: SIDE, Z: -0.5, Ease: Even },
-    { At: Times.Turn + 0.25, Over: 0.4, Pose: LEAVING, X: SIDE, Z: 0.5, Yaw: -180 },
-    { At: Times.Whip - 0.2, Over: 0.3, Pose: GLANCING, X: SIDE, Z: 0.9, Yaw: -180 },
-    { At: Times.Whip + 0.1, Over: 0.14, Pose: CHAMBERED, X: -0.5, Z: 0.1, Yaw: -310, Ease: Rising },
-    { At: Times.Kick, Over: 0.1, Pose: KICKED, X: -0.45, Z: -1.15, Yaw: -360, Ease: Rising },
-    { At: Times.Launch + 0.1, Over: 0.1, Pose: FOLLOWED, X: -0.45, Z: -0.6, Yaw: -360 },
-    { At: Times.End, Over: 0.5, Pose: STAND, X: 0, Z: 0, Yaw: -360 },
+    { At: Times.Launch + 0.4, Over: 0.4, Pose: STAND, X: 0, Z: 0 },
 ])
 
-const FROM = -KICK_DISTANCE
+const FROM = -TARGET_DISTANCE
 -- Where it drops to its knees, clear of the soul thrown down between them
 const KNEEL_AT = FROM - 1.4
 const TARGET: Key[] = Levelled([
@@ -571,12 +473,10 @@ const TARGET: Key[] = Levelled([
     { At: Times.Raise + 0.2, Over: 0.32, Pose: REACH_UP, X: 0, Z: KNEEL_AT },
     { At: Times.Land + 0.4, Over: 0.35, Pose: REACH_DOWN, X: 0, Z: KNEEL_AT },
     { At: Times.Shatter + 0.07, Over: 0.07, Pose: BROKEN, X: 0, Z: KNEEL_AT, Ease: EaseOut },
-    { At: Times.Turn + 0.4, Over: 0.45, Pose: EMPTY, X: 0, Z: KNEEL_AT },
-    { At: Times.Kick + 0.04, Over: 0.04, Pose: STRUCK, X: 0, Z: KNEEL_AT - 0.25, Air: 0.5, Ease: EaseOut },
 ])
 
--- Y: how far up (down, below 0) its root is from where it is standing straight; Yaw in radians
-export type SoulRipState = { From: BodyPose, To: BodyPose, Alpha: number, X: number, Y: number, Z: number, Yaw: number }
+-- Y: how far up (down, below 0) its root is from where it is standing straight
+export type SoulRipState = { From: BodyPose, To: BodyPose, Alpha: number, X: number, Y: number, Z: number }
 
 -- An R15 leg at scale 1: hip to knee, knee to sole, and how far a knee on the ground holds it up
 const THIGH = 0.92
@@ -620,7 +520,6 @@ function StateOf(Keys: Key[], Cut: number): SoulRipState {
         X: Lerp(Before.X, Next.X, Alpha),
         Y: Lerp(Before.Air ?? 0, Next.Air ?? 0, Alpha) - Grounded(Before.Pose, Next.Pose, Alpha),
         Z: Lerp(Before.Z, Next.Z, Alpha),
-        Yaw: math.rad(Lerp(Before.Yaw ?? 0, Next.Yaw ?? 0, Alpha)),
     }
 }
 

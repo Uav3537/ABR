@@ -19,7 +19,7 @@ const BEAT_RED = Color3.fromRGB(80, 0, 14)
 -- The target with its soul gone
 const DRAINED = Color3.fromRGB(105, 105, 125)
 
--- The impact frame: white behind the two this long, as the hand goes in, its soul gives and the kick lands
+-- The impact frame: white behind the two this long, as the hand goes in and its soul gives
 const IMPACT = 0.06
 -- Seconds between the soul's beats
 export const BEAT = 0.6
@@ -30,9 +30,9 @@ export function InCrit(Cut: number): boolean {
 function InSlow(Cut: number): boolean {
     return Cut >= Times.Reach and Cut < Times.Thrust - REACH_SNAP
 }
--- Its soul giving under his foot, and the kick landing
+-- Its soul giving under his foot
 function InFrame(Cut: number): boolean {
-    return (Cut >= Times.Shatter and Cut < Times.Shatter + IMPACT) or (Cut >= Times.Kick and Cut < Times.Kick + IMPACT)
+    return Cut >= Times.Shatter and Cut < Times.Shatter + IMPACT
 }
 
 -- How hard the soul beats (1 on the beat, dying down) while it is out and whole
@@ -41,14 +41,13 @@ export function SoulBeat(Cut: number): number {
     return math.exp(-7 * ((Cut - Times.Pull) % BEAT))
 }
 
--- What is behind the two, PhaseColor his phase's
-export function Backdrop(Cut: number, PhaseColor: Color3): Color3 {
+-- What is behind the two
+export function Backdrop(Cut: number): Color3 {
     if(Cut < Times.Thrust) return BLACK:Lerp(DUSK, Smooth(Cut / Times.Thrust))
     if(Cut < Times.Thrust + IMPACT or InFrame(Cut)) return WHITE
     if(Cut < Times.CritEnd) return CRIT_RED:Lerp(CRIT_DEEP, (Cut - Times.Thrust) / (Times.CritEnd - Times.Thrust))
     if(Cut < Times.Shatter) return CRIT_DEEP:Lerp(DUSK, EaseOut((Cut - Times.CritEnd) / 0.35)):Lerp(BEAT_RED, SoulBeat(Cut))
-    if(Cut < Times.Kick) return CRIT_RED:Lerp(BLACK, EaseOut((Cut - Times.Shatter) / 0.6))
-    return PhaseColor:Lerp(BLACK, Lerp(0.45, 0.9, Clamp01((Cut - Times.Kick) / (Times.Launch - Times.Kick))))
+    return CRIT_RED:Lerp(BLACK, EaseOut((Cut - Times.Shatter) / 0.6))
 }
 
 type Look = { Saturation: number, Contrast: number, Tint: Color3 }
@@ -61,7 +60,7 @@ function LookAt(Cut: number, PhaseColor: Color3): Look {
         const Slow = InSlow(Cut) ? Smooth((Cut - Times.Reach) / 0.5) : 0
         return { Saturation: -0.15 - 0.45 * Slow, Contrast: 0.15 + 0.15 * Slow, Tint: WHITE }
     }
-    if(Cut < Times.Kick) return { Saturation: 0.1, Contrast: 0.2, Tint: Color3.fromRGB(255, 222, 226) }
+    if(Cut < Times.Launch) return { Saturation: 0.1, Contrast: 0.2, Tint: Color3.fromRGB(255, 222, 226) }
     -- Easing off once it is back in the world
     const Left = 1 - Smooth((Cut - Times.Launch) / (Times.Return - Times.Launch))
     return { Saturation: -0.2 * Left, Contrast: 0.3 * Left, Tint: WHITE:Lerp(PhaseColor, 0.2 * Left) }
@@ -77,7 +76,7 @@ export function ApplyGrade(Grade: ColorCorrectionEffect, Cut: number, PhaseColor
 -- Paints a stand-in (its Highlight, made as its model comes and gone with it) as it is Cut
 -- seconds in. Viewer: seen in the black, where an edge of the backdrop's colour keeps the two black
 -- shapes apart where one is over the other
-export function MakePaint(Item: StandIn, IsTarget: boolean, Viewer: boolean, PhaseColor: Color3): (Cut: number) => void {
+export function MakePaint(Item: StandIn, IsTarget: boolean, Viewer: boolean): (Cut: number) => void {
     let Made: Highlight | nil = nil
     return (Cut: number) => {
         const Model = Item.Model
@@ -97,7 +96,7 @@ export function MakePaint(Item: StandIn, IsTarget: boolean, Viewer: boolean, Pha
         if(InCrit(Cut) or InFrame(Cut)) {
             FillClear = 0
             EdgeClear = 0
-            if(Viewer) Edge = Backdrop(Cut, PhaseColor)
+            if(Viewer) Edge = Backdrop(Cut)
         } elseif(Cut >= Times.CritEnd and Cut < Times.CritEnd + 0.25) {
             FillClear = (Cut - Times.CritEnd) / 0.25
         } elseif(IsTarget and Cut >= Times.Out and Cut < Times.Launch) {

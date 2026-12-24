@@ -6,8 +6,8 @@ import { AFTER_INVULNERABLE, AWAKENING_SET_DOWN, AWAKENING_TIME, HEALTH_EVERY, H
 -- Glitchtale Frisk's Config, as Sans's and Asgore's (shared/Classes/Configs): what the client plays
 -- and what the server checks. What the menu and the HUD say of him is GTFriskInfo below.
 --
--- His animations and sounds are each phase's own (shared/Common/AssetFolders: Phase1, Phase2),
--- what both use copied into each, and nothing borrowed from another class: what looks like Sans's
+-- His body's animations and sounds are each phase's own (shared/Common/AssetFolders: Phase1, Phase2),
+-- what both use copied into each, his skills' shared by both, and nothing borrowed from another class: what looks like Sans's
 -- (the dashes, the swing) is the original's for every class, GTFrisk's as well.
 -- Values come from the original's Controller and its Module
 -- (decompiled/ABL_dump/GTFController, GTFControllerModule; its default skin) where it has them;

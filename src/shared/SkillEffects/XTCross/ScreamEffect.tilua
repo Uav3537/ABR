@@ -1,4 +1,4 @@
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { PlaySound } from "../../Common/Sound"
 import { Spawn } from "../../Effects/EffectParts"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
@@ -53,7 +53,7 @@ export function PlayScreamFront(Id: number, Floor: CFrame, StartedAt: number, Si
 -- The line from Floor goes up. Phase: of his, for its sound
 export function PlayScreamBlast(Floor: CFrame, Size: number, Phase: number) {
     const Middle = Floor * CFrame.new(0, 0, -(LINE_FROM + LENGTH / 2) * Size)
-    const Sound = FindPath(FindClassFolder("Sounds", "XTCross", Phase), "Normal/Scream")
+    const Sound = FindClassAsset("Sounds", "XTCross", Phase, "Normal/Scream")
     if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Middle.Position)
     const Template = GetTemplate("ScreamGround")
     if(Template) {

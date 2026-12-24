@@ -9,7 +9,7 @@ import { ClearCancel, OnCancel } from "../Common/Cancels"
 import { CurveParticles, Disc, GetTemplate, InRange, Spawn, Tween } from "../../Effects/EffectParts"
 import { CloseScreen, FlashScreen, IsViewer, OpenScreen, TakeCamera } from "../../Effects/Cutscene"
 import type { CutsceneScreen } from "../../Effects/Cutscene"
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder, MovesFolder } from "../../Common/Folders"
 import { Clamp01, EaseOut, Lerp, Smooth, Flat } from "../../Common/Math"
 import { PlaySound } from "../../Common/Sound"
@@ -345,7 +345,7 @@ export function PlayXTFriskRewrite(Id: number, StartedAt: number, CasterName: st
     -- A sound of his phase's, from the target, or, for the two (every other sound cut), heard flat
     -- and outside any group
     const Play = (Path: string) => {
-        const Found = FindPath(FindClassFolder("Sounds", "XTFrisk", Phase), Path)
+        const Found = FindClassAsset("Sounds", "XTFrisk", Phase, Path)
         if(not Found or not Found:IsA("Sound")) return
         if(not Viewer) {
             PlaySound(Found, TargetGround)

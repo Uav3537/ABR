@@ -1,0 +1,182 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { FindClassAsset } from "../../../shared/Common/AssetFolders"
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { AimOffset, ANIM_LENGTH, FlyTo, KNIFE_SIZE, LIFETIME, SPEED, STARTS, THROW_TIMES } from "../../../shared/SkillEffects/SSChara/ThrowTimeline"
+import { Damage } from "../../Combat/Damage"
+import { HoldInvulnerable } from "../../Combat/Invulnerable"
+import { IsKnockedBack, PlayDodge, PlayHurtAnimation } from "../../Combat/Knockback"
+import { HoldStun, Stun, WatchInterrupt } from "../../Combat/Stun"
+import { CanHit, IsDead } from "../../Core/Entity"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+
+-- SSChara's Throw (Knives page's fourth skill), the user's own (2026-12-25) with the original's animation:
+-- three knives thrown at each of its two swings, which fly at the locked target, else the cursor, wherever
+-- it goes (her Config's AimTime), through the map. She stands still and is invulnerable until the animation
+-- ends, then is free while they fly on.
+-- A knife ends in the one it hits, or in their block, but stays on one with Dodge left, hitting them again
+-- every HIT_EVERY. All are stunned by it; in a knockback, that does nothing (Combat/Stun) and only the damage
+-- is taken
+
+const RunService = game:GetService("RunService")
+
+-- How long before one knife can hit the same one again: only one with Dodge left is hit twice
+const HIT_EVERY = 0.5
+const STUN = 0.7
+-- 0.5 before Defense, at her Attack 125
+const HIT: DamageInfo = { Damage: 0.5 * 100 / 125, KR: false, BreakBlock: false }
+
+type Knife = {
+    Id: number,
+    At: CFrame,
+    Offset: Vector3,
+    -- Since the press
+    ThrownAt: number,
+    FlownTo: number,
+    -- When it can hit each again, since the press
+    Next: { [Model]: number },
+}
+
+function RootOf(Model: Model | nil): BasePart | nil {
+    const Root = Model?:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}
+
+export function Throw(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = RootOf(Character)
+    if(not Root) return
+    const Size = Character:GetScale()
+    const Play = (Name: string) => {
+        const Found = FindClassAsset("Sounds", "SSChara", Context.Phase, `Knives/${Name}`)
+        -- One with no id yet never ends, so its holder would never go (shared/Common/Sound)
+        if(Found and Found:IsA("Sound") and Found.SoundId ~= "") PlaySound(Found, Root)
+    }
+
+    const StartedAt = workspace:GetServerTimeNow()
+    const Release = HoldStun(Character, true)
+    const EndInvulnerable = HoldInvulnerable(Character)
+    const Watch = WatchInterrupt(Character)
+    let Casting = true
+    const EndCast = () => {
+        if(not Casting) return
+        Casting = false
+        Release()
+        EndInvulnerable()
+        Watch.Stop()
+    }
+    const FoundAnim = FindClassAsset("Animations", "SSChara", Context.Phase, "Knives/Throw")
+    const Anim = FoundAnim and FoundAnim:IsA("Animation") ? FoundAnim : nil
+    -- Only by what goes past being invulnerable: what is not thrown yet is not
+    Watch.OnInterrupt(() => {
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        EndCast()
+    })
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    Play("ThrowCast")
+
+    const CastId = NewEffectId()
+    let Live: Knife[] = []
+    let Thrown = 0
+
+    -- The one locked onto now, while they can be followed
+    const FindTarget = (): Model | nil => {
+        const Target = Context.GetTarget()
+        return Target and Target.Parent ~= nil and not IsDead(Target) and RootOf(Target) ? Target : nil
+    }
+    let Aim = Context.GetAim()
+    let Target = FindTarget()
+
+    const ThrowNext = () => {
+        Thrown += 1
+        const At = THROW_TIMES[Thrown]
+        const Made: Knife[] = STARTS:map((Start, Index) => ({
+            Id: NewEffectId(),
+            At: Root.CFrame * CFrame.new(Start * Size),
+            Offset: AimOffset((Thrown - 1) * STARTS.length + Index),
+            ThrownAt: At,
+            FlownTo: At,
+            Next: {},
+        }))
+        for(const Each of Made) Live:push(Each)
+        Play("ThrowShoot")
+        FireAll("ThrowKnives", CastId, Thrown, Made:map((Each) => Each.Id), StartedAt + At, Root.CFrame, Size, Aim, Target?.Name)
+    }
+
+    -- Whether the knife ends in Victim
+    const Strike = (Knife: Knife, Victim: Model, Time: number): boolean => {
+        Knife.Next[Victim] = Time + HIT_EVERY
+        const Result = Damage(Character, Victim, HIT)
+        if(Result.Blocked) return true
+        if(Result.Dodged) {
+            if(not IsKnockedBack(Victim)) PlayDodge(Victim, false)
+        } else {
+            PlayHurtAnimation(Victim)
+            FireAll("KnifeHit", Victim)
+        }
+        if(not IsDead(Victim)) Stun(Victim, STUN)
+        return not Result.Dodged
+    }
+
+    -- Flies the knife on to Time: whether it ends in someone on the way
+    const Fly = (Knife: Knife, Goal: Vector3, Time: number, Params: OverlapParams): boolean => {
+        const Before = Knife.At
+        const Now = FlyTo(Before, Goal + Knife.Offset, SPEED * (Time - Knife.FlownTo))
+        Knife.At = Now
+        Knife.FlownTo = Time
+        const Moved = Now.Position - Before.Position
+        const Middle = Before.Position + Moved / 2
+        const Box = Moved.Magnitude > 1e-3 ? CFrame.lookAt(Middle, Middle + Moved) : Now
+        const Near: { Victim: Model, Along: number }[] = []
+        const Seen: { [Model]: boolean } = {}
+        for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(Box, KNIFE_SIZE * Size + Vector3.new(0, 0, Moved.Magnitude), Params))) {
+            const Victim = GetEntityOf(Part)
+            if(not Victim or Seen[Victim] or Time < (Knife.Next[Victim] ?? 0)) continue
+            Seen[Victim] = true
+            Near:push({ Victim: Victim, Along: (Victim:GetPivot().Position - Before.Position):Dot(Box.LookVector) })
+        }
+        -- The one it meets first
+        table.sort(Near, (A, B) => A.Along < B.Along)
+        for(const Each of Near) {
+            -- Another of the knives may have been their last this same step
+            if(not IsDead(Each.Victim) and Strike(Knife, Each.Victim, Time)) return true
+        }
+        return false
+    }
+
+    while(Casting or Live.length > 0) {
+        RunService.Heartbeat:Wait()
+        -- Dead or gone, nothing of hers is left out
+        if(Character.Parent == nil or Root.Parent == nil or IsDead(Character)) {
+            for(const Each of Live) CancelEffect(Each.Id)
+            EndCast()
+            return
+        }
+        const Time = workspace:GetServerTimeNow() - StartedAt
+
+        const NewAim = Context.GetAim()
+        const NewTarget = FindTarget()
+        if(NewTarget ~= Target or (NewTarget == nil and NewAim ~= Aim)) {
+            Aim = NewAim
+            Target = NewTarget
+            if(Live.length > 0) FireAll("ThrowAim", CastId, Aim, Target?.Name)
+        }
+
+        while(Casting and Thrown < THROW_TIMES.length and Time >= THROW_TIMES[Thrown + 1]) ThrowNext()
+        if(Time >= ANIM_LENGTH) EndCast()
+
+        const Goal = RootOf(Target)?.Position ?? Aim
+        const Params = OverlapParams.new()
+        Params.FilterType = Enum.RaycastFilterType.Include
+        Params.FilterDescendantsInstances = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner))
+        Live = Live:filter((Each) => {
+            if(Time >= Each.ThrownAt + LIFETIME) return false
+            if(not Fly(Each, Goal, Time, Params)) return true
+            CancelEffect(Each.Id)
+            return false
+        })
+    }
+}

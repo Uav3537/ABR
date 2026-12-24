@@ -1,6 +1,6 @@
 import { MovesFolder } from "../../Common/Folders"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
-import { AssetModels, FindClassFolder } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import type { XBlasterGlow } from "./XBlasterGlow"
 import { MakeXBlasterGlow } from "./XBlasterGlow"
 import type { XBlasterTimes } from "./XBlasterTimeline"
@@ -83,10 +83,9 @@ export function PlayXBlaster(Id: number, Face: CFrame, StartedAt: number, Length
 
     -- Its own animations open the mouth: the head tilts up and the jaws drop. Loaded only once the
     -- model is in the world: a track loaded before that stays at Length 0 and never moves anything
-    const Folder = FindClassFolder("Animations", "XTCross", 1)?:FindFirstChild("Normal")
     const Animator = Model:FindFirstChild("AnimationController")?:FindFirstChildOfClass("Animator")
     const Load = (Name: string): AnimationTrack | nil => {
-        const Anim = Folder?:FindFirstChild(Name)
+        const Anim = FindClassAsset("Animations", "XTCross", 1, `Normal/${Name}`)
         return Anim and Anim:IsA("Animation") and Animator ? Animator:LoadAnimation(Anim) : nil
     }
     const OpenTrack = Load("XBlasterOpen")

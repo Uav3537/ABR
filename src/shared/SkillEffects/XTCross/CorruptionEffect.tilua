@@ -1,4 +1,4 @@
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
 import { EffectsFolder } from "../../Common/Folders"
 import { AnimatorOf, CloneStandIn } from "../../Effects/Cutscene"
 import { InRange } from "../../Effects/EffectParts"
@@ -72,7 +72,7 @@ export function PlayCorruptionFriend(Id: number, StartedAt: number, StandInName:
         const Head = Model:FindFirstChild("Head")
         if(Head) Glitch(Head)
 
-        const Anim = FindPath(FindClassFolder("Animations", "XTCross", Phase), "Normal/BoneBarrage")
+        const Anim = FindClassAsset("Animations", "XTCross", Phase, "Normal/BoneBarrage")
         const Animator = AnimatorOf(Model)
         if(Anim and Anim:IsA("Animation") and Animator) {
             const Track = Animator:LoadAnimation(Anim)

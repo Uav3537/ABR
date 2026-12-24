@@ -1,0 +1,44 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { FindClassAsset } from "../../../shared/Common/AssetFolders"
+import { BlasterAt, BlasterFrom, TIMES } from "../../../shared/SkillEffects/SSChara/Blasters1Timeline"
+import { Stun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { PlayAnimation } from "../../Core/Animation"
+import { FireAll } from "../../Core/ClientSend"
+import { InBeam, StrikeInBeam } from "./BlasterBeam"
+
+-- SSChara's Blasters1 (Blasters page's first skill), as the original's Blast1, seen live 2026-12-25
+-- (observed/SSChara/Blast1, Blast1_Spawn): a blaster comes up before her, turned to where she aimed as she
+-- pressed (the locked target, else the cursor), and its beam hits everyone in it once. For damage alone (the
+-- user's word): no stun nor knockback, one in a knockback is hit the same, one with Dodge left loses that,
+-- and it can be blocked.
+-- She hit before its hit, it fires all the same but does nothing, as Mirror's
+
+-- The original's lengths are those of a character at this scale (her own Size)
+const OWN_SCALE = 0.85
+const CASTER_STUN = 0.4
+-- Its one hit, from the shot
+const HIT_AFTER = 0.13
+-- 1.774 on Defense 150, seen in her second phase, at Attack 90
+const HIT: DamageInfo = { Damage: 1.774 * 150 / 90, KR: false, BreakBlock: false }
+
+export function Blasters1(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Size = Character:GetScale() / OWN_SCALE
+    const Stand = Root.CFrame
+    const Place = BlasterAt(Stand, Size, Context.Aim)
+
+    const Watch = WatchInterrupt(Character)
+    Stun(Character, CASTER_STUN, true)
+    const Anim = FindClassAsset("Animations", "SSChara", Context.Phase, "Blasters/Blasters1")
+    if(Anim and Anim:IsA("Animation")) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    FireAll("Blasters1", workspace:GetServerTimeNow(), BlasterFrom(Stand, Size), Place)
+
+    const Unhit = WaitUnlessInterrupted(TIMES.Fire + HIT_AFTER, Watch)
+    Watch.Stop()
+    if(not Unhit or Character.Parent == nil or IsDead(Character)) return
+    for(const Victim of InBeam(Character, Place)) StrikeInBeam(Character, Victim, HIT)
+}

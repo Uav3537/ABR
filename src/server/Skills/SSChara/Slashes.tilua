@@ -1,0 +1,118 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { FindClassAsset } from "../../../shared/Common/AssetFolders"
+import { CheckGuard } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { CancelKnockback, FootDepth, IsKnockedBack, Knockback } from "../../Combat/Knockback"
+import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { GroundHeight, HoldBody, InCutscene } from "../../Core/Cutscene"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { FireAll, FireClient } from "../../Core/ClientSend"
+import { FindInBall, FlatFacing } from "../XTFrisk/Catch"
+
+-- SSChara's Slashes (Knives page's first skill), as the original's, seen live 2026-12-25
+-- (observed/SSChara/Slashes, Slashes_Cases, Slashes_Gui, and Slashes_Miss's use 8). At HIT_AT she stabs at
+-- one in the ball before her:
+--   missed, or taken by a block, she is let go there and then;
+--   caught, they are stood up out of any knockback and held still, the cutscene
+--   (shared/SkillEffects/SSChara/SlashesEffect) comes up over both their screens, and under it they are cut
+--   CUTS times, then sent flying the way she faces. The screen outlasts that, as the original's.
+-- The user's word on it: one with Dodge left is caught the same; neither is invulnerable meanwhile; and she
+-- hit, the cuts and the throw left are called off, but the cutscene on both screens runs on
+
+const Players = game:GetService("Players")
+
+-- The original's lengths are those of a character at this scale (her own Size)
+const OWN_SCALE = 0.85
+
+-- From the press, in seconds
+const HIT_AT = 0.445
+-- The ball it catches in: its radius, centred this far before her root
+const RADIUS = 4
+const FORWARD = 4
+-- From the catch
+const FIRST_CUT = 0.315
+const CUT_EVERY = 0.167
+const CUTS = 6
+const THROW_AT = 1.325
+
+-- Each cut 1.029 on Defense 150 at her Attack 125
+const CUT: DamageInfo = { Damage: 1.029 * 150 / 125, KR: false, BreakBlock: false }
+const GUARD: DamageInfo = { Damage: 0, KR: false, BreakBlock: false }
+-- The original's Vel: 0.5 across and 0.25 up, studs a 1/60 s, "Fall" 0.79 s after
+const THROW_UP = 0.5
+const THROW: KnockbackInfo = { Strength: 60 * math.sqrt(0.5 * 0.5 + 0.25 * 0.25), AirTime: 0.79, SlideDivide: 1.03, CentreLanding: true }
+
+export function Slashes(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Size = Character:GetScale() / OWN_SCALE
+    const Found = FindClassAsset("Animations", "SSChara", Context.Phase, "Knives/Slashes")
+    const Anim = Found and Found:IsA("Animation") ? Found : nil
+
+    const StartedAt = os.clock()
+    const ReleaseCaster = HoldStun(Character, true)
+    const Watch = WatchInterrupt(Character)
+    -- Hit while she casts, the hit's own stun takes over from here
+    Watch.OnInterrupt(ReleaseCaster)
+    const Gone = () => Character.Parent == nil or Root.Parent == nil or IsDead(Character)
+    const Finish = () => {
+        -- Whole, it plays on to its own end
+        if(Anim and Watch.Interrupted()) StopAnimations(Character, [Anim], 0.1)
+        ReleaseCaster()
+        Watch.Stop()
+    }
+
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    if(not WaitUnlessInterrupted(StartedAt + HIT_AT - os.clock(), Watch) or Gone()) {
+        Finish()
+        return
+    }
+
+    const Victim = FindInBall(Character, Root.CFrame, FORWARD * Size, RADIUS * Size, Context.Target)
+    const VictimRoot = Victim?:FindFirstChild("HumanoidRootPart")
+    if(not Victim or not VictimRoot or not VictimRoot:IsA("BasePart")) {
+        Finish()
+        return
+    }
+    -- The block alone is asked, not Damage: dealing nothing, it would show one with Dodge left as a miss
+    const Guard = CheckGuard(Character, Victim, GUARD)
+    if(Guard ~= "Open") {
+        if(Guard == "Blocked") FireAll("DamageNumber", Victim.Name, 0, "Blocked")
+        Finish()
+        return
+    }
+
+    const CaughtAt = os.clock()
+    const Way = FlatFacing(Root)
+    if(IsKnockedBack(Victim)) {
+        CancelKnockback(Victim)
+        -- One lying is lower than one standing: stood on the ground rather than in it
+        const Ground = GroundHeight(VictimRoot.Position)
+        const Low = Ground ~= nil ? Ground + FootDepth(Victim, VictimRoot) - VictimRoot.Position.Y : 0
+        if(Low > 0) VictimRoot.CFrame += Vector3.new(0, Low, 0)
+    }
+    const ReleaseStun = HoldStun(Victim)
+    const Held = HoldBody(Victim, VictimRoot)
+
+    FireClient(Context.Player, "SlashesScreen")
+    const VictimPlayer = Players:GetPlayerFromCharacter(Victim)
+    if(VictimPlayer) FireClient(VictimPlayer, "SlashesScreen")
+
+    -- Dead, or taken away by someone else's knockback or cutscene: there is no one left to cut
+    const Lost = () => Victim.Parent == nil or VictimRoot.Parent == nil or IsDead(Victim) or IsKnockedBack(Victim) or InCutscene(Victim)
+    const WaitFor = (At: number): boolean => WaitUnlessInterrupted(CaughtAt + At - os.clock(), Watch) and not Gone() and not Lost()
+    let Whole = true
+    for(i = 0, CUTS - 1) {
+        Whole = WaitFor(FIRST_CUT + i * CUT_EVERY)
+        if(not Whole) break
+        if(not Damage(Character, Victim, CUT).Blocked) FireAll("KnifeSSCHit", Victim)
+    }
+    if(Whole and WaitFor(THROW_AT)) Knockback(Victim, Way.X, THROW_UP, Way.Z, THROW)
+    -- After the knockback has its own hold on them, so they are not let go in between
+    Held.Release()
+    ReleaseStun()
+    Finish()
+}

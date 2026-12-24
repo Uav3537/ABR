@@ -1,0 +1,33 @@
+-- The knives of SSChara's Throw, as both sides move them (server/Skills/SSChara/Throw, ThrowEffect). Not
+-- the original's: the user's word on all of it but her animation (the original's old Throw, 11228940940)
+
+-- From the press, in seconds: when each three leave her, as her arm is quickest in each of the animation's
+-- two swings, and when the animation ends
+export const THROW_TIMES = [0.183, 0.683]
+export const ANIM_LENGTH = 1.383
+-- Studs a second: Asgore's SpearThrow uncharged
+export const SPEED = 209
+-- How long each flies after its throw, then fades out, hitting no one, over FADE_TIME
+export const LIFETIME = 2
+export const FADE_TIME = 0.3
+
+-- Where each of a throw's three starts, from her root at scale 1
+export const STARTS = [Vector3.new(-1.5, 0.5, -2), Vector3.new(0, 0.5, -2), Vector3.new(1.5, 0.5, -2)]
+-- Assets.Models.SSChara.ThrowKnife at scale 1, along the way it flies
+export const KNIFE_SIZE = Vector3.new(0.64, 0.64, 2.3)
+
+-- How far off the aim the Index-th of the six (from 1) goes, so they do not all end up as one
+const APART = 0.5
+export function AimOffset(Index: number): Vector3 {
+    const Angle = Index / (THROW_TIMES.length * STARTS.length) * 2 * math.pi
+    return Vector3.new(math.cos(Angle), 0, math.sin(Angle)) * APART
+}
+
+-- Where a knife at At is once it has gone Distance toward Goal, turned to it at once. There, it stays on it,
+-- facing as it came
+export function FlyTo(At: CFrame, Goal: Vector3, Distance: number): CFrame {
+    const Way = Goal - At.Position
+    if(Way.Magnitude <= Distance) return At.Rotation + Goal
+    const Next = At.Position + Way.Unit * Distance
+    return CFrame.lookAt(Next, Next + Way)
+}

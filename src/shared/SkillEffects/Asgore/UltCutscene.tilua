@@ -7,7 +7,7 @@ import { PlaySound } from "../../Common/Sound"
 import { CloseSoulChoice } from "../../UIs/SoulChoice"
 import { Assets } from "../../Common/AssetFolders"
 import { Smooth, Clamp01, Flat } from "../../Common/Math"
-import { LAND_PUFFS, CHAIN_SEEN, FindSound, Over, Now, PartOf, Puff, Impact } from "./Ult/Common"
+import { BURST_TEXTURES, LAND_PUFFS, CHAIN_SEEN, FindSound, Over, Now, PartOf, Puff, Impact } from "./Ult/Common"
 import type { Shard, Jar, Blind, Playing, Shot } from "./Ult/Common"
 import { BraveryShot, StartBravery, StepBravery, StepBraveryView, EndBravery } from "./Ult/Bravery"
 import { StepJustice, StepJusticeView, EndJustice } from "./Ult/Justice"
@@ -49,27 +49,42 @@ const PUNCH_RATE = 9
 -- How long without a stage before it is taken as over (the End lost)
 const STALE_TIME = 30
 
--- The shots, in studs. Before the jars: from the side of the two
-const SIDE_DISTANCE = 16
+-- The shots, in studs. The spear into the one pinned: over the rubble and the fire round them, which
+-- hid them from any lower
+const SLAM_SIDE = 8
 
-const SIDE_HEIGHT = 4
+const SLAM_AHEAD = 5
 
--- Over the shoulder of the one pinned at the caster, from low up to its height and pushed in as the
--- jars come up
-const SHOULDER_DISTANCE = 10
+const SLAM_UP = 7.5
 
-const SHOULDER_LOW = 1
+-- Justice's and Patience's kick, from the side of the two, looking a little ahead of the caster
+-- (the way it goes)
+const SIDE_DISTANCE = 10
 
-const SHOULDER_HEIGHT = 3.5
+const SIDE_HEIGHT = 2
+
+const SIDE_LEAD = 4
+
+-- Over the one pinned at the caster, up from its height and pushed in as the jars come up: high
+-- enough that it doesn't hide the caster
+const SHOULDER_DISTANCE = 11
+
+const SHOULDER_LOW = 4
+
+const SHOULDER_HEIGHT = 7.5
 
 const SHOULDER_PUSH = 3
 
-const SHOULDER_LOOK_UP = 2.5
+const SHOULDER_LOOK_UP = 1.5
 
--- The soul going to the hand: from in front of the caster and low, looking up at it
-const HAND_DISTANCE = 5.5
+-- The soul going to the hand: from in front of the caster, looking up at it, from the side so
+-- Determination's jar, which stands straight ahead of it, is out of the way, and over the rubble,
+-- which lies differently each time
+const HAND_DISTANCE = 5
 
-const HAND_HEIGHT = -1.2
+const HAND_SIDE = 4
+
+const HAND_HEIGHT = 2.2
 
 const HAND_CLOSE = 16
 
@@ -78,15 +93,13 @@ const BEHIND_DISTANCE = 7
 
 const BEHIND_HEIGHT = 4
 
-const BEHIND_SIDE = 2.5
+const BEHIND_SIDE = 4
 
--- Then the rush to the face: from there to this far in front of it, fast at first and slowing as
--- it gets there (DETERMINATION_TIMES' CloseUp, over CloseTime), the field of view closing in to CLOSE_FOV
+-- Then in on the face: from there to this far in front of it (DETERMINATION_TIMES' CloseUp, over
+-- CloseTime), the field of view closing in to CLOSE_FOV
 const CLOSE_DISTANCE = 3.2
 
 const CLOSE_FOV = 45
-
-const CLOSE_EASE = 4
 
 -- Once there, how fast it follows the face (eased, not stuck to it)
 const FACE_RATE = 5
@@ -191,13 +204,14 @@ const PATIENCE_CLOSE = 24
 
 const PATIENCE_WIDE = 10
 
--- The camera: low, in front of the caster and to its right, pushed in as the light gathers; then,
+-- The camera: low, in front of the caster and to its left (the spear, planted at its right, is off
+-- its face from there), pushed in as the light gathers; then,
 -- as the wave goes, high behind the caster to see the ring run out
 const KIND_AHEAD = 4.5
 
 const KIND_SIDE = 3.5
 
-const KIND_LOW = -0.5
+const KIND_LOW = 1
 
 const KIND_PUSH = 0.25
 
@@ -233,15 +247,15 @@ const FLIP_HIGH = 2.5
 -- from this far behind and beside the one laid down, low, this much wider; the hammers, from this
 -- far behind the caster up there, this much higher and to its right; nailed down, from beside its
 -- head, this far out and up
-const NAIL_SIDE = 26
-const NAIL_SIDE_UP = 7
+const NAIL_SIDE = 15
+const NAIL_SIDE_UP = 6
 const LEAP_BACK = 13
 const LEAP_SIDE = 6
 const LEAP_LOW = 0.5
 const LEAP_FOV = 10
-const HAMMER_BACK = 6
-const HAMMER_UP = 4
-const HAMMER_SIDE = 3
+const HAMMER_BACK = 9
+const HAMMER_UP = 5
+const HAMMER_SIDE = 4
 const HAMMER_CLOSE = 6
 const NAILED_SIDE = 9
 const NAILED_UP = 3
@@ -564,6 +578,25 @@ function Preload() {
     })
 }
 
+-- Each image drawn, as good as unseen, from the start: one drawn for the first time shows late even
+-- when fetched, and each of the slash's frames is up for only a tenth of a second (the first time
+-- it was played, nothing of it showed). Gone with Gui
+function WarmImages(Gui: ScreenGui) {
+    const Images: string[] = [...FramesOf("Slash"), ...FramesOf("Eyes"), ...BURST_TEXTURES]
+    for(const [Index, Id] of ipairs(Images)) {
+        const Image = Instance.new("ImageLabel")
+        Image.Name = "Warm"
+        Image.BackgroundTransparency = 1
+        Image.ImageTransparency = 0.99
+        Image.ResampleMode = Enum.ResamplerMode.Pixelated
+        Image.Image = Id
+        Image.Size = UDim2.fromOffset(16, 16)
+        Image.Position = UDim2.fromOffset(Index * 16, 0)
+        Image.ZIndex = 1
+        Image.Parent = Gui
+    }
+}
+
 -- The black taken off, fading
 function FadeBlack(Blind: Blind) {
     const Black = Blind.Black
@@ -724,7 +757,7 @@ function PitchShot(Play: Playing, Since: number, C: Vector3, T: Vector3): Shot {
     if(Since < DETERMINATION_TIMES.Held) {
         const Middle = (C + T) / 2
         const Push = Smooth(Since / DETERMINATION_TIMES.Held)
-        return { Name: "PitchGrab", At: CFrame.lookAt(Middle + Right * (8 - 1.5 * Push) - Play.Forward * 1.5 + Up * 0.3, Middle + Up * 0.6), Fov: 56, Rate: 0 }
+        return { Name: "PitchGrab", At: CFrame.lookAt(Middle + Right * (8 - 1.5 * Push) - Play.Forward * 1.5 + Up * 3, Middle + Up * 0.6), Fov: 56, Rate: 0 }
     }
     const Behind = C - Play.Forward * BEHIND_DISTANCE + Up * BEHIND_HEIGHT + Right * BEHIND_SIDE
     const Thrown = Since - DETERMINATION_TIMES.Throw
@@ -746,11 +779,11 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
     const Stage = Play.Stage
 
     if(Stage == "Start" or Stage == "Slam") {
-        -- The spear through it into the ground: low and close beside the two, drawing back
+        -- The spear through it into the ground: from over the two, drawing back
         const Middle = (C + T) / 2
         const Back = Smooth((Clock - (Play.StageAt["Slam"] ?? Clock)) / (ULT_TIMES.Souls - ULT_TIMES.Slam))
-        const From = Middle + (Right * 5.5 + Forward * 3) * (1 + 0.35 * Back) + Up * 0.4
-        return { Name: "Slam", At: CFrame.lookAt(From, Middle + Up * 0.6), Fov: 52 + 10 * Back, Rate: 0 }
+        const From = Middle + (Right * SLAM_SIDE + Forward * SLAM_AHEAD + Up * SLAM_UP) * (1 + 0.25 * Back)
+        return { Name: "Slam", At: CFrame.lookAt(From, Middle + Up * 0.3), Fov: 52 + 8 * Back, Rate: 0 }
     }
     if(Stage == "Souls" or Stage == "Kick" or (Stage == "Choose" and Play.Picked == 0)) {
         -- Rising from low behind the one pinned as the jars do, pushed in at the caster between them
@@ -764,7 +797,8 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
     if(Stage == "Choose") {
         const Hand = HandOf(Caster) ?? C + Up * 4
         const Close = Smooth((Clock - (Play.StageAt["Choose"] ?? Clock)) / PICK_TIMES.Start)
-        return { Name: "Hand", At: CFrame.lookAt(C + Forward * HAND_DISTANCE + Up * HAND_HEIGHT, Hand + Up), Fov: Play.Fov - HAND_CLOSE * Close, Rate: 5 }
+        -- Cut to: eased there from over the one pinned, it went through its head
+        return { Name: "Hand", At: CFrame.lookAt(C + Forward * HAND_DISTANCE + Right * HAND_SIDE + Up * HAND_HEIGHT, Hand + Up), Fov: Play.Fov - HAND_CLOSE * Close, Rate: 5, Cut: true }
     }
     if(Stage == "Determination") {
         const Since = Clock - (Play.StageAt["Determination"] ?? Clock)
@@ -778,8 +812,8 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
         -- Its head, eased (it whirls round as it rolls)
         const Head = Play.FaceAt ?? PartOf(Target, "Head")?.Position ?? T + Up * 1.5
         const Face = Head - Forward * CLOSE_DISTANCE + Up * 0.15
-        -- Fast at first, slowing as it gets there
-        const Alpha = 1 - (1 - Clamp01((Since - DETERMINATION_TIMES.CloseUp) / DETERMINATION_TIMES.CloseTime)) ^ CLOSE_EASE
+        -- There only as it is up on its knees
+        const Alpha = Smooth((Since - DETERMINATION_TIMES.CloseUp) / DETERMINATION_TIMES.CloseTime)
         const Fov = Play.Fov + (CLOSE_FOV - Play.Fov) * Alpha
         -- There: on the face, following it softly as it gets up
         if(Alpha >= 1) return { Name: "DeterminationFace", At: CFrame.lookAt(Face, Head), Fov: Fov, Rate: FACE_RATE }
@@ -789,8 +823,8 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
         const Since = Clock - (Play.StageAt["Justice"] ?? Clock)
         if(Since < JUSTICE_TIMES.Dash) {
             -- The kick, from the side of the two (it flies across)
-            const Middle = (C + T) / 2
-            return { Name: "JusticeSide", At: CFrame.lookAt(Middle + Right * SIDE_DISTANCE + Up * SIDE_HEIGHT, Middle + Up * 1.5), Fov: Play.Fov, Rate: 0 }
+            const Ahead = C + Forward * SIDE_LEAD
+            return { Name: "JusticeSide", At: CFrame.lookAt(Ahead + Right * SIDE_DISTANCE + Up * SIDE_HEIGHT, Ahead + Up), Fov: Play.Fov, Rate: 0 }
         }
         if(Since < JUSTICE_TIMES.Arrive) {
             -- The dash, from behind the caster, easing after its blinks
@@ -817,7 +851,8 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
         const Middle = (C + T) / 2
         if(Time < PATIENCE_TIMES.Rope) {
             -- The kick, from the side of the two (it flies across)
-            return { Name: "PatienceSide", At: CFrame.lookAt(Middle + Right * SIDE_DISTANCE + Up * SIDE_HEIGHT, Middle + Up * 1.5), Fov: Play.Fov, Rate: 0 }
+            const Ahead = C + Forward * SIDE_LEAD
+            return { Name: "PatienceSide", At: CFrame.lookAt(Ahead + Right * SIDE_DISTANCE + Up * SIDE_HEIGHT, Ahead + Up), Fov: Play.Fov, Rate: 0 }
         }
         if(Time >= PATIENCE_TIMES.Catch and Real < PATIENCE_SLOW_FROM) {
             -- The rope round it: close beside the one caught
@@ -846,16 +881,16 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
     if(Stage == "Kindness") {
         const Since = Clock - (Play.StageAt["Kindness"] ?? Clock)
         if(Since < KINDNESS_TIMES.Rise) {
-            -- Low, in front of the caster and to its right, looking up at it kneeling, pushed in
+            -- Low, in front of the caster and to its left, looking up at it kneeling, pushed in
             -- as the light gathers
             const In = Smooth(Since / KINDNESS_TIMES.Heal)
             const Push = 1 - KIND_PUSH * In
-            const From = C + (Forward * KIND_AHEAD + Right * KIND_SIDE) * Push + Up * KIND_LOW
-            return { Name: "KindnessLow", At: CFrame.lookAt(From, C + Up * 0.3), Fov: Play.Fov - KIND_CLOSE * In, Rate: 4 }
+            const From = C + (Forward * KIND_AHEAD - Right * KIND_SIDE) * Push + Up * KIND_LOW
+            return { Name: "KindnessLow", At: CFrame.lookAt(From, C + Up * 0.3), Fov: Play.Fov - KIND_CLOSE * In, Rate: 4, Cut: true }
         }
         if(Since < KINDNESS_TIMES.Wave) {
-            -- Up, arms thrown wide: from the ground on its other side
-            return { Name: "KindnessRise", At: CFrame.lookAt(C + Forward * 4.6 - Right * 3.2 - Up * 1.8, C + Up * 0.8), Fov: Play.Fov, Rate: 0 }
+            -- Up, arms thrown wide: from straight in front of it
+            return { Name: "KindnessRise", At: CFrame.lookAt(C + Forward * 8 - Right * 0.8 + Up * 1.5, C + Up * 0.8), Fov: Play.Fov, Rate: 0 }
         }
         -- The wave: high behind the caster, drawing back as the ring runs out round it and the one
         -- thrown off
@@ -876,10 +911,10 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
         if(Side:Dot(Forward) > 0) Side = -Side
         const LastHit = IntegrityFlipHit(INTEGRITY_FLIPS)
         if(Since <= INTEGRITY_TIMES.Swing) {
-            -- The swing, from behind the caster's right shoulder, held through its hit's stop (its
-            -- own time stands at Swing meanwhile)
-            const Behind = C - Forward * BEHIND_DISTANCE * 1.3 + Up * BEHIND_HEIGHT + Right * BEHIND_SIDE
-            return { Name: "IntegritySwing", At: CFrame.lookAt(Behind, Middle + Up), Fov: Play.Fov, Rate: 0 }
+            -- The swing, from past the one pinned, on the side the chain comes from: both of them
+            -- and the chain across, held through its hit's stop (its own time stands at Swing
+            -- meanwhile)
+            return { Name: "IntegritySwing", At: CFrame.lookAt(Middle + Right * 9 + Forward * 6 + Up * 3.5, Middle + Up * 0.8), Fov: Play.Fov, Rate: 0 }
         }
         if(Since < INTEGRITY_TIMES.Appear) {
             -- Thrown far off: followed from behind it, the caster gone meanwhile
@@ -895,13 +930,14 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
         }
         const Ground = (Play.Integrity?.Floor ?? T.Y - 3) + 0.8
         if(Since <= LastHit) {
-            -- The last, held: from low past the one hit, up at the caster and the chain on it
-            const From = T + Side * 5 + FlipWay * 4
-            return { Name: "IntegrityLast", At: CFrame.lookAt(Vector3.new(From.X, math.max(T.Y - 2, Ground), From.Z), Middle + Up * 0.8), Fov: 60, Rate: 0 }
+            -- The last, held: low beside the two, up at the caster and the chain on it
+            const From = Middle + Side * 7.5 + FlipWay * 1.5
+            return { Name: "IntegrityLast", At: CFrame.lookAt(Vector3.new(From.X, math.max(T.Y - 2, Ground), From.Z), Middle + Up * 0.5), Fov: 62, Rate: 0 }
         }
-        -- Driven into the ground, the caster down behind it: from beside, on the ground
-        const Beside = T + Side * 11 + FlipWay * 3
-        return { Name: "IntegrityCrash", At: CFrame.lookAt(Vector3.new(Beside.X, Ground + 1.2, Beside.Z), T - FlipWay * 1.5 + Up), Fov: 62, Rate: 0 }
+        -- Driven into the ground, the caster down behind it: from over the ring of rubble and the
+        -- fire thrown up round it
+        const Beside = T + Side * 21 + FlipWay * 8
+        return { Name: "IntegrityCrash", At: CFrame.lookAt(Vector3.new(Beside.X, Ground + 15, Beside.Z), T - FlipWay * 1.5 + Up), Fov: 55, Rate: 0 }
     }
     if(Stage == "Perseverance") {
         const Since = Clock - (Play.StageAt["Perseverance"] ?? Clock)
@@ -933,16 +969,16 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
                 if(Since >= HammerHit(i)) Driven += 1
             }
             const High = C - Forward * HAMMER_BACK + Up * HAMMER_UP + Right * HAMMER_SIDE
-            return { Name: "PerseveranceHammers", At: CFrame.lookAt(High, Laid), Fov: Play.Fov - HAMMER_CLOSE * Driven, Rate: 5, Cut: true }
+            return { Name: "PerseveranceHammers", At: CFrame.lookAt(High, Laid:Lerp(C, 0.3)), Fov: Play.Fov - HAMMER_CLOSE * Driven, Rate: 5, Cut: true }
         }
         if(Since < Times.Land) {
-            -- The last: from the ground past its nail, up at the caster winding up over it, and the
-            -- hammer coming down at the picture
+            -- The last: from the ground past its nail, far enough out for both it and the caster
+            -- winding up over it, the hammer coming down between
             const Spot = Play.Perseverance?.Laid ?? TargetRoot.CFrame
             const Nail = Play.Perseverance?.Floors?.[Count] ?? (Spot * CFrame.new(NAIL_SPOTS[Count])).Position - Up * 3
             const Side = Nail:Dot(Right) > Laid:Dot(Right) ? Right : -Right
-            const From = Nail + Side * 3.5 + Forward * 2.5 + Up * 0.8
-            return { Name: "PerseveranceLast", At: CFrame.lookAt(From, Nail:Lerp(C, 0.4)), Fov: 74, Rate: 0 }
+            const From = Nail + Side * 11 + Forward * 7 + Up * 2
+            return { Name: "PerseveranceLast", At: CFrame.lookAt(From, Nail:Lerp(C, 0.36)), Fov: 76, Rate: 0 }
         }
         -- Nailed down: low, from beside its head
         const Head = Laid + Forward * 3
@@ -951,7 +987,21 @@ function ShotFor(Play: Playing, Clock: number): Shot | nil {
     return nil
 }
 
+-- The two's name tags and damage numbers off the picture. Looked for every frame: either can come
+-- or be shown again partway
+function HideTags(Play: Playing) {
+    for(const Name of [Play.Caster, Play.Target]) {
+        const Model = Play.Find(Name)
+        for(const Gui of [Model?:FindFirstChild("Head")?:FindFirstChild("Display"), Model?:FindFirstChild("HumanoidRootPart")?:FindFirstChild("Damage")]) {
+            if(not Gui or not Gui:IsA("BillboardGui") or not Gui.Enabled) continue
+            Gui.Enabled = false
+            if(Play.Tags:indexOf(Gui) == nil) Play.Tags:push(Gui)
+        }
+    }
+}
+
 function StepCamera(Play: Playing, Delta: number) {
+    HideTags(Play)
     const Head = PartOf(Play.Find(Play.Target), "Head")
     if(Head) {
         const Last = Play.FaceAt
@@ -1029,6 +1079,8 @@ function Finish(Play: Playing) {
         CloseSoulChoice()
         Play.ReleaseCamera?.()
         CloseScreen(Play.Screen)
+        for(const Tag of Play.Tags) Tag.Enabled = true
+        Play.Tags = []
     }
     if(Play.Blind) EndBlind(Play.Blind)
     Play.Blind = nil
@@ -1078,6 +1130,7 @@ function Start(Id: number, Caster: string, Target: string, Data: CFrame, Find: (
         Screen: nil,
         Gui: nil,
         ReleaseCamera: nil,
+        Tags: [],
         -- Not the camera's own: that is wider while the viewer moves fast (Fov)
         Fov: BASE_FOV,
         Punch: 0,
@@ -1138,6 +1191,7 @@ function Start(Id: number, Caster: string, Target: string, Data: CFrame, Find: (
         -- The bars sliding in, no black
         Play.Screen = OpenScreen(false)
         Play.Gui = Play.Screen?.Gui
+        if(Play.Gui) WarmImages(Play.Gui)
         Play.ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta: number) => StepCamera(Play, Delta))
     }
     return Play

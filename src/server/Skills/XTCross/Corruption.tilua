@@ -1,7 +1,6 @@
 import type { SkillContext } from "../Skills"
 import type { BoneSettings } from "../Sans/Bone"
 import type { XBeamHits } from "./XBeam"
-import { ClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
 import { BeamLength } from "../../../shared/SkillEffects/Sans/BlasterBeam"
 import { CorruptionTimeline as Timeline, FriendHeight } from "../../../shared/SkillEffects/XTCross/CorruptionTimeline"
 import { CorruptionBlasterTimeline as Blaster } from "../../../shared/SkillEffects/XTCross/XBlasterTimeline"
@@ -115,8 +114,8 @@ export function Corruption(Context: SkillContext) {
     FireAll("CorruptionFriend", FriendId, workspace:GetServerTimeNow(), StandIn ? StandIn.Name : "", Size, FriendFrom, Ground, Phase)
 
     const Throw = XTCrossSound(Phase, "Normal", "BoneBarrageThrow")
-    const Hit = FindPath(ClassFolder("Sounds", "Sans"), "Bones/BoneHit")
-    const Settings: BoneSettings = Hit and Hit:IsA("Sound") ? { ...BONE, HitSound: Hit } : BONE
+    const Hit = XTCrossSound(Phase, "Overwrite", "CorruptionHit")
+    const Settings: BoneSettings = Hit ? { ...BONE, HitSound: Hit } : BONE
     task.spawn(() => {
         const Rng = Random.new()
         const Off = () => Rng:NextNumber(-SPREAD, SPREAD) * Size

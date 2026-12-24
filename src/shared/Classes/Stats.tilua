@@ -165,6 +165,9 @@ export type KnockbackInfo = {
     -- The way (across the ground) it is carried as it gets up, in place of the way it was
     -- knocked: one knocked straight down, which has no way across the ground, gets up this way
     GetupWay?: Vector3,
+    -- Driven straight down into the ground, it slams as into a wall (its effect, and no GroundHit), as the
+    -- original does (seen on SSChara's Mirror)
+    WallSlam?: boolean,
 }
 
 -- Cooldowns are any one phase's: CooldownPages goes over each phase's pages on its own

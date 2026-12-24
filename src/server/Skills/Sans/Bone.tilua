@@ -55,13 +55,8 @@ const Template = AssetModels:WaitForChild("Sans"):WaitForChild("Bones"):WaitForC
 -- The template's root is the hitbox's shape, along the way it faces
 const BONE_SIZE = Template.Size
 
--- The long bone's, looked up as it is needed (it is X-Event's, which Studio may not have yet): the
--- root of Assets.Models.XTCross.LongBone, the same way
-function SizeOf(Settings: BoneSettings): Vector3 {
-    if(not Settings.Long) return BONE_SIZE
-    const Long = AssetModels:FindFirstChild("XTCross")?:FindFirstChild("LongBone")
-    return Long and Long:IsA("BasePart") ? Long.Size : BONE_SIZE
-}
+-- The long bone's (X-Event's), the same way
+const LONG_BONE_SIZE = AssetModels:WaitForChild("XTCross"):WaitForChild<BasePart>("LongBone").Size
 -- How far into whoever it hits it is left stuck, past where it touched them
 const SINK = 1
 
@@ -188,7 +183,7 @@ RunService.Heartbeat:Connect(() => {
             let Struck: RaycastResult | nil = nil
             if(Targets.length > 0) {
                 EntityParams.FilterDescendantsInstances = Targets
-                Struck = workspace:Blockcast(From, SizeOf(Bone.Settings), Path, EntityParams)
+                Struck = workspace:Blockcast(From, Bone.Settings.Long ? LONG_BONE_SIZE : BONE_SIZE, Path, EntityParams)
             }
 
             if(Struck) {

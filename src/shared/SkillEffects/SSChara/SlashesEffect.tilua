@@ -1,0 +1,188 @@
+import { FindClassFolder, FindPath } from "../../Common/AssetFolders"
+
+-- SSChara's Slashes, the cutscene over a client's whole screen as the original's HeartUI: a white heart on
+-- black, lines blinking through it and striking it one after another, bars falling behind, and a white flash
+-- out of it. Built here, sizes and times the original's. Its cuts on the victim are HitEffects.KnifeSSC
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+const STRIKES = 6
+const STRIKE_EVERY = 0.15
+const BLINKS = 6
+const BLINK_TIME = 0.08
+const SWELL_TIME = 0.1
+-- From the last strike's own turn to the flash, and the flash's way in, and out again
+const HOLD = 1
+const FLASH_TIME = 0.2
+const RAIN_EVERY = [0.03, 0.15]
+const RAIN_TIME = 0.5
+const ECHO_TIME = 0.5
+
+-- The original's CameraShaker:ShakeOnce, on the black frame in place of a camera
+const SHAKE_MAGNITUDE = 3
+const SHAKE_ROUGHNESS = 15
+const SHAKE_FADE = 0.5
+-- Shares of the screen for the place, degrees for the turn
+const SHAKE_INFLUENCE = 0.1
+
+const HEART_IMAGE = "rbxassetid://8382441341"
+const WHITE = Color3.new(1, 1, 1)
+const BLACK = Color3.new(0, 0, 0)
+const RED = Color3.fromRGB(255, 0, 0)
+const ORANGE = Color3.fromRGB(255, 155, 0)
+const CENTRE = UDim2.fromScale(0.5, 0.5)
+
+const Rng = Random.new()
+let Showing: ScreenGui | nil = nil
+
+function Box(Size: UDim2, Color: Color3, ZIndex: number, Parent: Instance): Frame {
+    const Made = Instance.new("Frame")
+    Made.AnchorPoint = Vector2.new(0.5, 0.5)
+    Made.Position = CENTRE
+    Made.Size = Size
+    Made.BackgroundColor3 = Color
+    Made.BorderSizePixel = 0
+    Made.ZIndex = ZIndex
+    Made.Parent = Parent
+    return Made
+}
+
+function Tween(Item: Instance, Time: number, Goal: { [string]: any }, Style: Enum.EasingStyle = Enum.EasingStyle.Quad) {
+    TweenService:Create(Item, TweenInfo.new(Time, Style), Goal):Play()
+}
+
+function Half(Heart: Frame, Side: number) {
+    const Image = Instance.new("ImageLabel")
+    Image.BackgroundTransparency = 1
+    Image.Image = HEART_IMAGE
+    Image.ScaleType = Enum.ScaleType.Crop
+    Image.ImageRectSize = Vector2.new(400, 400)
+    Image.ImageRectOffset = Vector2.new(Side * 400 - 200, 0)
+    Image.Position = UDim2.fromScale(Side * 0.5, 0)
+    Image.Size = UDim2.fromScale(0.5, 1)
+    Image.Parent = Heart
+}
+
+function MakeHeart(Parent: Instance): Frame {
+    const Heart = Box(UDim2.fromScale(0.04, 0.04), BLACK, 1, Parent)
+    Heart.BackgroundTransparency = 1
+    Instance.new("UIAspectRatioConstraint").Parent = Heart
+    Half(Heart, 0)
+    Half(Heart, 1)
+    return Heart
+}
+
+-- The heart's ghost, swelling off it as a line strikes
+function Echo(Stage: Frame) {
+    const Ghost = MakeHeart(Stage)
+    Tween(Ghost, ECHO_TIME, { Size: UDim2.fromScale(0.065, 0.065) })
+    for(const [_, Image] of ipairs(Ghost:GetChildren())) {
+        if(Image:IsA("ImageLabel")) Tween(Image, ECHO_TIME, { ImageTransparency: 1 })
+    }
+    task.delay(ECHO_TIME, () => Ghost:Destroy())
+}
+
+function Rain(Stage: Frame) {
+    const X = Rng:NextNumber(0.41, 0.59)
+    const Bar = Box(UDim2.fromScale(0.001, 0.1), WHITE, -1, Stage)
+    Bar.Position = UDim2.fromScale(X, 0.3)
+    Tween(Bar, RAIN_TIME, { Position: UDim2.fromScale(X, 0.7), BackgroundTransparency: 0.5 }, Enum.EasingStyle.Linear)
+    task.delay(RAIN_TIME, () => Bar:Destroy())
+}
+
+-- Shakes the frame at each call of what it returns, until the frame goes
+function Shaker(Stage: Frame): () => void {
+    let Shakes: { Fade: number, Seed: number }[] = []
+    const Connection = RunService.RenderStepped:Connect((DeltaTime) => {
+        let Offset = Vector3.zero
+        for(const Each of Shakes) {
+            const Noise = Vector3.new(math.noise(Each.Seed, 0), math.noise(0, Each.Seed), 0) * 0.5
+            Offset += Noise * SHAKE_MAGNITUDE * Each.Fade * SHAKE_INFLUENCE
+            Each.Fade = math.max(Each.Fade - DeltaTime / SHAKE_FADE, 0)
+            Each.Seed += DeltaTime * SHAKE_ROUGHNESS * Each.Fade
+        }
+        Stage.Position = UDim2.fromScale(0.5 + Offset.X, 0.5 + Offset.Y)
+        Stage.Rotation = Offset.X
+    })
+    Stage.Destroying:Connect(() => Connection:Disconnect())
+    return () => {
+        Shakes:push({ Fade: 1, Seed: Rng:NextNumber(-100, 100) })
+    }
+}
+
+-- For this client alone, from the hit on. Shown again meanwhile, it starts over; dead, it goes with the
+-- character (ResetOnSpawn)
+export function PlaySlashesScreen() {
+    const PlayerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if(not PlayerGui) return
+    Showing?:Destroy()
+
+    const Gui = Instance.new("ScreenGui")
+    Gui.Name = "SlashesScreen"
+    Gui.IgnoreGuiInset = true
+    Gui.DisplayOrder = 25
+    Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    Showing = Gui
+    -- Five screens across, so that no shake shows its edges
+    const Stage = Box(UDim2.fromScale(5, 5), BLACK, 1, Gui)
+    const Flash = Box(UDim2.fromScale(5, 5), WHITE, 3, Gui)
+    Flash.BackgroundTransparency = 1
+    MakeHeart(Stage)
+    const Shake = Shaker(Stage)
+    Gui.Parent = PlayerGui
+
+    const Sounds = FindClassFolder("Sounds", "SSChara")
+    const Play = (Name: string) => {
+        const Template = FindPath(Sounds, `Knives/${Name}`)
+        if(not Template or not Template:IsA("Sound") or Gui.Parent == nil) return
+        const Copy = Template:Clone()
+        Copy.Parent = Gui
+        Copy.Ended:Connect(() => Copy:Destroy())
+        Copy:Play()
+    }
+
+    const Strike = () => {
+        const Line = Box(UDim2.fromScale(0.001, 5), RED, 1, Stage)
+        Line.Rotation = Rng:NextInteger(-180, 180)
+        for(i = 1, BLINKS) {
+            Line.BackgroundColor3 = i % 2 == 0 ? RED : ORANGE
+            Play("SlashesBlip")
+            task.wait(BLINK_TIME)
+        }
+        if(Stage.Parent == nil) return
+        Line.ZIndex = 2
+        Line.BackgroundColor3 = WHITE
+        Play("SlashesShock")
+        Play("SlashesHurt")
+        Shake()
+        Echo(Stage)
+        Tween(Line, SWELL_TIME, { Size: UDim2.fromScale(0.02, 5) })
+        task.wait(SWELL_TIME)
+        Tween(Line, SWELL_TIME, { Size: UDim2.fromScale(0, 5), BackgroundTransparency: 1 })
+        task.wait(SWELL_TIME)
+        Line:Destroy()
+    }
+
+    task.spawn(() => {
+        while(Stage.Parent ~= nil) {
+            Rain(Stage)
+            task.wait(Rng:NextNumber(RAIN_EVERY[1], RAIN_EVERY[2]))
+        }
+    })
+    task.spawn(() => {
+        for(_ = 1, STRIKES) {
+            task.spawn(Strike)
+            task.wait(STRIKE_EVERY)
+        }
+        task.wait(HOLD)
+        Tween(Flash, FLASH_TIME, { BackgroundTransparency: 0 })
+        task.wait(FLASH_TIME)
+        Stage:Destroy()
+        Tween(Flash, FLASH_TIME, { BackgroundTransparency: 1 })
+        task.wait(FLASH_TIME)
+        Gui:Destroy()
+        if(Showing == Gui) Showing = nil
+    })
+}

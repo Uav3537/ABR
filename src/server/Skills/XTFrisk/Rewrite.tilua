@@ -16,12 +16,12 @@ import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { GroundHeight, HoldBody, HoldScene } from "../../Core/Cutscene"
 import { HideCharacter, RootHeight, SnapshotStandIn } from "../../Core/StandIn"
 import { FireAll } from "../../Core/ClientSend"
-import { AsgoreAnimation } from "../Asgore/Animations"
+import { XTFriskAnimation } from "./Animations"
 import { FindInBall, OWN_SCALE } from "./Catch"
 import { GRAB_FORWARD, GRAB_RADIUS } from "./DownSlam"
 
 -- XTFrisk's Rewrite (phase 2's Overwrite4, ABR's own, the user's, 2026-12-19), on the server. A
--- punch (Asgore's PunchR, his Soul Ult's), landing PUNCH_AT after the press on the one in DownSlam's
+-- punch (RewritePunch, the same as Asgore's Soul Ult's PunchR), landing PUNCH_AT after the press on the one in DownSlam's
 -- (Normal1's) ball before him (the locked one first). None there, or a block raised, and it is all
 -- for nothing (the Mana and the cooldown taken): the punch plays out and he recovers. Landed, the two
 -- are held in a cutscene (skippable) on SkillEffects/XTFrisk/RewriteTimeline's clock, shown by each
@@ -199,7 +199,7 @@ export function Rewrite(Context: SkillContext) {
     if(not Root or not Root:IsA("BasePart")) return
     const Phase = Context.Phase
     const Size = Character:GetScale() / OWN_SCALE
-    const Anim = AsgoreAnimation("Fire/Ult", "PunchR")
+    const Anim = XTFriskAnimation(Phase, "Overwrite", "RewritePunch")
 
     const ReleaseCaster = HoldStun(Character, true)
     const Watch = WatchInterrupt(Character)

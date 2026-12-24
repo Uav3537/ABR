@@ -446,7 +446,7 @@ function Fly(Start: Vector3, Velocity: Vector3, Shape: Body, Info: KnockbackInfo
             -- still a slide
             if(not Sliding and Velocity.Magnitude <= LAND_NO_WAY) {
                 -- Timed with this last sample, so before it is pushed: the flight ends on it
-                AddImpact(false, Surface.Point, Normal, Surface.Part)
+                AddImpact(Info.WallSlam == true, Surface.Point, Normal, Surface.Part)
                 Push(Surface)
                 return Done(true)
             }

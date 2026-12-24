@@ -1,0 +1,93 @@
+import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { Clamp01 } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+import { Tween } from "../../Effects/EffectParts"
+import { DrawBeam } from "../GTGaster/SmallBlastEffect"
+import type { BlasterTimes } from "./BlasterTimeline"
+import { BEAM_LENGTH, BEAM_WIDTH, BeamFrom } from "./BlasterTimeline"
+
+-- SSChara's blaster as each client sees it (Assets.Models.SSChara.MirrorBlaster, the original's ChaosBlaster),
+-- for every skill that fires one (MirrorEffect, Blasters1Effect). Its animations and sounds, the blaster's own
+-- whichever skill it is, are the Knives page's Mirror ones
+
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+-- The line down its middle: round the hues once a second, fading out from the shot on
+const LINE_FADE_TIME = 0.5
+-- How much bigger it is once faded out
+const SWELL = 1.1
+const TRACK_FADE_TIME = 0.1
+
+-- StartedAt: the server's time it comes out, at From, to slide to Place, where it fires
+export function PlayBlaster(StartedAt: number, From: CFrame, Place: CFrame, Times: BlasterTimes) {
+    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild("MirrorBlaster")
+    if(not Template or not Template:IsA("Model")) return
+    const Model = Template:Clone()
+    const Root = Model:FindFirstChild("RealRoot")
+    const Line = Model:FindFirstChild("Beam")
+    if(not Root or not Root:IsA("BasePart") or not Line or not Line:IsA("BasePart")) {
+        Model:Destroy()
+        return
+    }
+    const Seen: BasePart[] = []
+    for(const [_, Part] of ipairs(Model:GetDescendants())) {
+        if(not Part:IsA("BasePart")) continue
+        Part.Anchored = Part == Root
+        Part.Massless = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        if(Part.Transparency < 1) Seen:push(Part)
+    }
+    Root.CFrame = From
+    Model.Parent = MovesFolder
+
+    const Folder = FindClassFolder("Sounds", "SSChara")
+    const Sound = (Name: string, Late: number) => {
+        const Found = FindPath(Folder, `Knives/${Name}`)
+        if(Found and Found:IsA("Sound")) PlaySound(Found, Root, Late)
+    }
+    -- Only once the model is in the world: a track loaded before that never moves anything
+    const Animator = Model:FindFirstChild("AnimationController")?:FindFirstChildOfClass("Animator")
+    const Tracks: AnimationTrack[] = []
+    const Play = (Name: string) => {
+        const Anim = FindPath(FindClassFolder("Animations", "SSChara"), `Knives/${Name}`)
+        if(not Animator or not Anim or not Anim:IsA("Animation")) return
+        const Track = Animator:LoadAnimation(Anim)
+        Track.Looped = true
+        Track:Play(TRACK_FADE_TIME)
+        Tracks:push(Track)
+    }
+
+    let Fired = false
+    let Shrunk = false
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    Sound("MirrorCharge", math.max(Now(), 0))
+    Play("MirrorBlasterSpin")
+
+    const Connection = RunService.RenderStepped:Connect(() => {
+        const Time = Now()
+        if(Time >= Times.Shrink + Times.ShrinkTime) {
+            Connection:Disconnect()
+            Model:Destroy()
+            return
+        }
+        Root.CFrame = From:Lerp(Place, TweenService:GetValue(Clamp01(Time / Times.Slide), Enum.EasingStyle.Quart, Enum.EasingDirection.Out))
+        Line.Color = Color3.fromHSV(math.max(Time, 0) % 1, 1, 1)
+        if(Time >= Times.Fire and not Fired) {
+            Fired = true
+            Sound("MirrorFire", Time - Times.Fire)
+            Play("MirrorBlasterBlast")
+            Tween(Line, LINE_FADE_TIME, { Transparency: 1 }, Enum.EasingStyle.Quad)
+            -- At its whole length from the first, as the original's
+            DrawBeam(BeamFrom(Place), StartedAt + Times.Fire, { Fire: 0, Hold: Times.Beam, Beam: Times.Beam, Grow: 0.001 }, BEAM_LENGTH, BEAM_WIDTH, true)
+        }
+        if(Time >= Times.Shrink and not Shrunk) {
+            Shrunk = true
+            for(const Track of Tracks) Track:Stop(TRACK_FADE_TIME)
+            for(const Part of Seen) Tween(Part, Times.ShrinkTime, { Size: Part.Size * SWELL, Transparency: 1 }, Enum.EasingStyle.Quad)
+        }
+    })
+}

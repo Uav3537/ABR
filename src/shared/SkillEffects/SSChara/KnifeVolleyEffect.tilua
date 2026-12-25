@@ -1,0 +1,61 @@
+import { FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { PlaySound } from "../../Common/Sound"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { MakeFourwayKnife, ShowFourwayKnife } from "./FourwayKnife"
+import { Volleys } from "./KnifeVolleyTimeline"
+import type { KnifeVolleyName } from "./KnifeVolleyTimeline"
+
+-- A knife of SSChara's Waterfall or Circle as each client sees it, moved here every frame from what the server
+-- sends twice (server/Skills/SSChara/KnifeVolley): as it comes out, and as it is thrown, only then aimed for
+-- good. The server's are its hits: it calls one off (SkillCancel) as it ends in someone, which is just gone, as
+-- the original's
+
+const RunService = game:GetService("RunService")
+
+-- What throws each knife still waiting, by its id
+const Waiting: { [number]: (ThrownAt: number, Start: CFrame) => void } = {}
+
+-- OutAt: the server's time it came out. At: where it waits, facing where she aims
+export function PlayVolleyKnife(Name: KnifeVolleyName, Id: number, OutAt: number, At: CFrame) {
+    const { Speed, Lifetime } = Volleys[Name]
+    const Knife = MakeFourwayKnife()
+    if(not Knife) return
+    let From = At
+    let Thrown: number | nil = nil
+
+    const Step = (Now: number) => {
+        const Flown = Thrown == nil ? 0 : math.clamp(Now - Thrown, 0, Lifetime)
+        Knife.Main.CFrame = From * CFrame.new(0, 0, -Speed * Flown)
+        ShowFourwayKnife(Knife, Now - OutAt, Lifetime - Flown)
+    }
+
+    -- Placed and sized before it is first seen
+    Step(workspace:GetServerTimeNow())
+    Knife.Main.Parent = MovesFolder
+    const Connection = RunService.RenderStepped:Connect(() => {
+        const Now = workspace:GetServerTimeNow()
+        if(Thrown ~= nil and Now - Thrown >= Lifetime) Remove()
+        else Step(Now)
+    })
+    function Remove() {
+        ClearCancel(Id)
+        Waiting[Id] = nil
+        Connection:Disconnect()
+        Knife.Main:Destroy()
+    }
+    OnCancel(Id, Remove)
+    Waiting[Id] = (ThrownAt, Start) => {
+        From = Start
+        Thrown = ThrownAt
+        const Sound = FindPath(FindClassFolder("Sounds", "SSChara"), `Knives/${Name}Throw`)
+        if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Knife.Main, workspace:GetServerTimeNow() - ThrownAt)
+    }
+}
+
+-- ThrownAt: the server's time it set off. Start: where from, facing the way it goes from here on
+export function ThrowVolleyKnife(Id: number, ThrownAt: number, Start: CFrame) {
+    const Throw = Waiting[Id]
+    Waiting[Id] = nil
+    Throw?.(ThrownAt, Start)
+}

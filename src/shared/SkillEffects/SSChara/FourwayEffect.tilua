@@ -1,66 +1,39 @@
-import { AssetModels, FindClassFolder, FindPath } from "../../Common/AssetFolders"
+import { FindClassFolder, FindPath } from "../../Common/AssetFolders"
 import { MovesFolder } from "../../Common/Folders"
 import { PlaySound } from "../../Common/Sound"
 import { ClearCancel, OnCancel } from "../Common/Cancels"
-import { FADE_TIME, FlownAt, GROW_TIME, KnifeAt, LIFETIME, THROW_AT, WAYS } from "./FourwayTimeline"
+import { MakeFourwayKnife, ShowFourwayKnife } from "./FourwayKnife"
+import type { FourwayKnife } from "./FourwayKnife"
+import { FlownAt, KnifeAt, LIFETIME, THROW_AT, WAYS } from "./FourwayTimeline"
 
 -- The four knives of SSChara's Fourway as each client sees them (Assets.Models.SSChara.FourwayKnife), moved
 -- here every frame from what the server sends once (server/Skills/SSChara/Fourway), whose hits they are: it
 -- calls one off (SkillCancel) as it ends in someone, which is just gone, as the original's
 
 const RunService = game:GetService("RunService")
-const TweenService = game:GetService("TweenService")
 
 const OVER_AT = THROW_AT + LIFETIME
--- A part's size can't be nothing
-const MIN_SCALE = 0.001
 
-type Knife = {
+type Knife = FourwayKnife & {
     Id: number,
-    -- The hitbox, never seen, and the blade welded to it
-    Main: BasePart,
-    Blade: BasePart,
-    Size: Vector3,
     Way: Vector3,
     Thrown: boolean,
-}
-
-function MakeKnife(Id: number, Way: Vector3): Knife | nil {
-    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild("FourwayKnife")
-    if(not Template or not Template:IsA("BasePart")) return nil
-    const Main = Template:Clone()
-    const Blade = Main:FindFirstChild("Knife")
-    if(not Blade or not Blade:IsA("BasePart")) {
-        Main:Destroy()
-        return nil
-    }
-    for(const Part of [Main, Blade]) {
-        Part.Anchored = Part == Main
-        Part.Massless = true
-        Part.CanCollide = false
-        Part.CanQuery = false
-        Part.CanTouch = false
-    }
-    return { Id: Id, Main: Main, Blade: Blade, Size: Blade.Size, Way: Way, Thrown: false }
 }
 
 -- Ids: one a knife, in WAYS' order. StartedAt: the server's time she pressed. They meet at Centre
 export function PlayFourway(Ids: number[], StartedAt: number, Centre: Vector3) {
     let Knives: Knife[] = []
     for(const [Index, Id] of ipairs(Ids)) {
-        const Made = MakeKnife(Id, WAYS[Index])
-        if(Made) Knives:push(Made)
+        const Made = MakeFourwayKnife()
+        if(Made) Knives:push({ Main: Made.Main, Blade: Made.Blade, Size: Made.Size, Id: Id, Way: WAYS[Index], Thrown: false })
     }
     const ThrowSound = FindPath(FindClassFolder("Sounds", "SSChara"), "Knives/FourwayThrow")
 
     const Step = () => {
         const Time = workspace:GetServerTimeNow() - StartedAt
-        const Grown = TweenService:GetValue(math.clamp(Time / GROW_TIME, 0, 1), Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-        const Fade = TweenService:GetValue(math.clamp((Time - OVER_AT + FADE_TIME) / FADE_TIME, 0, 1), Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
         for(const Each of Knives) {
             Each.Main.CFrame = KnifeAt(Centre, Each.Way, FlownAt(Time))
-            Each.Blade.Size = Each.Size * math.max(Grown, MIN_SCALE)
-            Each.Blade.Transparency = Fade
+            ShowFourwayKnife(Each, Time, OVER_AT - Time)
             if(not Each.Thrown and Time >= THROW_AT) {
                 Each.Thrown = true
                 if(ThrowSound and ThrowSound:IsA("Sound")) PlaySound(ThrowSound, Each.Main, Time - THROW_AT)

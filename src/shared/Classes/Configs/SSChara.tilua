@@ -111,6 +111,12 @@ const Mirror = { Cooldown: 40, Ult: 0, Holdable: false, Mana: 26, NoAim: true } 
 -- Throw, phase 2's alone (the user's word): six knives that follow her aim (server/Skills/SSChara/Throw), the
 -- user's own. AimTime: until the last of them is gone
 const Throw = { Cooldown: 35, Ult: 0, Holdable: false, Mana: 5, AimTime: 3 } as const
+-- Waterfall, phase 2's alone too: ten knives from above where she aims (server/Skills/SSChara/Waterfall). Seen
+-- live, a miss costing the same. AimTime: until the last of them is thrown, 2.21 s in
+const Waterfall = { Cooldown: 85, Ult: 0, Holdable: false, Mana: 10, AimTime: 2.3 } as const
+-- Circle, phase 2's alone too: thirty-five knives from all round where she aims (server/Skills/SSChara/Circle).
+-- Seen live, a miss costing the same. AimTime: until the last of them is thrown, 2.7 s in
+const Circle = { Cooldown: 120, Ult: 0, Holdable: false, Mana: 50 / 3, AimTime: 2.8 } as const
 
 -- Blasters1: a blaster fired where she aims (server/Skills/SSChara/Blasters1). Seen live, a miss costing the
 -- same, as with the three after
@@ -185,7 +191,7 @@ export const SSCharaConfig = [
         Chat: { Color: RED, Sound: ChatSound2 },
         Sounds: PhaseSounds(Sounds2),
         Pages: [
-            { Name: "Knives", Skills: [Slashes, Fourway, Mirror, Throw], OnChange: () => {} },
+            { Name: "Knives", Skills: [Slashes, Fourway, Mirror, Throw, Waterfall, Circle], OnChange: () => {} },
             { Name: "Blasters", Skills: [Blasters1, Blasters2, Blasters3, Blasters4], OnChange: () => {} }
         ],
         Cutscene: {

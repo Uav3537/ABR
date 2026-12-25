@@ -1,0 +1,161 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { FindClassAsset } from "../../../shared/Common/AssetFolders"
+import { OutAt, Volleys } from "../../../shared/SkillEffects/SSChara/KnifeVolleyTimeline"
+import type { KnifeVolleyName } from "../../../shared/SkillEffects/SSChara/KnifeVolleyTimeline"
+import { Damage } from "../../Combat/Damage"
+import { PlayDodge } from "../../Combat/Knockback"
+import { HoldStun, WatchInterrupt } from "../../Combat/Stun"
+import { IsDead } from "../../Core/Entity"
+import { PlayAnimation, StopAnimations } from "../../Core/Animation"
+import { PlaySound } from "../../Core/Sound"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FOURWAY_KNIFE_SIZE, KnifeTargets, SweepKnife } from "./KnifeSweep"
+
+-- What SSChara's Waterfall and Circle share, as the original's: knives come out one after another, scattered
+-- round a spot by where she aimed as she pressed (KnifeVolleyTimeline). Each is aimed as it is thrown, at the
+-- locked target, else the cursor, wherever that is by then (the Config's AimTime), and flies straight on, through
+-- the map. Each is gone in the one it hits, or in their block, and goes on past one with Dodge left.
+-- The user's word on it: she stunned or knocked back before the last is thrown, no more come out and the ones not
+-- thrown yet are gone, but those thrown fly on and hit
+
+const RunService = game:GetService("RunService")
+
+type Knife = {
+    Id: number,
+    At: Vector3,
+    -- Since the press
+    ThrowAt: number,
+    Way: Vector3 | nil,
+    Flown: number,
+    -- Who it has met, each once: those it went past
+    Met: { [Model]: boolean },
+}
+
+export type VolleyHit = {
+    -- How long she is stunned as she casts
+    CasterStun: number,
+    Damage: DamageInfo,
+    -- What becomes of one hit, after the damage: not one it killed
+    Then: (Victim: Model, Dodged: boolean) => void,
+}
+
+const Scatter = Random.new()
+
+function Scattered(Most: number): number {
+    return Scatter:NextInteger(-Most, Most)
+}
+
+function RootOf(Model: Model | nil): BasePart | nil {
+    const Root = Model?:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}
+
+-- Name: the skill's, its animation's too (Knives/<Name>) and its sounds' (<Name>Spawn, Throw and Hit)
+export function CastKnifeVolley(Context: SkillContext, Name: KnifeVolleyName, Hit: VolleyHit) {
+    const Volley = Volleys[Name]
+    const Character = Context.Character
+    const Root = RootOf(Character)
+    if(not Root) return
+    const StartedAt = workspace:GetServerTimeNow()
+    const Offset = Context.Aim - Root.Position
+    const Spot = (Offset.Magnitude > Volley.Range ? Root.Position + Offset.Unit * Volley.Range : Context.Aim) + Vector3.new(0, Volley.Above, 0)
+    const FindSound = (Part: string): Sound | nil => {
+        const Found = FindClassAsset("Sounds", "SSChara", Context.Phase, `Knives/${Name}${Part}`)
+        return Found and Found:IsA("Sound") ? Found : nil
+    }
+
+    let Live: Knife[] = []
+    let Out = 0
+    let Interrupted = false
+    let Held = true
+    const Release = HoldStun(Character, true)
+    const LetGo = () => {
+        Held = false
+        Release()
+    }
+    const FoundAnim = FindClassAsset("Animations", "SSChara", Context.Phase, `Knives/${Name}`)
+    const Anim = FoundAnim and FoundAnim:IsA("Animation") ? FoundAnim : nil
+    const Watch = WatchInterrupt(Character)
+    Watch.OnInterrupt(() => {
+        -- Live is left to the loop below: a hit of its own can bring this (a counter), partway through it
+        Interrupted = true
+        if(Anim) StopAnimations(Character, [Anim], 0.1)
+        LetGo()
+    })
+    if(Anim) PlayAnimation(Character, Anim, Enum.AnimationPriority.Action, 0.1, "Fade", "Restart")
+    const SpawnSound = FindSound("Spawn")
+    if(SpawnSound) PlaySound(SpawnSound, Root)
+    const HitSound = FindSound("Hit")
+
+    const AimNow = (): Vector3 => {
+        const Target = Context.GetTarget()
+        const Locked = Target and Target.Parent ~= nil and not IsDead(Target) ? RootOf(Target) : nil
+        return Locked?.Position ?? Context.GetAim()
+    }
+    const Facing = (Knife: Knife): CFrame => {
+        const Aim = AimNow()
+        return (Aim - Knife.At).Magnitude > 1e-3 ? CFrame.lookAt(Knife.At, Aim) : CFrame.new(Knife.At) * Root.CFrame.Rotation
+    }
+
+    const BringOut = () => {
+        Out += 1
+        const Time = OutAt(Volley, Out)
+        const Off = Vector3.new(Scattered(Volley.Scatter.X), Scattered(Volley.Scatter.Y), Scattered(Volley.Scatter.Z))
+        const Made: Knife = { Id: NewEffectId(), At: Spot + Off, ThrowAt: Time + Volley.ThrowAfter, Way: nil, Flown: 0, Met: {} }
+        Live:push(Made)
+        FireAll("VolleyKnife", Name, Made.Id, StartedAt + Time, Facing(Made))
+    }
+
+    -- Whether the knife ends in Victim
+    const Strike = (Knife: Knife, Victim: Model): boolean => {
+        Knife.Met[Victim] = true
+        const Result = Damage(Character, Victim, Hit.Damage)
+        if(Result.Blocked) return true
+        if(Result.Dodged) {
+            PlayDodge(Victim, false)
+        } else {
+            const VictimRoot = RootOf(Victim)
+            if(HitSound and VictimRoot) PlaySound(HitSound, VictimRoot)
+            FireAll("KnifeHit", Victim)
+        }
+        if(not IsDead(Victim)) Hit.Then(Victim, Result.Dodged)
+        return not Result.Dodged
+    }
+
+    while(Held or Live.length > 0 or (not Interrupted and Out < Volley.Count)) {
+        RunService.Heartbeat:Wait()
+        -- Dead or gone, nothing of hers is left out
+        if(Character.Parent == nil or Root.Parent == nil or IsDead(Character)) {
+            for(const Each of Live) CancelEffect(Each.Id)
+            break
+        }
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        while(not Interrupted and Out < Volley.Count and Time >= OutAt(Volley, Out + 1)) BringOut()
+        if(Held and Time >= Hit.CasterStun) LetGo()
+
+        const Params = KnifeTargets(Character)
+        Live = Live:filter((Each) => {
+            if(Interrupted and Each.Way == nil) {
+                CancelEffect(Each.Id)
+                return false
+            }
+            if(Time < Each.ThrowAt) return true
+            if(Each.Way == nil) {
+                const Start = Facing(Each)
+                Each.Way = Start.LookVector
+                FireAll("VolleyKnifeThrow", Each.Id, StartedAt + Each.ThrowAt, Start)
+            }
+            const Before = Each.Flown
+            Each.Flown = Volley.Speed * math.min(Time - Each.ThrowAt, Volley.Lifetime)
+            if(SweepKnife(Each.At + Each.Way * Before, Each.Way, Each.Flown - Before, FOURWAY_KNIFE_SIZE, Params, (Victim) => Each.Met[Victim] == true, (Victim) => Strike(Each, Victim))) {
+                CancelEffect(Each.Id)
+                return false
+            }
+            return Time < Each.ThrowAt + Volley.Lifetime
+        })
+    }
+    LetGo()
+    Watch.Stop()
+}

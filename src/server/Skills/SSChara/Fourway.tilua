@@ -1,16 +1,16 @@
 import type { SkillContext } from "../Skills"
 import type { DamageInfo } from "../../../shared/Classes/Stats"
 import { FindClassAsset, FindClassFolder, FindPath } from "../../../shared/Common/AssetFolders"
-import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
-import { FlownAt, KnifeAt, LIFETIME, SPEED, THROW_AT, WAYS } from "../../../shared/SkillEffects/SSChara/FourwayTimeline"
+import { APART, FlownAt, LIFETIME, SPEED, THROW_AT, WAYS } from "../../../shared/SkillEffects/SSChara/FourwayTimeline"
 import { Damage } from "../../Combat/Damage"
 import { PlayDodge, PlayHurtAnimation } from "../../Combat/Knockback"
 import { IsHitStunned, Stun } from "../../Combat/Stun"
-import { CanHit, IsDead } from "../../Core/Entity"
+import { IsDead } from "../../Core/Entity"
 import { PlayAnimation } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
 import { FireAll } from "../../Core/ClientSend"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { FOURWAY_KNIFE_SIZE, KnifeTargets, SweepKnife } from "./KnifeSweep"
 
 -- SSChara's Fourway (Knives page's second skill), as the original's, seen live 2026-12-25
 -- (observed/SSChara/Fourway): four knives come out round where she aimed as she pressed (the locked target,
@@ -25,8 +25,6 @@ const RunService = game:GetService("RunService")
 const CASTER_STUN = 0.265
 -- They meet no farther from her root than this
 const RANGE = 125
--- The original's own part, along the way it flies
-const KNIFE_SIZE = Vector3.new(0.75, 2.25, 11.5)
 -- Each 0.8571 on Defense 150 at her Attack 125
 const HIT: DamageInfo = { Damage: 6 / 7 * 150 / 125, KR: false, BreakBlock: false }
 
@@ -77,26 +75,6 @@ export function Fourway(Context: SkillContext) {
         return true
     }
 
-    -- Whether the knife ends in someone between Before and Now, how far along it was and is
-    const Fly = (Knife: Knife, Before: number, Now: number, Params: OverlapParams): boolean => {
-        -- An overlap over all it went through this step, not a cast: a cast passes who it starts in
-        const Box = KNIFE_SIZE + Vector3.new(0, 0, Now - Before)
-        const Near: { Victim: Model, Along: number }[] = []
-        const Seen: { [Model]: boolean } = {}
-        for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(KnifeAt(Centre, Knife.Way, (Before + Now) / 2), Box, Params))) {
-            const Victim = GetEntityOf(Part)
-            if(not Victim or Seen[Victim] or Knife.Met[Victim]) continue
-            Seen[Victim] = true
-            Near:push({ Victim: Victim, Along: (Victim:GetPivot().Position - Centre):Dot(Knife.Way) })
-        }
-        -- The one it meets first
-        table.sort(Near, (A, B) => A.Along < B.Along)
-        for(const Each of Near) {
-            if(Strike(Knife, Each.Victim)) return true
-        }
-        return false
-    }
-
     let Flown = 0
     while(Live.length > 0) {
         RunService.Heartbeat:Wait()
@@ -110,11 +88,11 @@ export function Fourway(Context: SkillContext) {
         const Before = Flown
         const Now = FlownAt(Time)
         Flown = Now
-        const Params = OverlapParams.new()
-        Params.FilterType = Enum.RaycastFilterType.Include
-        Params.FilterDescendantsInstances = GetTargets(Character, (Owner) => not IsDead(Owner) and CanHit(Character, Owner))
+        const Params = KnifeTargets(Character)
         Live = Live:filter((Each) => {
-            if(not Fly(Each, Before, Now, Params)) return true
+            const From = Centre + Each.Way * (Before - APART)
+            const Ended = SweepKnife(From, Each.Way, Now - Before, FOURWAY_KNIFE_SIZE, Params, (Victim) => Each.Met[Victim] == true, (Victim) => Strike(Each, Victim))
+            if(not Ended) return true
             CancelEffect(Each.Id)
             return false
         })

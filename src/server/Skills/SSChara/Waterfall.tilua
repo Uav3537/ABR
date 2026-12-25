@@ -1,0 +1,18 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
+import { Knockback } from "../../Combat/Knockback"
+import { CastKnifeVolley } from "./KnifeVolley"
+
+-- SSChara's Waterfall (Knives page's fifth skill, phase 2's alone), as the original's, seen live 2026-12-25
+-- (observed/SSChara/Waterfall): ten knives from above where she aims (KnifeVolley). Everyone hit is driven into the
+-- ground, one with Dodge left or already in a knockback the same
+
+const CASTER_STUN = 2.4
+-- Each 0.7886 on Defense 150 at her Attack 90
+const HIT: DamageInfo = { Damage: 0.7886 * 150 / 90, KR: false, BreakBlock: false }
+-- The original's Vel: 0.5 down, studs a 1/60 s, the same as Mirror's
+const SLAM: KnockbackInfo = { Strength: 0.5 * 60, AirTime: 0, SlideDivide: 1, WallSlam: true }
+
+export function Waterfall(Context: SkillContext) {
+    CastKnifeVolley(Context, "Waterfall", { CasterStun: CASTER_STUN, Damage: HIT, Then: (Victim) => Knockback(Victim, 0, -1, 0, SLAM) })
+}

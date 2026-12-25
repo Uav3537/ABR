@@ -30,6 +30,7 @@ import { PlayBlasterRing } from "../shared/SkillEffects/SSChara/BlasterRingEffec
 import { Rings } from "../shared/SkillEffects/SSChara/BlasterRingTimeline"
 import { PlayMirror } from "../shared/SkillEffects/SSChara/MirrorEffect"
 import { AimThrow, PlayThrow } from "../shared/SkillEffects/SSChara/ThrowEffect"
+import { PlayVolleyKnife, ThrowVolleyKnife } from "../shared/SkillEffects/SSChara/KnifeVolleyEffect"
 import { PlaySlashesScreen } from "../shared/SkillEffects/SSChara/SlashesEffect"
 import { PlayImpaleCarry, PlayImpaleScreen } from "../shared/SkillEffects/XTCross/KnifeImpaleEffect"
 import { GlowGreatsword, PlayKnifeSlamRise, StopKnifeSlamRise } from "../shared/SkillEffects/XTCross/KnifeSlamEffect"
@@ -653,6 +654,16 @@ export const ClientHandler = {
     ThrowAim: defineClient([z.number(), Vector3Schema, z.optional(z.string())], (CastId, Aim, Target) => {
         AimThrow(CastId, Aim, Target ~= nil ? FindCharacter(Target) : nil)
     }),
+    -- A knife of SSChara's Waterfall or Circle (server/Skills/SSChara/KnifeVolley) out, for everyone: whose, its
+    -- id, the server's time of it, and where it waits. Called off by SkillCancel as it ends in someone, or as she
+    -- is hit first
+    VolleyKnife: defineClient([z.enum(["Waterfall", "Circle"]), z.number(), z.number(), CFrameSchema], (Name, Id, OutAt, At) => {
+        PlayVolleyKnife(Name, Id, OutAt, At)
+    }),
+    -- It thrown: the server's time of it, and where from, facing the way it flies
+    VolleyKnifeThrow: defineClient([z.number(), z.number(), CFrameSchema], (Id, ThrownAt, Start) => {
+        ThrowVolleyKnife(Id, ThrownAt, Start)
+    }),
     -- The server aimed a Bone as it set off, grown: where it flies from facing the way it goes,
     -- its velocity, and how far it flies before the map stops it
     BoneAim: defineClient([z.number(), CFrameSchema, Vector3Schema, z.number()], (Id, Start, Velocity, Reach) => {
@@ -895,7 +906,7 @@ export const ClientHandler = {
         RedFlash(Victim)
     }),
     -- XTFrisk's Teleporto going into someone, or a knife of X-Event's KnifeBarrage or
-    -- SSChara's Fourway or Throw (shared/Effects/HitEffects)
+    -- SSChara's Fourway, Throw, Waterfall or Circle (shared/Effects/HitEffects)
     KnifeHit: defineClient([ModelSchema], (Victim) => {
         KnifeEffect(Victim)
     }),

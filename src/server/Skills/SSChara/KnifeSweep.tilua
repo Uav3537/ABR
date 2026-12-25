@@ -1,0 +1,36 @@
+import { GetEntityOf, GetTargets } from "../../../shared/Common/Hitbox"
+import { CanHit, IsDead } from "../../Core/Entity"
+
+-- Who SSChara's flying knives meet on the way (Fourway, Throw, Waterfall, Circle)
+
+-- The original's own part, along the way it flies: the knife of all but Throw
+export const FOURWAY_KNIFE_SIZE = Vector3.new(0.75, 2.25, 11.5)
+
+-- What an overlap is to look through for everyone Attacker can hit: made once a step, for all of its knives
+export function KnifeTargets(Attacker: Model): OverlapParams {
+    const Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = GetTargets(Attacker, (Owner) => not IsDead(Owner) and CanHit(Attacker, Owner))
+    return Params
+}
+
+-- A knife of Size gone Distance from From along Way this step: Strike is given each it meets but those in Met,
+-- nearest first, until it says the knife ends in one. Whether it did
+export function SweepKnife(From: Vector3, Way: Vector3, Distance: number, Size: Vector3, Params: OverlapParams, Met: (Victim: Model) => boolean, Strike: (Victim: Model) => boolean): boolean {
+    -- An overlap over all it went through, not a cast: a cast passes who it starts in
+    const Middle = From + Way * (Distance / 2)
+    const Near: { Victim: Model, Along: number }[] = []
+    const Seen: { [Model]: boolean } = {}
+    for(const [_, Part] of ipairs(workspace:GetPartBoundsInBox(CFrame.lookAt(Middle, Middle + Way), Size + Vector3.new(0, 0, Distance), Params))) {
+        const Victim = GetEntityOf(Part)
+        if(not Victim or Seen[Victim] or Met(Victim)) continue
+        Seen[Victim] = true
+        Near:push({ Victim: Victim, Along: (Victim:GetPivot().Position - From):Dot(Way) })
+    }
+    table.sort(Near, (A, B) => A.Along < B.Along)
+    for(const Each of Near) {
+        -- Another of the knives may have been their last this same step
+        if(not IsDead(Each.Victim) and Strike(Each.Victim)) return true
+    }
+    return false
+}

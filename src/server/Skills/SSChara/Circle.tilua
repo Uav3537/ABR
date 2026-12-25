@@ -1,0 +1,25 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { CancelKnockback, IsKnockedBack, PlayHurtAnimation } from "../../Combat/Knockback"
+import { Stun } from "../../Combat/Stun"
+import { CastKnifeVolley } from "./KnifeVolley"
+
+-- SSChara's Circle (Knives page's sixth skill, phase 2's alone), as the original's, seen live 2026-12-25
+-- (observed/SSChara/Circle): thirty-five knives from all round where she aims, level with it (KnifeVolley).
+-- Everyone hit is stunned where they stand, one with Dodge left the same, and one in a knockback is stood up out
+-- of it
+
+const CASTER_STUN = 2.5
+-- Each 0.3286 on Defense 150 at her Attack 90
+const HIT: DamageInfo = { Damage: 0.3286 * 150 / 90, KR: false, BreakBlock: false }
+-- Sans was let go 0.33 and 0.38 s after the last to hit him
+const HIT_STUN = 0.35
+
+export function Circle(Context: SkillContext) {
+    CastKnifeVolley(Context, "Circle", { CasterStun: CASTER_STUN, Damage: HIT, Then: (Victim, Dodged) => {
+        -- First: a stun does nothing to one in a knockback
+        if(IsKnockedBack(Victim)) CancelKnockback(Victim)
+        if(not Dodged) PlayHurtAnimation(Victim)
+        Stun(Victim, HIT_STUN)
+    } })
+}

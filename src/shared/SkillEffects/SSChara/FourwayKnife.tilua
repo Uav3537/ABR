@@ -1,0 +1,47 @@
+import { AssetModels } from "../../Common/AssetFolders"
+
+-- The red knife of SSChara's Fourway, Waterfall and Circle (Assets.Models.SSChara.FourwayKnife), one of its own
+-- for each that flies, and how it grows and fades, the same in all three
+
+const TweenService = game:GetService("TweenService")
+
+-- It grows as it comes out (Back Out, a little past full size and back), and fades out over the last of its
+-- flight
+const GROW_TIME = 0.5
+const FADE_TIME = 0.25
+-- A part's size can't be nothing
+const MIN_SCALE = 0.001
+
+export type FourwayKnife = {
+    -- The hitbox, never seen, and the blade welded to it
+    Main: BasePart,
+    Blade: BasePart,
+    -- The blade's, full grown
+    Size: Vector3,
+}
+
+export function MakeFourwayKnife(): FourwayKnife | nil {
+    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild("FourwayKnife")
+    if(not Template or not Template:IsA("BasePart")) return nil
+    const Main = Template:Clone()
+    const Blade = Main:FindFirstChild("Knife")
+    if(not Blade or not Blade:IsA("BasePart")) {
+        Main:Destroy()
+        return nil
+    }
+    for(const Part of [Main, Blade]) {
+        Part.Anchored = Part == Main
+        Part.Massless = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+    }
+    return { Main: Main, Blade: Blade, Size: Blade.Size }
+}
+
+-- As it looks SinceOut after it came out, with Left of its flight to go
+export function ShowFourwayKnife(Knife: FourwayKnife, SinceOut: number, Left: number) {
+    const Grown = TweenService:GetValue(math.clamp(SinceOut / GROW_TIME, 0, 1), Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    Knife.Blade.Size = Knife.Size * math.max(Grown, MIN_SCALE)
+    Knife.Blade.Transparency = TweenService:GetValue(math.clamp(1 - Left / FADE_TIME, 0, 1), Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+}

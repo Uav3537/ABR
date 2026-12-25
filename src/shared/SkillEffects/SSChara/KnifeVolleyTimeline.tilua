@@ -1,0 +1,52 @@
+-- The knives of SSChara's Waterfall and Circle, one after another round where she aims, as both sides time them
+-- (server/Skills/SSChara/KnifeVolley, KnifeVolleyEffect), as the original's, seen live 2026-12-25
+-- (observed/SSChara/Waterfall, Circle)
+
+export type KnifeVolley = {
+    Count: number,
+    -- When the first comes out, from the press, and how long after each the next does
+    FirstAt: number,
+    Every: number,
+    -- From a knife coming out: when it sets off
+    ThrowAfter: number,
+    -- Studs a second, and how long it flies
+    Speed: number,
+    Lifetime: number,
+    -- They come out round where she aimed as she pressed, no farther from her root than Range, then Above over it:
+    -- each whole studs off that, up to Scatter either way along each of the world's axes
+    Range: number,
+    Above: number,
+    Scatter: Vector3,
+}
+
+export const Volleys = {
+    Waterfall: {
+        Count: 10,
+        FirstAt: 0.5,
+        Every: 1 / 6,
+        ThrowAfter: 0.21,
+        Speed: 240,
+        Lifetime: 1,
+        Range: 150,
+        Above: 30,
+        Scatter: Vector3.new(10, 5, 10),
+    },
+    Circle: {
+        Count: 35,
+        FirstAt: 0,
+        Every: 0.0647,
+        ThrowAfter: 0.5,
+        Speed: 180,
+        Lifetime: 1.25,
+        Range: 65,
+        Above: 0,
+        Scatter: Vector3.new(45, 0, 45),
+    },
+} as const satisfies { [string]: KnifeVolley }
+
+export type KnifeVolleyName = keyof typeof Volleys
+
+-- When the Index-th knife (from 1) comes out, from the press
+export function OutAt(Volley: KnifeVolley, Index: number): number {
+    return Volley.FirstAt + (Index - 1) * Volley.Every
+}

@@ -1,16 +1,13 @@
 -- The four knives of SSChara's Fourway, as both sides move them (server/Skills/SSChara/Fourway,
 -- FourwayEffect), as the original's, seen live 2026-12-25 (observed/SSChara/Fourway)
 
--- From the press: they are there at once, growing over GROW_TIME (Back Out, a little past full size and
--- back), and set off at THROW_AT, still growing
-export const GROW_TIME = 0.5
+-- From the press: they are there at once, growing (FourwayKnife), and set off at THROW_AT, still growing
 export const THROW_AT = 0.21
 -- How far from where they meet each starts
 export const APART = 55
--- Studs a second (4 a step, seen), and how long they fly, fading out over the last FADE_TIME
+-- Studs a second (4 a step, seen), and how long they fly
 export const SPEED = 240
 export const LIFETIME = 1
-export const FADE_TIME = 0.25
 
 -- Which way each flies, along the world's axes however she stands
 export const WAYS = [Vector3.new(0, 0, -1), Vector3.new(1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(-1, 0, 0)]

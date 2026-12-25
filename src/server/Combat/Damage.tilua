@@ -4,7 +4,9 @@ import { HasHealth } from "../../shared/State/Health"
 import { AddTag } from "./PvP"
 import { BlockUnbreakable, CheckGuard } from "./Block"
 import { IsInvulnerable } from "./Invulnerable"
+import { IsHitStunned } from "./Stun"
 import { IsUltDraining } from "./UltDrain"
+import { InstanceMap } from "../../shared/Common/InstanceMap"
 import { FireAll, FireClient } from "../Core/ClientSend"
 
 -- Everything that takes health goes through here, on the server alone. A client only ever
@@ -63,6 +65,36 @@ export function SetLethalGuard(Guard: (Victim: Model, Attacker: Model) => boolea
     LethalGuard = Guard
 }
 
+-- Victim's health run out, by Attacker: it dies (server/Core/Death), unless the guard keeps it
+function Fall(Victim: Model, Attacker: Model) {
+    if(not (LethalGuard ~= nil and LethalGuard(Victim, Attacker))) Died(Victim)
+}
+
+-- Those in someone's attack cutscene (server/Core/Cutscene's HoldScene), and who dealt the hit that
+-- would have killed each, once one has
+type Sparing = { By: Model | nil }
+const Spared: { [Model]: Sparing } = InstanceMap()
+const SPARED_HEALTH = 1
+
+-- Keeps Victim from dying until the function it returns is called (once only): the hit that would kill
+-- leaves it SPARED_HEALTH, the ones after take nothing, and it dies then. Not if its health was given
+-- back meanwhile (a 1v1 won as the other left)
+export function SpareUntil(Victim: Model): () => void {
+    const Sparing: Sparing = { By: nil }
+    Spared[Victim] = Sparing
+    return () => {
+        if(Spared[Victim] ~= Sparing) return
+        Spared[Victim] = nil
+        const By = Sparing.By
+        const Stats = GetEntity(Victim)?.Stats
+        if(not By or not Stats or not HasHealth(Stats) or Stats.Health + Stats.KR > SPARED_HEALTH) return
+        Stats.Health = 0
+        Stats.KR = 0
+        MarkChanged(Victim)
+        Fall(Victim, By)
+    }
+}
+
 -- What is asked as a hit leaves one that dodges with no Dodge, or lands on it so: whether that takes Victim
 -- into its next phase (server/Core/Ingame's DodgeOutIntoPhase). "Changing": it is on its way there, and the
 -- hit's own stun and push are not to be given. "Waiting": it goes once the cutscene it is in is over.
@@ -98,6 +130,9 @@ export function Damage(Attacker: Model, Victim: Model, Info: DamageInfo): Damage
     const From = GetEntity(Attacker)
     const To = GetEntity(Victim)
     if(not From or not To or IsDead(Attacker) or IsDead(Victim)) return { Dealt: 0, Dodged: false, Blocked: false }
+    -- Not a hit at all while the attacker is under a hit's stun (Entity's CanHit, which most skills leave
+    -- it out by already). A fire set before burns on
+    if(not Info.Burn and IsHitStunned(Attacker)) return { Dealt: 0, Dodged: false, Blocked: true }
     -- Invulnerable: taken as blocked, so the hit's own stun and push are not given either, but
     -- nothing is shown, no block is touched and no Ult is gained. Unless the hit says otherwise
     if(IsInvulnerable(Victim) and not Info.IgnoreInvulnerable) return { Dealt: 0, Dodged: false, Blocked: true }
@@ -146,11 +181,18 @@ export function Damage(Attacker: Model, Victim: Model, Info: DamageInfo): Damage
     }
     -- One that dodges (MaxDodge, the miss bar) takes a KR hit as a plain one, all at once:
     -- none of it is left in KR to drain
-    TakeHealth(To.Stats, Amount, Info.KR and To.Stats.MaxDodge <= 0)
+    const Sparing = Spared[Victim]
+    if(not Sparing?.By) TakeHealth(To.Stats, Amount, Info.KR and To.Stats.MaxDodge <= 0)
     MarkChanged(Victim)
-    -- The last of it: the victim dies (server/Core/Death), unless the guard keeps it. A dead one
-    -- is hit no more (above)
-    if(not HasHealth(To.Stats) and not (LethalGuard ~= nil and LethalGuard(Victim, Attacker))) Died(Victim)
+    -- The last of it. A dead one is hit no more (above)
+    if(not HasHealth(To.Stats)) {
+        if(Sparing) {
+            Sparing.By = Attacker
+            To.Stats.Health = SPARED_HEALTH
+        } else {
+            Fall(Victim, Attacker)
+        }
+    }
     -- Shown as numbers, as the original: over the victim for everyone, and the attacker's own
     -- total on their screen (shared/Effects/DamageNumbers)
     if(Amount > 0) {

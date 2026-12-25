@@ -1,0 +1,68 @@
+import type { SkillContext } from "../Skills"
+import type { BlasterSettings } from "../Sans/Blaster"
+import { Knockback } from "../../Combat/Knockback"
+import { Stun, WatchInterrupt } from "../../Combat/Stun"
+import { SummonBlaster } from "../Sans/Blaster"
+import { BLASTER1, BLASTER1_KNOCKBACK, LevelAim, SnapToEntity } from "../Sans/Blasters"
+import { CallFriend, FriendSize } from "./Friend"
+
+-- SSChara's Souls4 (Memories page's fourth skill, phase 2's alone), the user's own, not the original's: her
+-- friend stand-in comes in to her left and a little behind (Friend) in the pose of Sans's Blaster1, and two of
+-- its Blasters come up ahead of her, one either side, both firing where she aimed as she pressed (the locked
+-- target, else the cursor). They are his in everything, hits too, each dealing what his does. She is held
+-- as he is, and she stunned or knocked back before they are over, both and the friend are gone at once
+
+const CASTER_STUN = 0.6
+-- From her root, at her usual size
+const FRIEND_OFFSET = Vector3.new(-6, 0.45, 2)
+const BLASTER_OFFSETS = [Vector3.new(-10, 0, -4), Vector3.new(10, 0, -4)]
+-- Sans's hits are dealt at an Attack of 100, hers at 90. No knockback of their own: see below
+const BLASTER: BlasterSettings = {
+    ...BLASTER1,
+    Damage: { Damage: BLASTER1.Damage.Damage * 100 / 90, KR: true, TrueDamage: true, BreakBlock: false },
+    Knockback: nil,
+}
+
+export function Souls4(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const Stand = Root.CFrame
+    const Size = FriendSize(Character)
+    Stun(Character, CASTER_STUN, true)
+    const Watch = WatchInterrupt(Character)
+    const SendFriendAway = CallFriend(Context, "Souls4", workspace:GetServerTimeNow(), Stand, FRIEND_OFFSET)
+    Watch.OnInterrupt(SendFriendAway)
+
+    const Faces = BLASTER_OFFSETS:map((Offset) => {
+        const Spot = (Stand * CFrame.new(Offset * Size)).Position
+        const Aim = Context.Target == nil ? LevelAim(Character, Root, Spot, Context.Aim) : Context.Aim
+        const Toward = (Aim - Spot).Magnitude > 1e-3 ? Aim : Spot + Stand.LookVector
+        return SnapToEntity(Character, CFrame.lookAt(Spot, Toward), BLASTER.Length ?? 0)
+    })
+
+    -- One both beams end on flies once, between the two ways: each sending it on its own, only the later
+    -- would count
+    const Ways: { [Model]: Vector3 } = {}
+    let Left = Faces.length
+    for(const Face of Faces) {
+        task.spawn(() => {
+            -- Counted down however it ends, so one that fails doesn't hold up the other
+            const Result = pcall(() => SummonBlaster(Character, Face, BLASTER, Watch))
+            if(Result.success) for(const Victim of Result.data) Ways[Victim] = (Ways[Victim] ?? Vector3.zero) + Face.LookVector
+            else warn(`Souls4: ${Result.error}`)
+            Left -= 1
+        })
+    }
+    while(Left > 0) task.wait()
+    const Interrupted = Watch.Interrupted()
+    Watch.Stop()
+    if(Interrupted) return
+
+    for(const [Victim, Sum] of pairs(Ways)) {
+        if(Victim.Parent == nil) continue
+        -- Right between the two, their ways cancel out: the way she faced, then
+        const Way = Sum.Magnitude > 1e-2 ? Sum.Unit : Stand.LookVector
+        Knockback(Victim, Way.X, Way.Y, Way.Z, BLASTER1_KNOCKBACK)
+    }
+}

@@ -1,0 +1,35 @@
+import type { SkillContext } from "../Skills"
+import type { FriendSkill } from "../../../shared/SkillEffects/SSChara/FriendEffect"
+import { FireAll } from "../../Core/ClientSend"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { GetFriendStandIn } from "../../Core/StandIn"
+
+-- The friend beside SSChara in her Memories page's skills (shared/SkillEffects/SSChara/FriendEffect)
+
+-- The original's lengths are those of a character at this scale (her own Size)
+const OWN_SCALE = 0.85
+-- Where the friend's root is from hers, at her usual size: to her left, facing as she does, its root higher
+-- than hers as it is bigger than she is. A skill can say its own
+const FRIEND_OFFSET = Vector3.new(-7, 0.45, 0)
+
+export function FriendSize(Character: Model): number {
+    return Character:GetScale() / OWN_SCALE
+}
+
+-- Brings the friend in, she standing at Stand as she pressed Skill at StartedAt (the server's time). Gives back
+-- what has it gone at once
+export function CallFriend(Context: SkillContext, Skill: FriendSkill, StartedAt: number, Stand: CFrame, Offset: Vector3 = FRIEND_OFFSET): () => void {
+    const Size = FriendSize(Context.Character)
+    const Id = NewEffectId()
+    let Over = false
+    -- Apart: making the stand-in may yield, and the skill does not wait for it
+    task.spawn(() => {
+        const StandIn = GetFriendStandIn(Context.Player, Size)
+        if(not StandIn or Over) return
+        FireAll("Friend", Skill, Id, StartedAt, StandIn.Name, Size, Stand * CFrame.new(Offset * Size), Context.Phase)
+    })
+    return () => {
+        Over = true
+        CancelEffect(Id)
+    }
+}

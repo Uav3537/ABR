@@ -1,0 +1,8 @@
+import type { FriendTimeline } from "./FriendEffect"
+
+-- SSChara's Souls4 (server/Skills/SSChara/Souls4), in seconds from the press. The user's own skill, not the
+-- original's
+
+-- Sans's Point1. Fades from when the beams are over (server/Skills/Sans/Blasters' BLASTER1: 0.5 s of charge,
+-- 0.75 s of fire), as long as the page's others do
+export const SOULS4_FRIEND: FriendTimeline = { AnimAt: 0, AnimSpeed: 1, FadeAt: 1.25, Life: 2.25 }

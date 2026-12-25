@@ -21,7 +21,7 @@ import { SendChat } from "./Core/Chat"
 import { SaveSettings } from "./Core/Settings"
 import { PlayerSettingsSchema } from "../shared/State/SettingsState"
 import { MAX_CHAT_LENGTH } from "../shared/State/ChatState"
-import { CanHit, DummyClassOf, GetEntity, IsDead, MarkChanged, SyncTo } from "./Core/Entity"
+import { CanHit, CanTarget, DummyClassOf, DummyKindOf, GetEntity, IsDead, MarkChanged, SyncTo } from "./Core/Entity"
 import { Damage, SetDodgeOutGuard, SetLethalGuard } from "./Combat/Damage"
 import { Kill, OnDeathEnd } from "./Core/Death"
 import { Punish } from "./Movement/Punish"
@@ -75,8 +75,8 @@ const MAX_PUSH_LAG = 0.4
 const SwingPushedAt: { [Model]: number } = InstanceMap()
 -- A hit is taken this long past the swing's SwingTime
 const HIT_PADDING = 0.2
--- Mana each blocked hit takes from the blocker, a perfect block's excepted
-const BLOCK_MANA = 5
+-- The dummy every swing's hit clashes with
+const CLASHING_DUMMY = "ClashingDummy"
 -- How early a block can arrive against Controller's BLOCK_GAP and BLOCK_ATTACK_GAP, for the two
 -- packets coming apart unevenly
 const BLOCK_TOLERANCE = 0.1
@@ -147,13 +147,13 @@ Players.PlayerRemoving:Connect((Player) => {
 })
 
 -- What State's block does when a hit lands on it (server/Combat/Block): a blocked hit takes
--- BLOCK_MANA, and starts the wait for Mana to come back over as a use does. One that leaves
+-- its Cost in Mana, and starts the wait for Mana to come back over as a use does. One that leaves
 -- none breaks the block. An Unbreakable one (a skill's, Asgore's SpearBlock) takes no Mana
 function BlockGuard(Player: Player, State: IngameState, Unbreakable: boolean): Guard {
     return {
-        OnBlock: () => {
+        OnBlock: (Cost) => {
             if(Unbreakable) return true
-            State.Stats.Mana = math.max(0, State.Stats.Mana - BLOCK_MANA)
+            State.Stats.Mana = math.max(0, State.Stats.Mana - Cost)
             SetActive(State)
             return State.Stats.Mana > 0
         },
@@ -500,9 +500,10 @@ export const ServerHandler = {
         -- Armed to counter (Sans's Telekinesis2): the swing is caught, and nothing else of it
         -- happens here (server/Combat/Counter)
         if(TryCounter(Victim as Model, Character as Model)) return
-        -- Struck in the middle of a swing of its own: the two clash, and neither is hurt
+        -- Struck in the middle of a swing of its own, or a ClashingDummy, as if it always were: the two
+        -- clash, and neither is hurt
         const StruckPlayer = Players:GetPlayerFromCharacter(Victim as Model)
-        if(StruckPlayer and IsSwinging(StruckPlayer)) {
+        if(StruckPlayer ? IsSwinging(StruckPlayer) : DummyKindOf(Victim as Model) == CLASHING_DUMMY) {
             Clash(Character as Model, Victim as Model)
             return
         }
@@ -633,8 +634,8 @@ export const ServerHandler = {
         -- No skills while stunned or blocking
         if(IsStunned(Character) or State.Blocking) return
         -- Only another entity can be the target. Aimed at where it stands now, on the server
-        -- Not one a 1v1 keeps apart from the caster (CanHit): a skill that needs a target then fails
-        const Target = Locked and Locked ~= Character and GetEntity(Locked) ~= nil and CanHit(Character, Locked) ? Locked : nil
+        -- Not one a 1v1 keeps apart from the caster (CanTarget): a skill that needs a target then fails
+        const Target = Locked and Locked ~= Character and GetEntity(Locked) ~= nil and CanTarget(Character, Locked) ? Locked : nil
         const TargetRoot = Target?:FindFirstChild("HumanoidRootPart")
         const SkillAim = TargetRoot and TargetRoot:IsA("BasePart") ? TargetRoot.Position : Aim
 
@@ -841,7 +842,7 @@ export const ServerHandler = {
     SkillAim: defineServer([z.string(), z.number(), Vector3Schema, z.optional(ModelSchema)], (Player, PageName, Index, Aim, Locked) => {
         if(not IsFinite(Aim)) return
         const Character = Player.Character
-        const Target = Character and Locked and Locked ~= Character and GetEntity(Locked) ~= nil and CanHit(Character, Locked) ? Locked : nil
+        const Target = Character and Locked and Locked ~= Character and GetEntity(Locked) ~= nil and CanTarget(Character, Locked) ? Locked : nil
         SetHoldAim(Player, PageName, Index, { Aim: Aim, Target: Target })
     }, { rateLimit: 40 }),
     -- A Holdable skill's key let go: what its handler's OnRelease waits for

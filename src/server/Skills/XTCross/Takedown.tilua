@@ -1,7 +1,7 @@
 import type { SkillContext } from "../Skills"
 import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
 import type { TakedownPath } from "../../../shared/SkillEffects/XTCross/TakedownTimeline"
-import { DASH_AT, DASH_LENGTH, FLIGHT_LENGTH, MostlyFlat, STAB_AT, TakedownAt, TimesOf } from "../../../shared/SkillEffects/XTCross/TakedownTimeline"
+import { DASH_AT, DASH_LENGTH, FLIGHT_LENGTH, MostlyFlat, STAB_AT, STAB_SPEED, TakedownAt, TimesOf } from "../../../shared/SkillEffects/XTCross/TakedownTimeline"
 import { XTCrossInfo } from "../../../shared/Classes/Configs/XTCross"
 import { RealStat } from "../../../shared/Classes/ClassConfig"
 import { FlatUnit } from "../../../shared/Common/Math"
@@ -56,7 +56,12 @@ const HIT_END = 0.45
 const MISS_END = 0.25
 
 -- The user's: 4, after his Attack and before their Defense
-const HIT: DamageInfo = { Damage: 4 * 100 / RealStat(XTCrossInfo, 2).Attack, KR: false, BreakBlock: false, IgnoreBlock: true }
+const HIT_DAMAGE = 4
+-- Caught by the flight down from the leap instead of on the way to it: this many times that
+const DIVE_DAMAGE_SCALE = 1.5
+const HitOf = (Deals: number): DamageInfo => ({ Damage: Deals * 100 / RealStat(XTCrossInfo, 2).Attack, KR: false, BreakBlock: false, IgnoreBlock: true })
+const HIT = HitOf(HIT_DAMAGE)
+const DIVE_HIT = HitOf(HIT_DAMAGE * DIVE_DAMAGE_SCALE)
 -- RapidHits' last hit's
 const AWAY: KnockbackInfo = { Strength: 60, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true }
 
@@ -130,11 +135,11 @@ export function Takedown(Context: SkillContext) {
     const Off = () => Watch.Interrupted() or Gone()
 
     let Playing: Animation | nil = nil
-    const Play = (Name: string, Fade: number) => {
+    const Play = (Name: string, Fade: number, Speed: number = 1) => {
         const Next = XTCrossAnimation(Phase, "Normal", Name)
         const Before = Playing
         Playing = Next
-        if(Next) PlayAnimation(Character, Next, Enum.AnimationPriority.Action2, Fade, Name == "TakedownRun" ? "None" : "Hold", "Restart")
+        if(Next) PlayAnimation(Character, Next, Enum.AnimationPriority.Action2, Fade, Name == "TakedownRun" ? "None" : "Hold", "Restart", Speed)
         if(Before) StopAnimations(Character, [Before], Fade)
     }
     const Sounded = (Name: string) => {
@@ -145,7 +150,7 @@ export function Takedown(Context: SkillContext) {
     const Id = NewEffectId()
     const StartedAt = workspace:GetServerTimeNow()
     FireAll("Takedown", Id, StartedAt, Character, Path, Foot, Size)
-    Play("TakedownStab", 0.1)
+    Play("TakedownStab", 0.03, STAB_SPEED)
 
     -- What starts as he gets to each part of it
     const Cues: { At: number, Run: () => void }[] = [
@@ -200,7 +205,7 @@ export function Takedown(Context: SkillContext) {
 
     if(Whole and Victim) {
         Play("TakedownSlash", 0.03)
-        const Result = Damage(Character, Victim, HIT)
+        const Result = Damage(Character, Victim, Looked > Times.Launch ? DIVE_HIT : HIT)
         -- An unbreakable block takes it all
         if(not Result.Blocked) {
             if(Result.Dodged) PlayDodge(Victim, false)

@@ -1,0 +1,63 @@
+import { SetBlocking } from "./Combat/Block"
+import type { Guard } from "./Combat/Block"
+import { IsKnockedBack } from "./Combat/Knockback"
+import { InCutscene } from "./Core/Cutscene"
+import { EachDummy, GetEntity, MarkChanged } from "./Core/Entity"
+
+-- The dummies that block all the time, as if the key were held down, as the original's BlockingDummy, seen
+-- live 2026-12-25 (observed/Dummys/Dummies). A broken block is up again at once: the original's never
+-- goes down, and one was seen broken again 1.05 s after (observed/XTFrisk/Trescuchillos_Block).
+-- PerfectBlockingDummy is the same, but every swing's hit on it is perfectly blocked
+
+-- How each meets a swing (server/Combat/Block's Guard)
+const KINDS: { [Kind: string]: "Always" | "Never" } = {
+    BlockingDummy: "Never",
+    PerfectBlockingDummy: "Always",
+}
+
+-- Its Mana comes back a step each REGEN_STEP, from REGEN_DELAY after the last blocked hit: the original's 1, 2,
+-- then 5 of 200, by how many steps have come
+const REGEN_DELAY = 1.5
+const REGEN_STEP = 0.5
+function RegenAmount(Step: number): number {
+    if(Step <= 3) return 0.5
+    if(Step <= 16) return 1
+    return 2.5
+}
+
+function HoldBlock(Dummy: Model, Perfect: "Always" | "Never") {
+    const Stats = GetEntity(Dummy)?.Stats
+    if(not Stats) return
+    let BlockedAt = -math.huge
+    let Steps = 0
+
+    const Held: Guard = {
+        OnBlock: (Cost) => {
+            BlockedAt = os.clock()
+            Steps = 0
+            Stats.Mana = math.max(0, Stats.Mana - Cost)
+            MarkChanged(Dummy)
+            return Stats.Mana > 0
+        },
+        -- Not before the rest of what broke it, or got past it (SSChara's Mirror), has landed
+        OnBreak: () => {
+            task.spawn(() => {
+                task.wait()
+                while(IsKnockedBack(Dummy) or InCutscene(Dummy)) task.wait()
+                if(Dummy.Parent ~= nil) SetBlocking(Dummy, Held)
+            })
+        },
+        Perfect: Perfect,
+    }
+    SetBlocking(Dummy, Held)
+
+    while(Dummy.Parent ~= nil) {
+        task.wait(REGEN_STEP)
+        if(Stats.Mana >= Stats.MaxMana or os.clock() - BlockedAt < REGEN_DELAY) continue
+        Steps += 1
+        Stats.Mana = math.min(Stats.MaxMana, Stats.Mana + RegenAmount(Steps))
+        MarkChanged(Dummy)
+    }
+}
+
+for(const [Kind, Perfect] of pairs(KINDS)) EachDummy(Kind as string, (Dummy) => HoldBlock(Dummy, Perfect))

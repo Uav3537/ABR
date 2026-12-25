@@ -4,7 +4,7 @@ import { PhaseTransitionTimes as Times, PhaseWave } from "../../../shared/SkillE
 import { FindClassAsset } from "../../../shared/Common/AssetFolders"
 import { PlayAnimation, SetAnimationSpeed, StopAnimations } from "../../Core/Animation"
 import { PlaySound } from "../../Core/Sound"
-import { CanHit, IsDead } from "../../Core/Entity"
+import { CanTarget, IsDead } from "../../Core/Entity"
 import { InCutscene } from "../../Core/Cutscene"
 import { BlockUnbreakable } from "../../Combat/Block"
 import { IsInvulnerable } from "../../Combat/Invulnerable"
@@ -30,7 +30,8 @@ function Wave(Character: Model) {
     if(not Root or not Root:IsA("BasePart")) return
     const From = Root.Position
     const Look = Root.CFrame.LookVector
-    const Open = (Victim: Model) => not IsDead(Victim) and CanHit(Character, Victim) and not IsInvulnerable(Victim) and not InCutscene(Victim)
+    -- CanTarget, not CanHit: he may still be under the stun of the hit that brought the change on
+    const Open = (Victim: Model) => not IsDead(Victim) and CanTarget(Character, Victim) and not IsInvulnerable(Victim) and not InCutscene(Victim)
     for(const Victim of GetTargetEntities(Character, Open)) {
         const Body = Victim:FindFirstChild("HumanoidRootPart")
         if(not Body or not Body:IsA("BasePart")) continue

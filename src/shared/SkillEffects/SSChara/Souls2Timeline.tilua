@@ -1,0 +1,22 @@
+import type { FriendTimeline } from "./FriendEffect"
+
+-- SSChara's Souls2 on one clock, for the server (server/Skills/SSChara/Souls2) and each client
+-- (Souls2Effect, FriendEffect), in seconds from the press. All seen live (ABL, 2026-12-25,
+-- observed/SSChara/Souls2 and Souls2_Friend)
+
+-- When each star comes out, setting off there and then
+export const STARS = [0.26, 0.335, 0.495, 0.565, 0.72, 0.795, 0.955]
+
+-- Where they come out, from where she stood as she pressed, at her usual size: anywhere in a box this far
+-- each way about STAR_MIDDLE, over the friend's head and a little ahead
+export const STAR_MIDDLE = Vector3.new(-7, 15, -5)
+export const STAR_SPREAD = Vector3.new(12, 3.5, 2.5)
+
+-- Studs a second, the original's 2.5 a 1/60 s, and how long it flies at most
+export const STAR_SPEED = 150
+export const STAR_LIFETIME = 5
+-- Having hit someone, it flies on this long, swelling and fading, still hitting others
+export const STAR_HIT_TIME = 0.8
+
+-- The original's 11300383523, 5 s long
+export const SOULS2_FRIEND: FriendTimeline = { AnimAt: 0.09, AnimSpeed: 1, FadeAt: 1.95, Life: 2.95 }

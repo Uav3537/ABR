@@ -3,6 +3,7 @@ import { MapParams } from "../../shared/Common/Folders"
 import { GetEntity, MarkChanged } from "./Entity"
 import { HoldStun } from "../Combat/Stun"
 import { HoldInvulnerable } from "../Combat/Invulnerable"
+import { SpareUntil } from "../Combat/Damage"
 import { CancelKnockback, IsKnockedBack } from "../Combat/Knockback"
 import { HoldByServer } from "../Movement/Movement"
 import { SetGravityLock } from "../../shared/Common/GravityLock"
@@ -180,7 +181,8 @@ Players.PlayerRemoving:Connect((Player) => {
 -- interrupted), neither hittable by anyone else (its own hits go through: IgnoreInvulnerable),
 -- both in the cutscene (Stats.Cutscene), the target's knockback stopped, and a scene for their
 -- skip votes (StartScene, opened at once unless Skippable is false). Release ends the scene and
--- lets both go, once only
+-- lets both go, once only. The target never dies before that: killed meanwhile, it is left at 1
+-- health and dies as Release is called (server/Combat/Damage's SpareUntil)
 export type CutsceneHold = {
     Scene: CutsceneScene,
     Release: () => void,
@@ -195,6 +197,8 @@ export function HoldScene(Character: Model, Target: Model, Skippable: boolean = 
         HoldInvulnerable(Target),
         HoldCutscene(Character),
         HoldCutscene(Target),
+        -- Last: it dies let go of, as by any hit, so a next phase it goes into starts its own cutscene
+        SpareUntil(Target),
     ]
     const Scene = StartScene([Character, Target], Skippable)
     let Released = false

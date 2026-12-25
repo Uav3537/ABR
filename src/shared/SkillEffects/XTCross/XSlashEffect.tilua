@@ -22,6 +22,7 @@ import { StartShake, StopShake } from "../../Camera/CameraShaker"
 -- places for them (KnifeAt), the storm of cuts, the X he leaves, the bars, the camera and the flat frames.
 -- Called off or skipped (SkillCancel), all of it is gone at once
 
+const Players = game:GetService("Players")
 const RunService = game:GetService("RunService")
 const Lighting = game:GetService("Lighting")
 const TweenService = game:GetService("TweenService")
@@ -931,11 +932,34 @@ function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, CasterStan
             FlashScreen(Screen, WHITE, 0.35, 0.25)
             Jolt(14, 0.35)
         } },
-        { At: Times.Burst + 0.84, Do: () => {
-            Play("Knives/LmbHit", Chest(), 0.6)
-            Jolt(5, 0.1)
+        { At: Times.Chase, Do: () => Play("Knives/KnifeSlam", CasterAt(Times.Chase), 1.4) },
+        { At: Times.Lunge, Do: () => {
+            const From = CasterAt(Times.Lunge)
+            Play("Normal/TakedownDash", From, 1.2)
+            Ring(From, Back.LookVector, 1.5 * Scale, 12 * Scale, 0.4 * Scale, 0.25, LILAC, 0.3)
         } },
-        { At: Times.Black, Do: () => SetBlack(Screen, true) },
+        { At: Times.Strike, Do: () => {
+            const At = Chest()
+            const Side = Back.RightVector
+            -- The arc it came up on, seen from the side the camera is on
+            Scars:push(CutLight(At, (Vector3.yAxis + Back.LookVector * 0.35).Unit, Side, 11 * TS, 0.4 * TS))
+            Sparks(At, Vector3.yAxis, 30, WHITE, 1.6 * TS)
+            Sparks(At, Back.LookVector, 20, VIOLET, 1.4 * TS)
+            Play("Knives/KnifeSlashSnap", At, 0.6)
+            Play("Knives/KnifeImpale", At, 0.7)
+            Play("Knives/LmbHit", At, 0.6)
+            Flash(0.2)
+            Jolt(16, 0.2)
+        } },
+        { At: Times.Strike + 0.03, Do: () => FlatFrame(BLACK, WHITE, [Across(76, CRIMSON, 0.12)], true) },
+        { At: Times.Strike + 0.1, Do: ClearUp },
+        { At: Times.Swing, Do: () => {
+            const At = Chest()
+            Ring(At, (Vector3.yAxis + Back.LookVector).Unit, 2 * TS, 24 * TS, 0.4 * TS, 0.35, WHITE, 0.1)
+            Play("PhaseExplosion", At, 1.5)
+        } },
+        -- White as it is over, fading after it: over the change from the copies to the two themselves
+        { At: Times.End - 0.04, Do: () => FlashScreen(Screen, WHITE, 0, 0.4) },
     ]
     for(const [i, Pass] of THROUGH:entries()) {
         Moments:push({ At: Pass.At - 0.08, Do: () => Play("Knives/KnifeBarrageThrow", Chest(), 1.1) })
@@ -957,6 +981,9 @@ function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, CasterStan
     const Release = () => {
         if(Released) return
         Released = true
+        -- The camera goes on from the way it is left looking: the way they are sent flying, from behind the viewer
+        const Own = RealRoot(Players.LocalPlayer.Character)
+        if(Own) Camera.CFrame = CFrame.lookAt(Own - Back.LookVector * 12 + V(0, 4, 0), Own + V(0, 1.5, 0))
         ReleaseCamera?.()
         Connection?:Disconnect()
         ClearUp()
@@ -1054,10 +1081,20 @@ function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, CasterStan
             -- Side on, him through and back
             return [Look(V(14, 2.6, 1), V(0, 2.9, 0), Cut < Times.Cut2 - 0.05 ? -4 : 4), WideFov(48)]
         }
-        -- Before him, low: his back to them, them past his shoulder
-        const Hit = Punch(Cut - Times.Burst, 0.12)
-        const In = Smooth((Cut - Times.After) / (Times.Black - Times.After))
-        return [Look(V(-1.9, 1.6, 16.6 - 0.8 * In), V(0.9, 2.7 + 0.2 * Hit, 2)), WideFov(42 - 4 * Hit)]
+        if(Cut < Times.Chase) {
+            -- Before him, low: his back to them, them past his shoulder
+            const Hit = Punch(Cut - Times.Burst, 0.12)
+            const In = Smooth((Cut - Times.After) / (Times.Chase - Times.After))
+            return [Look(V(-1.9, 1.6, 16.6 - 0.8 * In), V(0.9, 2.7 + 0.2 * Hit, 2)), WideFov(42 - 4 * Hit)]
+        }
+        if(Cut < Times.Strike - 0.03) {
+            -- Side on and low: him down there with the blade behind him, them up in the air before him
+            const In = Smooth((Cut - Times.Chase) / (Times.Lunge - Times.Chase))
+            return [Look(V(16 - In, 1.4, 5.4), V(0, 4, 4.2), -4), WideFov(48 - 3 * In)]
+        }
+        -- Nearer, from under them; let off a little as they go
+        const Hit = Punch(Cut - Times.Strike, Times.Swing - Times.Strike)
+        return [Look(V(10.5, 1.2, 5), V(0, 5, 0.6), 7), WideFov(52 - 7 * Hit)]
     }
 
     ReleaseCamera = TakeCamera(CAMERA_BIND, (Delta) => {
@@ -1121,7 +1158,7 @@ function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, CasterStan
                 Trail = Made_
             }
         }
-        const Cutting = (Cut > Times.Cut1 - 0.05 and Cut < Times.Cut1 + 0.06) or (Cut > Times.Cut2 - 0.05 and Cut < Times.Cut2 + 0.08)
+        const Cutting = (Cut > Times.Cut1 - 0.05 and Cut < Times.Cut1 + 0.06) or (Cut > Times.Cut2 - 0.05 and Cut < Times.Cut2 + 0.08) or (Cut > Times.Lunge and Cut < Times.Strike + 0.03) or Cut > Times.Swing
         if(Trail) Trail.Enabled = Cutting
         if(Cutting and CasterActor.Item.Model and Cut - LastGhost > 0.018) {
             LastGhost = Cut

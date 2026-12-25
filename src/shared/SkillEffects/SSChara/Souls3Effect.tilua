@@ -1,0 +1,37 @@
+import { AssetModels } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { PELLET_LIFETIME, PelletAt, PelletColor } from "./Souls3Timeline"
+
+-- A pellet of SSChara's Souls3 as each client sees it, moved here every frame from what the server sends as it
+-- sets off (server/Skills/SSChara/Souls3), gone at once as it hits (SkillCancel) or runs out. The friend who
+-- calls them is FriendEffect's. The original's sound of nothing but who they hit
+
+const RunService = game:GetService("RunService")
+
+-- OutAt: the server's time it set off. Start: where from, facing the way it sets off
+export function PlaySouls3Pellet(Id: number, OutAt: number, Start: CFrame, Color: number) {
+    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild("Pellet")
+    if(not Template or not Template:IsA("BasePart")) return
+    const Pellet = Template:Clone()
+    Pellet.Anchored = true
+    Pellet.CanCollide = false
+    Pellet.CanQuery = false
+    Pellet.CanTouch = false
+    Pellet.CastShadow = false
+    Pellet.Color = PelletColor(Color)
+    const Step = () => {
+        const Time = workspace:GetServerTimeNow() - OutAt
+        if(Time >= PELLET_LIFETIME) Remove()
+        else Pellet.CFrame = PelletAt(Start, math.max(Time, 0))
+    }
+    const Connection = RunService.RenderStepped:Connect(Step)
+    function Remove() {
+        ClearCancel(Id)
+        Connection:Disconnect()
+        Pellet:Destroy()
+    }
+    OnCancel(Id, Remove)
+    Pellet.CFrame = Start
+    Pellet.Parent = MovesFolder
+}

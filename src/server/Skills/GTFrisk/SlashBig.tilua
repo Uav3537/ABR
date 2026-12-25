@@ -21,7 +21,7 @@ import { Flat } from "../../../shared/Common/Math"
 -- meanwhile: toward a locked target, or as it was left), whatever it aims at,
 -- through everyone in its way and through the map, until its Lifetime is up. Each one it passes
 -- through is hit twice and thrown along the way it flies, dodged or not; a block is broken, with
--- no hit, and they are thrown all the same (server/Skills/GTFrisk/FlyingSlash).
+-- no hit, and they are thrown farther (server/Skills/GTFrisk/FlyingSlash).
 -- Measured on the original (2026-12-07, ABL: a 150 Defense dummy about 63 studs ahead, and
 -- 2026-12-08, observed/GTFrisk/SlashBig, standing still)
 
@@ -47,14 +47,18 @@ const HIT: DamageInfo = { Damage: 3.5, KR: false, BreakBlock: false }
 -- Thrown the way it flies: the original's Vel (0.15, 0, 0.3) a frame, "Linear" for 0.25 s, then
 -- State 1.03 sliding, its burst red
 const THROW: KnockbackInfo = { Strength: 20, AirTime: 0.25, SlideDivide: 1.03, CentreLanding: true, Color: Color3.fromRGB(255, 0, 0) }
+-- One whose block it broke goes twice as fast and stays up far longer: the original's Vel 0.667 a
+-- frame, "Linear" for 1 s, then the same slide, its burst white (2026-12-25,
+-- observed/GTFrisk/SlashBig_Block: 47 studs to where it lands, 66 to where it lies)
+const BROKEN_THROW: KnockbackInfo = { Strength: 40, AirTime: 1, SlideDivide: 1.03, CentreLanding: true }
 
 -- What the slash does to Victim: two hits, then thrown the way it flies, dodged or not (a dodge
 -- still shows a miss and comes off their Dodge). A block is broken, with its sound, and they are
--- thrown all the same, but neither hit lands. A skill's unbreakable block takes it as any hit,
+-- thrown farther (BROKEN_THROW), but neither hit lands. A skill's unbreakable block takes it as any hit,
 -- and throws no one. It flies on through either way
 function Strike(Attacker: Model, Victim: Model, Way: Vector3) {
     if(BreakThrough(Victim) == "Broken") {
-        Knockback(Victim, Way.X, 0, Way.Z, THROW)
+        Knockback(Victim, Way.X, 0, Way.Z, BROKEN_THROW)
         return
     }
     let Landed = false

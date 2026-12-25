@@ -1,0 +1,16 @@
+import type { FriendTimeline } from "./FriendEffect"
+
+-- SSChara's Souls1 on one clock, for the server (server/Skills/SSChara/Souls1) and each client
+-- (FriendEffect), in seconds from the press. All seen live (ABL, 2026-12-25, observed/SSChara/Souls1)
+
+-- Each ring of fire: when it appears in the friend, and when it sets off
+export const RINGS = [
+    { At: 0.1, LaunchAt: 0.5 },
+    { At: 0.76, LaunchAt: 1.25 },
+]
+
+-- Where the rings come out of, from her root
+export const FIRE_OFFSET = Vector3.new(-7, 0, -2)
+
+-- The original's 11299640598, 1.82 s long
+export const SOULS1_FRIEND: FriendTimeline = { AnimAt: 0.07, AnimSpeed: 0.75, FadeAt: 2.73, Life: 3.73 }

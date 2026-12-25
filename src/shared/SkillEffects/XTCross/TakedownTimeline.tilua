@@ -3,12 +3,15 @@ import { Clamp01, EaseOut, FlatUnit, Flat } from "../../Common/Math"
 -- X-Event's Takedown (phase 2, Normal page's fourth skill, ABR's own, the user's, after reference/
 -- XTCross_Normal4.mp4), what both sides go by: server/Skills/XTCross/Takedown moves him along the path and
 -- hits, TakedownEffect draws the same path every frame. Seconds are from the press. At most 4 s in all, the
--- user's word: 2.57 with the whole of the flight
+-- user's word: 1.97 with the whole of the flight
 
 -- His greatsword meets the ground, and the floor spreads from it
-export const STAB_AT = 0.4
+export const STAB_AT = 0.1
 -- The dash along the ground, DASH_TIME for the whole DASH_LENGTH, less when a wall cuts it short
-export const DASH_AT = 0.8
+export const DASH_AT = 0.2
+-- TakedownStab was made for a stab at 0.4 and a dash at 0.8 (animations/XTCrossTakedownSetup): played this much
+-- faster to meet them
+export const STAB_SPEED = 0.8 / DASH_AT
 export const DASH_LENGTH = 50
 const DASH_TIME = 0.35
 -- Up onto the platform, a moment on it, off it to where he hangs a moment, and off from there

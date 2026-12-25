@@ -1,0 +1,92 @@
+import { FindClassAsset } from "../../Common/AssetFolders"
+import { EffectsFolder } from "../../Common/Folders"
+import { Clamp01 } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+import { AnimatorOf, CloneStandIn } from "../../Effects/Cutscene"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { SOULS1_FRIEND } from "./Souls1Timeline"
+import { SOULS2_FRIEND } from "./Souls2Timeline"
+import { SOULS3_FRIEND } from "./Souls3Timeline"
+import { SOULS4_FRIEND } from "./Souls4Timeline"
+
+-- The friend of SSChara's Memories page (Souls1 to Souls4) as each client sees it: her friend stand-in
+-- (server/Core/StandIn, R6) beside her, half see-through, playing the skill's own animation
+-- (Memories/<Skill>Friend) with its call, if it has one (the sound of the same path), then fading out.
+-- Called off (SkillCancel), the friend is gone at once
+
+const RunService = game:GetService("RunService")
+
+-- In seconds from the press
+export type FriendTimeline = {
+    AnimAt: number,
+    AnimSpeed: number,
+    -- Fades from here, gone by Life
+    FadeAt: number,
+    Life: number,
+}
+
+export type FriendSkill = "Souls1" | "Souls2" | "Souls3" | "Souls4"
+const Timelines: { [Skill in FriendSkill]: FriendTimeline } = { Souls1: SOULS1_FRIEND, Souls2: SOULS2_FRIEND, Souls3: SOULS3_FRIEND, Souls4: SOULS4_FRIEND }
+
+-- How see-through the friend is until it fades
+const TRANSPARENCY = 0.5
+-- How long to wait for the stand-in to reach this client before going without it
+const STAND_IN_WAIT = 2
+
+-- Id's friend, the stand-in StandInName ("" for none) at Scale, its root at At, she having pressed Skill at
+-- StartedAt (the server's time) in Phase
+export function PlayFriend(Skill: FriendSkill, Id: number, StartedAt: number, StandInName: string, Scale: number, At: CFrame, Phase: number) {
+    const { AnimAt, AnimSpeed, FadeAt, Life } = Timelines[Skill]
+    let Done = false
+    let Friend: Model | nil = nil
+    let Follow: RBXScriptConnection | nil = nil
+    const Elapsed = () => workspace:GetServerTimeNow() - StartedAt
+    const Stop = () => {
+        if(Done) return
+        Done = true
+        ClearCancel(Id)
+        Follow?:Disconnect()
+        Friend?:Destroy()
+    }
+    OnCancel(Id, Stop)
+    task.delay(math.max(Life - Elapsed(), 0), Stop)
+
+    task.spawn(() => {
+        if(Elapsed() < AnimAt) task.wait(AnimAt - Elapsed())
+        if(Done) return
+        const Call = FindClassAsset("Sounds", "SSChara", Phase, `Memories/${Skill}Friend`)
+        if(Call and Call:IsA("Sound")) PlaySound(Call, At.Position, math.max(Elapsed() - AnimAt, 0))
+    })
+
+    task.spawn(() => {
+        const Model = CloneStandIn(StandInName, Scale, At, STAND_IN_WAIT, () => Done)
+        if(not Model) return
+        if(Done) {
+            Model:Destroy()
+            return
+        }
+        Friend = Model
+        const Shown: (BasePart | Decal)[] = []
+        for(const [_, Item] of ipairs(Model:GetDescendants())) {
+            if((Item:IsA("BasePart") and Item ~= Model.PrimaryPart) or Item:IsA("Decal")) Shown:push(Item as BasePart | Decal)
+        }
+        const Draw = () => {
+            const Fade = Clamp01((Elapsed() - FadeAt) / (Life - FadeAt))
+            for(const Item of Shown) Item.Transparency = TRANSPARENCY + (1 - TRANSPARENCY) * Fade
+        }
+        Draw()
+        Model.Parent = EffectsFolder
+        Follow = RunService.RenderStepped:Connect(Draw)
+
+        const Anim = FindClassAsset("Animations", "SSChara", Phase, `Memories/${Skill}Friend`)
+        const Animator = AnimatorOf(Model)
+        if(not Anim or not Anim:IsA("Animation") or not Animator) return
+        const Track = Animator:LoadAnimation(Anim)
+        Track.Priority = Enum.AnimationPriority.Action
+        Track.Looped = false
+        if(Elapsed() < AnimAt) task.wait(AnimAt - Elapsed())
+        if(Done) return
+        Track:Play(0.1, 1, AnimSpeed)
+        Track.TimePosition = math.max(Elapsed() - AnimAt, 0) * AnimSpeed
+    })
+}

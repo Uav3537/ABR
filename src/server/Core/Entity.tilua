@@ -110,14 +110,20 @@ export function GetEntity(Model: Model | nil): EntityStats | nil {
     return Records[Model]?.Data
 }
 
--- Whether Attacker can hit Victim at all (shared/Classes/Stats' CanHit): both entities, and
--- not kept apart by a 1v1. Every skill and swing leaves out what this says no to, before it
--- deals, stuns or knocks back anything
-export function CanHit(Attacker: Model, Victim: Model): boolean {
+-- Whether Victim is one Attacker may go for at all (shared/Classes/Stats' CanHit): both entities, and
+-- not kept apart by a 1v1. For a lock or an aim; whether a hit lands is CanHit
+export function CanTarget(Attacker: Model, Victim: Model): boolean {
     const From = GetEntity(Attacker)
     const To = GetEntity(Victim)
     if(not From or not To) return false
     return CanHitStats(Attacker, From.Stats, Victim, To.Stats)
+}
+
+-- Whether a hit of Attacker's lands on Victim now. Every skill and swing leaves out what this says no
+-- to, before it deals, stuns or knocks back anything. None lands while Attacker is under a hit's stun or
+-- knocked back, one thrown before it too: it goes through. Its own casting stun doesn't count
+export function CanHit(Attacker: Model, Victim: Model): boolean {
+    return CanTarget(Attacker, Victim) and GetEntity(Attacker)?.Stats.HitStunned ~= true
 }
 
 -- An entity whose health is gone, KR counted. Not being an entity yet (a character still
@@ -176,7 +182,8 @@ RunService.Heartbeat:Connect(() => {
 const DUMMY_STATS: BaseStats = {
     Health: 100,
     MaxHealth: 100,
-    -- Full, and never spent: a knockback's lying time goes by Mana / MaxMana (server/Combat/Knockback)
+    -- Full, and spent only by a block (server/BlockingDummy): a knockback's lying time goes by Mana / MaxMana
+    -- (server/Combat/Knockback)
     Mana: 100,
     MaxMana: 100,
     Stamina: 0,
@@ -216,7 +223,18 @@ function FreeDummyName(Base: string): string {
 -- What a dummy starts with, by its template's name:
 --   named after a playable class (Sans): that class's stats, real and shown, as a player of it starts
 --   "<n>DefenseDummy": the plain dummy's, with Defense n
+--   in DUMMY_OWN: the plain dummy's, but for what is given there
 --   any other: the plain dummy's
+const DUMMY_OWN: { [Name: string]: Partial<BaseStats> } = {
+    -- The original's (server/AttackDummy)
+    AttackDummy: { Attack: 50, ShownAttack: 50 },
+    -- Every hit is a miss: its Dodge is as good as never gone
+    DodgeStunDummy: { Dodge: 99999, MaxDodge: 99999 },
+    -- None or half of MaxMana, never coming back: they lie there longer after a knockback
+    NoStaminaDummy: { Mana: 0 },
+    HalfStaminaDummy: { Mana: 50 },
+}
+
 function DummyStats(Name: string): BaseStats {
     const Stats = table.clone(DUMMY_STATS)
     if(table.find(Classes, Name) ~= nil) {
@@ -243,6 +261,10 @@ function DummyStats(Name: string): BaseStats {
         Stats.Defense = Defense
         Stats.ShownDefense = Defense
     }
+    const Own = DUMMY_OWN[Name]
+    if(Own) {
+        for(const [Key, Value] of pairs(Own)) (Stats as any)[Key] = Value
+    }
     return Stats
 }
 
@@ -253,6 +275,23 @@ const DummyClasses: { [Model]: typeof Classes[number] } = InstanceMap()
 -- The class Dummy is named after, if it is one such dummy
 export function DummyClassOf(Dummy: Model): typeof Classes[number] | nil {
     return DummyClasses[Dummy]
+}
+
+-- Each dummy's kind: its template's name, its own having a number after it when that is taken. Each goes
+-- once its Model is destroyed
+const DummyKinds: { [Model]: string } = InstanceMap()
+const DummyListeners: { Kind: string, Callback: (Dummy: Model) => void }[] = []
+
+export function DummyKindOf(Dummy: Model): string | nil {
+    return DummyKinds[Dummy]
+}
+
+-- Callback for each dummy of Kind there is and each spawned later, in a thread of its own
+export function EachDummy(Kind: string, Callback: (Dummy: Model) => void) {
+    DummyListeners:push({ Kind: Kind, Callback: Callback })
+    for(const [Dummy, Own] of pairs(DummyKinds)) {
+        if(Own == Kind and Records[Dummy]) task.spawn(Callback, Dummy)
+    }
 }
 
 -- At: where it goes; left out, where its template sits
@@ -270,6 +309,10 @@ export function SpawnDummy(Template: Model, At?: CFrame): Model {
     -- true. Anchored, or welded to what is, is what it refuses
     const Root = Dummy:FindFirstChild("HumanoidRootPart")
     if(Root and Root:IsA("BasePart") and not Root:IsGrounded()) Root:SetNetworkOwner(nil)
+    DummyKinds[Dummy] = Template.Name
+    for(const Listener of DummyListeners) {
+        if(Listener.Kind == Template.Name) task.spawn(Listener.Callback, Dummy)
+    }
     return Dummy
 }
 

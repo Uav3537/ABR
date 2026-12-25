@@ -1,0 +1,129 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { STARS, STAR_HIT_TIME, STAR_LIFETIME, STAR_MIDDLE, STAR_SPEED, STAR_SPREAD } from "../../../shared/SkillEffects/SSChara/Souls2Timeline"
+import { Damage } from "../../Combat/Damage"
+import { PlayDodge, PlayHurtSound } from "../../Combat/Knockback"
+import { Stun, WatchInterrupt } from "../../Combat/Stun"
+import { FireAll } from "../../Core/ClientSend"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { CallFriend, FriendSize } from "./Friend"
+import { KnifeTargets, SweepKnife } from "./KnifeSweep"
+
+-- SSChara's Souls2 (Memories page's second skill, phase 2's alone), as the original's, seen live 2026-12-25
+-- (observed/SSChara/Souls2, Souls2_Friend): her friend stand-in comes in to her left (Friend) and calls seven
+-- stars, one after another, each from somewhere over its head. Each sets off at once at the locked target, else
+-- the cursor, wherever that is by then (the Config's AimTime), and flies straight on, through the map. She walks
+-- about freely meanwhile. A hit only damages, with no stun, one in a knockback the same; one with Dodge left is
+-- stunned besides, dodging where they stand; a block is broken.
+-- The user's word on it: a star flies on through all it meets, each hit once, for STAR_HIT_TIME after its first.
+-- She stunned or knocked back before the last star is out, no more come and the friend is gone at once, but those
+-- out fly on
+
+const RunService = game:GetService("RunService")
+
+-- Each 0.3286 on Defense 150 at her Attack 90
+const HIT: DamageInfo = { Damage: 0.3286 * 150 / 90, KR: false, BreakBlock: true }
+const DODGED_STUN = 0.37
+-- The original's Main, along the way it flies: far smaller than the star looks
+const STAR_SIZE = Vector3.new(0.36, 0.73, 0.73)
+
+type Star = {
+    Id: number,
+    From: Vector3,
+    Way: Vector3,
+    OutAt: number,
+    Flown: number,
+    -- Since the press: gone by then
+    Until: number,
+    Hit: { [Model]: boolean },
+    HasHit: boolean,
+}
+
+const Scatter = Random.new()
+
+function Scattered(Most: number): number {
+    return Scatter:NextNumber(-Most, Most)
+}
+
+function RootOf(Model: Model | nil): BasePart | nil {
+    const Root = Model?:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}
+
+export function Souls2(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = RootOf(Character)
+    if(not Root) return
+    const StartedAt = workspace:GetServerTimeNow()
+    const Stand = Root.CFrame
+    const Size = FriendSize(Character)
+    const SendFriendAway = CallFriend(Context, "Souls2", StartedAt, Stand)
+
+    let Live: Star[] = []
+    let Out = 0
+    let Interrupted = false
+    const Watch = WatchInterrupt(Character)
+    Watch.OnInterrupt(() => {
+        Interrupted = true
+        SendFriendAway()
+    })
+
+    const BringOut = () => {
+        Out += 1
+        const OutAt = STARS[Out]
+        const Off = STAR_MIDDLE + Vector3.new(Scattered(STAR_SPREAD.X), Scattered(STAR_SPREAD.Y), Scattered(STAR_SPREAD.Z))
+        const From = (Stand * CFrame.new(Off * Size)).Position
+        const Target = Context.GetTarget()
+        const Locked = Target and Target.Parent ~= nil and not IsDead(Target) ? RootOf(Target) : nil
+        const Aim = Locked?.Position ?? Context.GetAim()
+        const Way = (Aim - From).Magnitude > 1e-3 ? (Aim - From).Unit : Stand.LookVector
+        const Made: Star = { Id: NewEffectId(), From: From, Way: Way, OutAt: OutAt, Flown: 0, Until: OutAt + STAR_LIFETIME, Hit: {}, HasHit: false }
+        Live:push(Made)
+        FireAll("Souls2Star", Made.Id, StartedAt + OutAt, CFrame.lookAt(From, From + Way), Context.Phase)
+    }
+
+    const Strike = (Star: Star, Victim: Model, Time: number) => {
+        Star.Hit[Victim] = true
+        if(not Star.HasHit) {
+            Star.HasHit = true
+            Star.Until = math.min(Star.Until, Time + STAR_HIT_TIME)
+            FireAll("Souls2StarHit", Star.Id, StartedAt + Time)
+        }
+        const Result = Damage(Character, Victim, HIT)
+        if(Result.Blocked) return
+        if(Result.Dodged) {
+            PlayDodge(Victim, false)
+            Stun(Victim, DODGED_STUN)
+        } else {
+            PlayHurtSound(Victim)
+        }
+    }
+
+    while(Live.length > 0 or (not Interrupted and Out < STARS.length)) {
+        RunService.Heartbeat:Wait()
+        -- Dead or gone, nothing of hers is left out
+        if(Character.Parent == nil or IsDead(Character)) {
+            for(const Each of Live) CancelEffect(Each.Id)
+            SendFriendAway()
+            break
+        }
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        while(not Interrupted and Out < STARS.length and Time >= STARS[Out + 1]) BringOut()
+        -- Hit after the last star, the friend fades out as ever
+        if(Out == STARS.length) Watch.Stop()
+        if(Live.length == 0) continue
+
+        const Params = KnifeTargets(Character)
+        Live = Live:filter((Each) => {
+            const Before = Each.Flown
+            Each.Flown = STAR_SPEED * (math.min(Time, Each.Until) - Each.OutAt)
+            SweepKnife(Each.From + Each.Way * Before, Each.Way, Each.Flown - Before, STAR_SIZE, Params, (Victim) => Each.Hit[Victim] == true, (Victim) => {
+                Strike(Each, Victim, Time)
+                return false
+            })
+            return Time < Each.Until
+        })
+    }
+    Watch.Stop()
+}

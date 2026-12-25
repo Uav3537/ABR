@@ -16,7 +16,7 @@ import { MapUnder } from "../../Core/Cutscene"
 import { HoldByServer, OpenTeleportGoal } from "../../Movement/Movement"
 import { FollowAim } from "../Sans/Aim"
 import { AsgoreAnimation, AsgoreSound } from "./Animations"
-import { CancelFireball, ThrowFireball } from "./Fireball"
+import { CancelFireball, PlainStrike, ThrowFireball } from "./Fireball"
 import type { FireballSettings } from "./Fireball"
 import { BurstGeyser, CancelGeyser, GroundUnder, WarnGeyser } from "./Geyser"
 import type { GeyserSettings } from "./Geyser"
@@ -59,11 +59,13 @@ function FireGroup(Context: SkillContext) {
         Spin: 0,
         SpinUntil: 0,
         Size: Vector3.new(1.5, 1.5, 5.25),
-        Damage: { Damage: 0.607, KR: false, BreakBlock: false },
-        -- One dodging it is shoved: moves aside and is stunned besides, as Sans's Bones 3
-        ShoveDodger: true,
-        DodgedStun: 0,
-        StopOnHit: false,
+        Strike: PlainStrike({
+            Damage: { Damage: 0.607, KR: false, BreakBlock: false },
+            -- One dodging it is shoved: moves aside and is stunned besides, as Sans's Bones 3
+            ShoveDodger: true,
+            DodgedStun: 0,
+            StopOnHit: false,
+        }),
     }
 
     const Character = Context.Character
@@ -149,12 +151,14 @@ function FireCircle(Context: SkillContext, OnRelease: OnRelease) {
         Spin: 15,
         SpinUntil: 0.57,
         Size: Vector3.new(1.5, 1.5, 5.25),
-        Damage: { Damage: 0.81, KR: false, BreakBlock: false },
-        -- Each is gone on the first one it hits. One who dodges it isn't shoved, only stunned
-        -- 0.8 s, nothing forcing it up
-        ShoveDodger: false,
-        DodgedStun: 0.8,
-        StopOnHit: true,
+        Strike: PlainStrike({
+            Damage: { Damage: 0.81, KR: false, BreakBlock: false },
+            -- Each is gone on the first one it hits. One who dodges it isn't shoved, only stunned
+            -- 0.8 s, nothing forcing it up
+            ShoveDodger: false,
+            DodgedStun: 0.8,
+            StopOnHit: true,
+        }),
     }
 
     const Character = Context.Character

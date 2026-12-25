@@ -32,6 +32,10 @@ import { PlayMirror } from "../shared/SkillEffects/SSChara/MirrorEffect"
 import { AimThrow, PlayThrow } from "../shared/SkillEffects/SSChara/ThrowEffect"
 import { PlayVolleyKnife, ThrowVolleyKnife } from "../shared/SkillEffects/SSChara/KnifeVolleyEffect"
 import { PlaySlashesScreen } from "../shared/SkillEffects/SSChara/SlashesEffect"
+import { PlayFriend } from "../shared/SkillEffects/SSChara/FriendEffect"
+import { HitSouls2Star, PlaySouls2Star } from "../shared/SkillEffects/SSChara/Souls2Effect"
+import { PlaySouls3Pellet } from "../shared/SkillEffects/SSChara/Souls3Effect"
+import { PelletColor } from "../shared/SkillEffects/SSChara/Souls3Timeline"
 import { PlayImpaleCarry, PlayImpaleScreen } from "../shared/SkillEffects/XTCross/KnifeImpaleEffect"
 import { GlowGreatsword, PlayKnifeSlamRise, StopKnifeSlamRise } from "../shared/SkillEffects/XTCross/KnifeSlamEffect"
 import { PlayStaticBone } from "../shared/SkillEffects/Sans/StaticBoneEffect"
@@ -51,12 +55,13 @@ import { BlockRefused, CooldownsEnded, PushedByServer, SetState, SkillKeysOpened
 import { CanLockOn, GetTarget, SetTarget, ShiftCamera } from "../shared/Camera/Camera"
 import { Teleport as TeleportEffect, PlaySound } from "../shared/Effects/Effects"
 import { Burst, Face, Knockback, StopPush } from "../shared/Knockback/Knockback"
-import { Block as BlockEffect, BlockBreak as BlockBreakEffect, BlockStart as BlockStartEffect, ColorHit, Clash as ClashEffect, Blunt, GetupEnd, GetupFlash, PerfectBlock as PerfectBlockEffect, Punch2, Knife as KnifeEffect, KnifeSSC, LmbHitEffects, RedFlash, Sword as SwordEffect } from "../shared/Effects/HitEffects"
+import { Block as BlockEffect, BlockBreak as BlockBreakEffect, BlockStart as BlockStartEffect, ColorHit, Clash as ClashEffect, Blunt, FireHit, GetupEnd, GetupFlash, PerfectBlock as PerfectBlockEffect, Punch2, Knife as KnifeEffect, KnifeSSC, LmbHitEffects, RedFlash, Sword as SwordEffect } from "../shared/Effects/HitEffects"
 import { AddDealt, ShowDamage } from "../shared/Effects/DamageNumbers"
 import { PlayHealEffect } from "../shared/Effects/HealEffect"
 import { BigCircleParticles, SmallParticles, SpawnBurst } from "../shared/Effects/EffectParts"
 import { GrowParts, ShrinkParts } from "../shared/Effects/ShieldParts"
 import { PlaySound as PlaySoundAt } from "../shared/Common/Sound"
+import { CommonFolder, FindPath } from "../shared/Common/AssetFolders"
 import { CancelEffect } from "../shared/SkillEffects/Common/Cancels"
 import { PlayBlaster4 } from "../shared/SkillEffects/Sans/Blaster4Cutscene"
 import { PlaySmallBlast } from "../shared/SkillEffects/GTGaster/SmallBlastEffect"
@@ -664,6 +669,35 @@ export const ClientHandler = {
     VolleyKnifeThrow: defineClient([z.number(), z.number(), CFrameSchema], (Id, ThrownAt, Start) => {
         ThrowVolleyKnife(Id, ThrownAt, Start)
     }),
+    -- The friend of SSChara's Memories page (server/Skills/SSChara/Friend), for everyone: the skill, its id, the
+    -- server's time she pressed, her friend stand-in ("" for none), its scale, where it stands, and her phase. Called off by
+    -- SkillCancel
+    Friend: defineClient([z.enum(["Souls1", "Souls2", "Souls3", "Souls4"]), z.number(), z.number(), z.string(), z.number(), CFrameSchema, z.number()], (Skill, Id, StartedAt, StandIn, Scale, At, Phase) => {
+        PlayFriend(Skill, Id, StartedAt, StandIn, Scale, At, Phase)
+    }),
+    -- A star of Souls2 (server/Skills/SSChara/Souls2) set off, for everyone: its id, the server's time of it,
+    -- where from, facing the way it flies, and her phase. Called off by SkillCancel as she dies
+    Souls2Star: defineClient([z.number(), z.number(), CFrameSchema, z.number()], (Id, OutAt, Start, Phase) => {
+        PlaySouls2Star(Id, OutAt, Start, Phase)
+    }),
+    -- Its first hit: the server's time of it
+    Souls2StarHit: defineClient([z.number(), z.number()], (Id, HitAt) => {
+        HitSouls2Star(Id, HitAt)
+    }),
+    -- A pellet of Souls3 (server/Skills/SSChara/Souls3) set off, for everyone: its id, the server's time of it,
+    -- where from, facing the way it sets off, and which of its colours. Called off by SkillCancel as it ends in
+    -- someone, or as she dies
+    Souls3Pellet: defineClient([z.number(), z.number(), CFrameSchema, z.number()], (Id, OutAt, Start, Color) => {
+        PlaySouls3Pellet(Id, OutAt, Start, Color)
+    }),
+    -- One of that colour hit Victim
+    Souls3Hit: defineClient([ModelSchema, z.number()], (Victim, Color) => {
+        ColorHit(Victim, PelletColor(Color))
+    }),
+    -- One of Souls1's fires hit Victim
+    FireHit: defineClient([ModelSchema], (Victim) => {
+        FireHit(Victim)
+    }),
     -- The server aimed a Bone as it set off, grown: where it flies from facing the way it goes,
     -- its velocity, and how far it flies before the map stops it
     BoneAim: defineClient([z.number(), CFrameSchema, Vector3Schema, z.number()], (Id, Start, Velocity, Reach) => {
@@ -906,6 +940,18 @@ export const ClientHandler = {
         RedFlash(Victim)
     }),
     -- XTFrisk's Teleporto going into someone, or a knife of X-Event's KnifeBarrage or
+    -- AttackDummy's punch (server/AttackDummy): heard as it swings, at a pitch of its own each time, and
+    -- what it looks and sounds like on who it lands on
+    DummyPunch: defineClient([ModelSchema], (Dummy) => {
+        const Root = Dummy:FindFirstChild("HumanoidRootPart")
+        const Swing = FindPath(CommonFolder("Sounds"), "AttackDummy/Swing")
+        if(Root and Root:IsA("BasePart") and Swing and Swing:IsA("Sound")) PlaySoundAt(Swing, Root, 0, 1.4 + 0.2 * math.random())
+    }),
+    DummyPunchHit: defineClient([ModelSchema], (Victim) => {
+        LmbHitEffects.Punch(Victim)
+        const Hit = FindPath(CommonFolder("Sounds"), "AttackDummy/Hit")
+        if(Hit and Hit:IsA("Sound")) PlaySound(Hit, Victim)
+    }),
     -- SSChara's Fourway, Throw, Waterfall or Circle (shared/Effects/HitEffects)
     KnifeHit: defineClient([ModelSchema], (Victim) => {
         KnifeEffect(Victim)

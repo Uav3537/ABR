@@ -112,8 +112,8 @@ export function CanHit(Attacker: Model, From: BaseStats, Victim: Model, To: Base
 -- up; only an unbreakable one (Asgore's SpearBlock) takes it. One that dodges takes a KR hit as a plain one, at once: off its Dodge
 -- while any is left, then off Health, never drained over time. Burn hits
 -- come off Dodge as any other, but show no miss. A NonLethal hit leaves the health it takes at
--- 1 at least: for a cutscene's own hits (GTGaster's Ult). A FreeBlock hit costs a block that takes it no Mana: for
--- one of many that come together (XTFrisk's KnifeRun)
+-- 1 at least: for a cutscene's own hits (GTGaster's Ult). A FreeBlock hit costs a block that takes it no Mana
+-- (the catch of XTFrisk's Rewrite)
 export type DamageInfo = {
     Damage: number,
     KR: true,

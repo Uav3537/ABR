@@ -1,11 +1,12 @@
 import type { SkillContext } from "../Skills"
-import type { DamageInfo } from "../../../shared/Classes/Stats"
+import type { DamageInfo, KnockbackInfo } from "../../../shared/Classes/Stats"
 import { XTCrossInfo } from "../../../shared/Classes/Configs/XTCross"
 import { RealStat } from "../../../shared/Classes/ClassConfig"
 import { WARN_TIME, XSLASH_HITS as HITS, XSlashTimes as Times } from "../../../shared/SkillEffects/XTCross/XSlashTimeline"
 import { IsBlocking } from "../../Combat/Block"
 import { Damage } from "../../Combat/Damage"
 import { IsInvulnerable } from "../../Combat/Invulnerable"
+import { Knockback, PlayHurtSound } from "../../Combat/Knockback"
 import { HoldStun, WaitUnlessInterrupted, WatchInterrupt } from "../../Combat/Stun"
 import { Warn } from "../../Combat/Warn"
 import { PlayAnimation } from "../../Core/Animation"
@@ -14,6 +15,8 @@ import { IsDead } from "../../Core/Entity"
 import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { HideCharacter, RootHeight, SnapshotStandIn } from "../../Core/StandIn"
 import { FireAll } from "../../Core/ClientSend"
+import { FlatUnit } from "../../../shared/Common/Math"
+import { FlatFacing } from "../XTFrisk/Catch"
 import { XTCrossAnimation } from "./Animations"
 
 -- X-Event's XSlash (phase 2, Overwrite page's fourth skill), on the server, on SkillEffects/XTCross/
@@ -24,7 +27,9 @@ import { XTCrossAnimation } from "./Animations"
 --   or not (knocked back and with Dodge left too), the two are held in a cutscene (skippable) played
 --   with copies of them, first on a stage far off, then where they stand, themselves hidden there
 --   meanwhile: HITS dealt as they land,
---   and both themselves again where they were. Skipped, what is left of the hits is dealt at once.
+--   and both themselves again where they were, the one hit sent flying away from him (AWAY) by the last,
+--   whether knocked back or with Dodge left before it or not. Skipped, what is left of the hits is dealt at
+--   once, and they are sent flying all the same.
 -- What he says is the original's, seen live 2026-12-24 (observed/XTCross/XSlash)
 
 const RunService = game:GetService("RunService")
@@ -34,6 +39,9 @@ const LINE = "[Act] = [Teleport]"
 const STAGE_SPREAD = 20000
 const STAGE_HEIGHT = 3000
 const STAGE_GAP = 500
+
+-- The user's: twice as strong as Normal's first skill, RapidHits', and the same otherwise
+const AWAY: KnockbackInfo = { Strength: 2 * 60, AirTime: 0.5, SlideDivide: 1.03, CentreLanding: true }
 
 type Waited = "On" | "Skipped" | "Gone"
 
@@ -135,6 +143,12 @@ function PlayScene(Context: SkillContext, Root: BasePart, Victim: Model, VictimR
     Hold.Release()
     HeldCaster.Release()
     HeldVictim.Release()
+    -- Only let go of can they be knocked: not one the last hit has taken into its next phase's cutscene
+    if(Dealt >= HITS.length and Victim.Parent ~= nil and VictimRoot.Parent ~= nil and not InCutscene(Victim)) {
+        const Way = FlatUnit(VictimRoot.Position - Root.Position, FlatFacing(Root))
+        PlayHurtSound(Victim)
+        Knockback(Victim, Way.X, 0, Way.Z, AWAY)
+    }
     for(const Copy of Copies) Copy:Destroy()
     const Index = StagesInUse:indexOf(Origin.Position)
     if(Index ~= nil) table.remove(StagesInUse, Index)

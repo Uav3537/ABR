@@ -101,32 +101,46 @@ const Combo: ClassConfig["Combo"] = {
 
 -- Slashes: one before her held under a cutscene, cut six times and sent flying (server/Skills/SSChara/
 -- Slashes). 30 s and 8.3 Mana seen live
-const Slashes = { Cooldown: 30, Ult: 0, Holdable: false, Mana: 8.3, NoAim: true } as const
+const Slashes = { Cooldown: 30, Ult: 0, Holdable: false, Mana: 5.3, NoAim: true } as const
 -- Fourway: four knives meeting where she aims (server/Skills/SSChara/Fourway). Seen live, but for the uses
 -- coming back all at once as every class's do (the user's word), not each on its own
-const Fourway = { Cooldown: 25, Ult: 0, Holdable: false, Mana: 5, Uses: 3 } as const
+const Fourway = { Cooldown: 25, Ult: 0, Holdable: false, Mana: 3, Uses: 3 } as const
 -- Mirror: one before her driven into the ground, then two blasters fired through them (server/Skills/SSChara/
 -- Mirror). Seen live, a miss costing the same
-const Mirror = { Cooldown: 40, Ult: 0, Holdable: false, Mana: 26, NoAim: true } as const
+const Mirror = { Cooldown: 40, Ult: 0, Holdable: false, Mana: 24, NoAim: true } as const
 -- Throw, phase 2's alone (the user's word): nine knives that follow her aim (server/Skills/SSChara/Throw), the
 -- user's own. AimTime: until the last of them is gone
-const Throw = { Cooldown: 35, Ult: 0, Holdable: false, Mana: 5, AimTime: 4 } as const
+const Throw = { Cooldown: 35, Ult: 0, Holdable: false, Mana: 2, AimTime: 4 } as const
 -- Waterfall, phase 2's alone too: ten knives from above where she aims (server/Skills/SSChara/Waterfall). Seen
 -- live, a miss costing the same. AimTime: until the last of them is thrown, 2.21 s in
-const Waterfall = { Cooldown: 85, Ult: 0, Holdable: false, Mana: 10, AimTime: 2.3 } as const
+const Waterfall = { Cooldown: 85, Ult: 0, Holdable: false, Mana: 6, AimTime: 2.3 } as const
 -- Circle, phase 2's alone too: thirty-five knives from all round where she aims (server/Skills/SSChara/Circle).
 -- Seen live, a miss costing the same. AimTime: until the last of them is thrown, 2.7 s in
-const Circle = { Cooldown: 120, Ult: 0, Holdable: false, Mana: 50 / 3, AimTime: 2.8 } as const
+const Circle = { Cooldown: 120, Ult: 0, Holdable: false, Mana: 46 / 3, AimTime: 2.8 } as const
 
 -- Blasters1: a blaster fired where she aims (server/Skills/SSChara/Blasters1). Seen live, a miss costing the
 -- same, as with the three after
-const Blasters1 = { Cooldown: 18, Ult: 0, Holdable: false, Mana: 20 / 3 } as const
+const Blasters1 = { Cooldown: 18, Ult: 0, Holdable: false, Mana: 5 } as const
 -- Blasters2: two of them, sweeping out past where she aims (server/Skills/SSChara/Blasters2)
-const Blasters2 = { Cooldown: 18, Ult: 0, Holdable: false, Mana: 10 } as const
+const Blasters2 = { Cooldown: 18, Ult: 0, Holdable: false, Mana: 7 } as const
 -- Blasters3: four round where she aims, each sweeping across it (server/Skills/SSChara/Blasters3)
-const Blasters3 = { Cooldown: 30, Ult: 0, Holdable: false, Mana: 12.5 } as const
+const Blasters3 = { Cooldown: 30, Ult: 0, Holdable: false, Mana: 8.5 } as const
 -- Blasters4: six of them the same, in a wider ring (server/Skills/SSChara/Blasters4)
-const Blasters4 = { Cooldown: 40, Ult: 0, Holdable: false, Mana: 17.5 } as const
+const Blasters4 = { Cooldown: 40, Ult: 0, Holdable: false, Mana: 12.5 } as const
+
+-- Souls1, phase 2's alone: a friend beside her lets out two rings of fire (server/Skills/SSChara/Souls1). Seen
+-- live, a miss costing the same: its Ult 36 of the original's 120, the rest of the page 15 s after
+const Souls1 = { Cooldown: 60, Ult: 30, Holdable: false, Mana: 8.75, NoAim: true, PageCooldown: 15 } as const
+-- Souls2, phase 2's alone too: a friend beside her calls seven stars down where she aims (server/Skills/SSChara/
+-- Souls2). Seen live, costing as Souls1 does, a miss the same. AimTime: until the last of them is out, 0.96 s in
+const Souls2 = { Cooldown: 60, Ult: 30, Holdable: false, Mana: 8.75, AimTime: 1.1, PageCooldown: 15 } as const
+-- Souls3, phase 2's alone too: a friend beside her has fifty-four pellets curve in on where she aims (server/
+-- Skills/SSChara/Souls3). Seen live, costing as Souls1 does, a miss the same. AimTime: until the last of them is
+-- out, 1.61 s in
+const Souls3 = { Cooldown: 60, Ult: 30, Holdable: false, Mana: 8.75, AimTime: 1.75, PageCooldown: 15 } as const
+-- Souls4, phase 2's alone too, the user's own and not the original's: a friend beside her has two of Sans's
+-- Blaster1 fired where she aims (server/Skills/SSChara/Souls4). Costs as the rest of the page
+const Souls4 = { Cooldown: 60, Ult: 30, Holdable: false, Mana: 8.75, PageCooldown: 15 } as const
 
 -- Left out until seen: the look of her death
 const Phase1 = {
@@ -183,7 +197,8 @@ const ChatSound2 = Sounds2:WaitForChild<Sound>("Chat")
 export const SSCharaConfig = [
     Phase1,
     -- Phase 2: she stands and walks wounded, to another theme; the rest of her body is as before
-    -- (observed/SSChara/Phase2). Its page Memories is the original's too, not made yet
+    -- (observed/SSChara/Phase2). Its page Memories has the first three of the original's
+    -- four, and a Souls4 of the user's own
     {
         ...Phase1,
         Anims: Anims2,
@@ -192,7 +207,8 @@ export const SSCharaConfig = [
         Sounds: PhaseSounds(Sounds2),
         Pages: [
             { Name: "Knives", Skills: [Slashes, Fourway, Mirror, Throw, Waterfall, Circle], OnChange: () => {} },
-            { Name: "Blasters", Skills: [Blasters1, Blasters2, Blasters3, Blasters4], OnChange: () => {} }
+            { Name: "Blasters", Skills: [Blasters1, Blasters2, Blasters3, Blasters4], OnChange: () => {} },
+            { Name: "Memories", Skills: [Souls1, Souls2, Souls3, Souls4], OnChange: () => {} }
         ],
         Cutscene: {
             Time: WOUNDED_TIME,

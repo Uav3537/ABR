@@ -1,0 +1,95 @@
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
+import { MovesFolder } from "../../Common/Folders"
+import { Clamp01 } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+import { ClearCancel, OnCancel } from "../Common/Cancels"
+import { STAR_HIT_TIME, STAR_LIFETIME, STAR_SPEED } from "./Souls2Timeline"
+
+-- A star of SSChara's Souls2 as each client sees it, moved here every frame from what the server sends as it
+-- sets off (server/Skills/SSChara/Souls2). Its first hit, sent too, has it swell and fade as it flies on. The
+-- friend who calls them is FriendEffect's
+
+const RunService = game:GetService("RunService")
+
+-- On its side, then turning, radians a second: the original's projectile "star" step
+const ON_SIDE = CFrame.Angles(0, -math.pi / 2, 0)
+const TURN = 2.6
+-- How much bigger it is once gone after a hit
+const SWELL = 1.5
+-- Having hit no one, it stops and fades
+const FADE_TIME = 0.4
+
+-- What each star still flying does as it hits, by its id
+const Flying: { [number]: (HitAt: number) => void } = {}
+
+function EaseOut(Alpha: number): number {
+    return 1 - (1 - Alpha) * (1 - Alpha)
+}
+
+function PlayStarSound(Name: string, Phase: number, At: BasePart, Since: number) {
+    const Found = FindClassAsset("Sounds", "SSChara", Phase, `Memories/${Name}`)
+    if(Found and Found:IsA("Sound")) PlaySound(Found, At, math.max(workspace:GetServerTimeNow() - Since, 0))
+}
+
+-- OutAt: the server's time it set off. Start: where from, facing the way it flies
+export function PlaySouls2Star(Id: number, OutAt: number, Start: CFrame, Phase: number) {
+    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild("Star")
+    if(not Template or not Template:IsA("Model")) return
+    const Star = Template:Clone()
+    const Main = Star:FindFirstChild("Main")
+    const Mesh = Star:FindFirstChild("MeshPart")
+    if(not Main or not Main:IsA("BasePart") or not Mesh or not Mesh:IsA("BasePart")) {
+        Star:Destroy()
+        return
+    }
+    for(const Part of [Main, Mesh]) {
+        Part.Anchored = true
+        Part.CanCollide = false
+        Part.CanQuery = false
+        Part.CanTouch = false
+        -- Theirs darken the whole ground round the camera
+        Part.CastShadow = false
+    }
+    const MeshFromMain = Main.CFrame:ToObjectSpace(Mesh.CFrame)
+    const Size = Mesh.Size
+    const Transparency = Mesh.Transparency
+    let HitAt: number | nil = nil
+
+    const Step = (Now: number) => {
+        const Time = math.clamp(Now - OutAt, 0, STAR_LIFETIME)
+        Main.CFrame = Start * CFrame.new(0, 0, -STAR_SPEED * Time) * ON_SIDE * CFrame.Angles(0, 0, TURN * Time)
+        Mesh.CFrame = Main.CFrame * MeshFromMain
+        const Gone = HitAt ~= nil
+            ? EaseOut(Clamp01((Now - HitAt) / STAR_HIT_TIME))
+            : EaseOut(Clamp01((Now - OutAt - STAR_LIFETIME) / FADE_TIME))
+        if(HitAt ~= nil) Mesh.Size = Size * (1 + (SWELL - 1) * Gone)
+        Mesh.Transparency = Transparency + (1 - Transparency) * Gone
+    }
+
+    Step(workspace:GetServerTimeNow())
+    Star.Parent = MovesFolder
+    PlayStarSound("Souls2Star", Phase, Main, OutAt)
+    const Connection = RunService.RenderStepped:Connect(() => {
+        const Now = workspace:GetServerTimeNow()
+        if(Now >= (HitAt ~= nil ? HitAt + STAR_HIT_TIME : OutAt + STAR_LIFETIME + FADE_TIME)) Remove()
+        else Step(Now)
+    })
+    function Remove() {
+        ClearCancel(Id)
+        Flying[Id] = nil
+        Connection:Disconnect()
+        Star:Destroy()
+    }
+    OnCancel(Id, Remove)
+    Flying[Id] = (At) => {
+        HitAt = At
+        PlayStarSound("Souls2Hit", Phase, Main, At)
+    }
+}
+
+-- HitAt: the server's time of its first hit
+export function HitSouls2Star(Id: number, HitAt: number) {
+    const Hit = Flying[Id]
+    Flying[Id] = nil
+    Hit?.(HitAt)
+}

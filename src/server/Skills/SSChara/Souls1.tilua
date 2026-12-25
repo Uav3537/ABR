@@ -1,0 +1,100 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import type { FireballStrike } from "../Asgore/Fireball"
+import { FIRE_OFFSET, RINGS, SOULS1_FRIEND } from "../../../shared/SkillEffects/SSChara/Souls1Timeline"
+import { PushAlong } from "../../Combat/Block"
+import { Damage } from "../../Combat/Damage"
+import { IsKnockedBack, PlayDodge, PlayHurtSound } from "../../Combat/Knockback"
+import { IsHitStunned, Stun } from "../../Combat/Stun"
+import { FireAll } from "../../Core/ClientSend"
+import { IsDead } from "../../Core/Entity"
+import { CancelFireball, ThrowFireball } from "../Asgore/Fireball"
+import { CallFriend, FriendSize } from "./Friend"
+
+-- SSChara's Souls1 (Memories page's first skill, phase 2's alone), as the original's, seen live 2026-12-25
+-- (observed/SSChara/Souls1): her friend stand-in comes in to her left (Friend) and lets out two rings of Asgore's Fireballs, setting off every way from one spot, turning
+-- right as his FireCircle's do, then flying straight on, through the map and everyone. Everyone hit is
+-- stunned and pushed a little the way the fire goes; one with Dodge left is stunned the same, dodging where
+-- they stand; one in a knockback only takes the damage. A block takes a fire's hit, but does not stop it.
+-- The user's word on it: she hit, it all goes on the same, but a fire that reaches someone while she is
+-- stunned by a hit goes through them and does nothing
+
+const RunService = game:GetService("RunService")
+
+const CASTER_STUN = 0.75
+-- 22 a ring, evenly round, from the world's axes whichever way she faces
+const PER_RING = 22
+-- Each 0.0657 on Defense 150 at her Attack 90
+const HIT: DamageInfo = { Damage: 0.0657 * 150 / 90, KR: false, BreakBlock: false }
+const HIT_STUN = 0.55
+-- A stud a second
+const PUSH = 0.5
+const PUSH_TIME = 0.5
+-- As FireCircle's, the same Fireball with the same "fire" step
+const SPEED = 60
+const FLIGHT = 3
+const SPIN = 15
+const SPIN_UNTIL = 0.57
+const FIRE_SIZE = Vector3.new(1.5, 1.5, 5.25)
+
+const Strike: FireballStrike = (Attacker, Victim, Way) => {
+    if(IsHitStunned(Attacker)) return false
+    const Result = Damage(Attacker, Victim, HIT)
+    if(Result.Blocked) return false
+    if(Result.Dodged) {
+        PlayDodge(Victim, false)
+        Stun(Victim, HIT_STUN)
+        return false
+    }
+    PlayHurtSound(Victim)
+    FireAll("FireHit", Victim)
+    if(IsKnockedBack(Victim)) return false
+    Stun(Victim, HIT_STUN)
+    const Root = Victim:FindFirstChild("HumanoidRootPart")
+    if(Root and Root:IsA("BasePart")) PushAlong(Victim, Way, Root.Position - Way, PUSH, PUSH_TIME)
+    return false
+}
+
+export function Souls1(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = Character:FindFirstChild("HumanoidRootPart")
+    if(not Root or not Root:IsA("BasePart")) return
+    const StartedAt = workspace:GetServerTimeNow()
+    const Stand = Root.CFrame
+    const Size = FriendSize(Character)
+    Stun(Character, CASTER_STUN, true)
+
+    const Fires: number[] = []
+    const SendFriendAway = CallFriend(Context, "Souls1", StartedAt, Stand)
+
+    const From = (Stand * CFrame.new(FIRE_OFFSET * Size)).Position
+    const Elapsed = () => workspace:GetServerTimeNow() - StartedAt
+    const Until = math.max(SOULS1_FRIEND.Life, RINGS[RINGS.length].LaunchAt + FLIGHT)
+    let Out = 0
+    while(Elapsed() < Until) {
+        -- Dead or gone, nothing of hers is left out
+        if(Character.Parent == nil or IsDead(Character)) {
+            for(const Fire of Fires) CancelFireball(Fire)
+            SendFriendAway()
+            break
+        }
+        if(Out < RINGS.length and Elapsed() >= RINGS[Out + 1].At) {
+            Out += 1
+            const HoldTime = math.max(RINGS[Out].LaunchAt - Elapsed(), 0)
+            for(i = 1, PER_RING) {
+                const Angle = i / PER_RING * 2 * math.pi
+                const Way = Vector3.new(math.sin(Angle), 0, math.cos(Angle))
+                Fires:push(ThrowFireball(Character, From, () => From + Way, {
+                    HoldTime: HoldTime,
+                    Speed: SPEED,
+                    Lifetime: FLIGHT,
+                    Spin: SPIN,
+                    SpinUntil: SPIN_UNTIL,
+                    Size: FIRE_SIZE,
+                    Strike: Strike,
+                }))
+            }
+        }
+        RunService.Heartbeat:Wait()
+    }
+}

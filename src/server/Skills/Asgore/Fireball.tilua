@@ -9,7 +9,7 @@ import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { FireballAt } from "../../../shared/SkillEffects/Asgore/FireballPath"
 import { FireAll } from "../../Core/ClientSend"
 
--- Asgore's Fireball, for any skill that throws one (Fire's FireGroup): it appears where it is
+-- Asgore's Fireball, for any skill that throws one (Fire's FireGroup, SSChara's Souls1): it appears where it is
 -- thrown from, waits there a moment hitting no one, then flies straight toward where it aims as
 -- it sets off, through everyone it meets, as far as the first solid thing in its way (cast once
 -- as it sets off, as Sans's Bone is), where it is gone at once. Every client clones and moves
@@ -33,8 +33,16 @@ export type FireballSettings = {
     SpinUntil: number,
     -- Its hitbox, centred on it: Z along the way it flies
     Size: Vector3,
-    -- What it deals each one it passes through, once each. It does nothing else: no stun, no
-    -- knockback, no hurt animation, only the hurt sound
+    -- What it does to each one it passes through, once each: PlainStrike's, or the skill's own
+    Strike: FireballStrike,
+}
+
+-- One hit, on Victim, the Fireball going Way there (a unit): true once it is stopped, gone there
+export type FireballStrike = (Attacker: Model, Victim: Model, Way: Vector3) => boolean
+
+export type PlainStrikeSettings = {
+    -- What it deals. It does nothing else: no stun, no knockback, no hurt animation, only the
+    -- hurt sound
     Damage: DamageInfo,
     -- One who dodges it (shown a miss) is shoved: moved to the side and stunned, as Sans's
     -- Bones 3 (server/Combat/Knockback's PlayDodge)
@@ -104,19 +112,19 @@ export function CancelFireball(Id: number) {
     CancelEffect(Id)
 }
 
--- What the Fireball does to Victim: true once it is stopped there (a block took it, or a hit
--- with StopOnHit)
-function Strike(Ball: Fireball, Victim: Model): boolean {
-    Ball.Hit[Victim] = true
-    const Result = Damage(Ball.Attacker, Victim, Ball.Settings.Damage)
-    if(Result.Blocked) return true
-    if(Result.Dodged) {
-        PlayDodge(Victim, Ball.Settings.ShoveDodger)
-        if(Ball.Settings.DodgedStun > 0) Stun(Victim, Ball.Settings.DodgedStun)
-        return false
+-- Asgore's Fireball's hit: stopped where a block took it, or by a hit with StopOnHit
+export function PlainStrike(Hit: PlainStrikeSettings): FireballStrike {
+    return (Attacker, Victim) => {
+        const Result = Damage(Attacker, Victim, Hit.Damage)
+        if(Result.Blocked) return true
+        if(Result.Dodged) {
+            PlayDodge(Victim, Hit.ShoveDodger)
+            if(Hit.DodgedStun > 0) Stun(Victim, Hit.DodgedStun)
+            return false
+        }
+        PlayHurtSound(Victim)
+        return Hit.StopOnHit
     }
-    PlayHurtSound(Victim)
-    return Ball.Settings.StopOnHit
 }
 
 RunService.Heartbeat:Connect(() => {
@@ -161,7 +169,8 @@ RunService.Heartbeat:Connect(() => {
                 for(const [_, Part] of ipairs(Found)) {
                     const Victim = GetEntityOf(Part)
                     if(not Victim or Ball.Hit[Victim]) continue
-                    if(Strike(Ball, Victim)) {
+                    Ball.Hit[Victim] = true
+                    if(Ball.Settings.Strike(Ball.Attacker, Victim, Heading)) {
                         Done = true
                         CancelEffect(Ball.Id)
                         break

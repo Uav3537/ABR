@@ -153,10 +153,10 @@ function PlayKnockbackTrack(Character: Model, Anim: Animation, Mode: "Hold" | "F
 -- character to it until it gets up; every client plays the same flight smoothly
 
 -- Lying there before getting up: after a wall, this long; after a slide comes to a stop,
--- SLIDE_GETUP_TIME * (MaxMana - Mana) / MaxMana + SLIDE_GETUP_MIN
+-- SLIDE_GETUP_TIME * (MaxMana - Mana) / MaxMana. Seen live 2026-12-25 (observed/Dummys/Dummies): 4.04 s on
+-- the original's NoStaminaDummy, 2.01 s on its HalfStaminaDummy, a frame or two at full
 const WALL_GETUP_TIME = 2
-const SLIDE_GETUP_TIME = 5
-const SLIDE_GETUP_MIN = 0.1
+const SLIDE_GETUP_TIME = 4
 -- How far down a slide looks for the ground it is on before it is in the air again
 const GROUND_SNAP = 1
 -- The sphere cast at the feet: this big at most, and this clear of the ground. A cast never
@@ -503,7 +503,7 @@ function PlayImpact(Root: BasePart, Hit: Impact) {
 -- Victim flies in the world direction (X, Y, Z), as Info says (its speed, how long straight
 -- before it falls, how it slides). Meeting a surface: a wall stops it, a floor turns it into a
 -- slide along it. It is stunned from launch, and lies there before getting up (WALL_GETUP_TIME,
--- SLIDE_GETUP_TIME and SLIDE_GETUP_MIN, the same for every knockback)
+-- SLIDE_GETUP_TIME, the same for every knockback)
 export function Knockback(Victim: Model, X: number, Y: number, Z: number, Info: KnockbackInfo) {
     -- Immune (server/Combat/KnockbackImmune): the hit has landed, but it stays where it is
     if(IsKnockbackImmune(Victim)) return
@@ -591,7 +591,7 @@ export function Knockback(Victim: Model, X: number, Y: number, Z: number, Info: 
         let GetUp: number = WALL_GETUP_TIME
         if(not Flight.Wall) {
             const Stats = GetEntity(Victim)?.Stats
-            GetUp = (Stats ? (1 - Ratio(Stats.Mana, Stats.MaxMana)) * SLIDE_GETUP_TIME : 0) + SLIDE_GETUP_MIN
+            GetUp = Stats ? (1 - Ratio(Stats.Mana, Stats.MaxMana)) * SLIDE_GETUP_TIME : 0
         }
         -- Lying there, and getting up after, it stays under the knockback's own stun: pulled out
         -- of it (CancelKnockback, or a new knockback) it is let go there and then, with none of

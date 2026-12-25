@@ -206,6 +206,27 @@ export function BigCircleParticles(Character: Model, Count: number, Color?: Colo
     }
 }
 
+-- EffectsModule.fireeffect, with no colours of its own: a red burst (SP) and a yellow one (SP2) swelling
+-- out of the character as they fade
+export function FireParticles(Character: Model) {
+    const From = BurstCenter(Character)
+    if(not From or not InRange(From)) return
+    const Rng = Random.new()
+    const Star = (Name: string, Color: Color3, To: number) => {
+        const Template = GetTemplate([Name])
+        if(not Template) return
+        const Part = Spawn(Template, 0.5)
+        Part.Material = Enum.Material.Neon
+        Part.Size = Vector3.new(0.8, 0.8, 0.8)
+        Part.Color = Color
+        Part.Transparency = 0.2
+        Part.CFrame = CFrame.new(From, From + RandomWay(Rng))
+        Tween(Part, 0.3, { Size: Vector3.new(To, To, To), Transparency: 1 }, Enum.EasingStyle.Quint)
+    }
+    Star("SP", Color3.fromRGB(255, 0, 0), 10.5)
+    Star("SP2", Color3.fromRGB(239, 184, 56), 11)
+}
+
 -- CharacterEffects.createoverlay: a glowing copy of every part of the character Color, a
 -- little bigger and welded on, held for Hold and then faded out over FadeTime. Only one of
 -- each Name at a time

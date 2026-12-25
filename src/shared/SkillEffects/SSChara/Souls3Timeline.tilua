@@ -1,0 +1,63 @@
+import type { FriendTimeline } from "./FriendEffect"
+import { FireballAt } from "../Asgore/FireballPath"
+
+-- SSChara's Souls3 on one clock, for the server (server/Skills/SSChara/Souls3) and each client
+-- (Souls3Effect, FriendEffect), in seconds from the press. All seen live (ABL, 2026-12-25,
+-- observed/SSChara/Souls3 and Souls3_Friend)
+
+-- Six rings of nine pellets, each ring going on as the next begin. The original's colours are more than a
+-- look, its cyan ones passing through one standing still; here, the user's word, they are only that
+const RINGS = 6
+const PER_RING = 9
+const FIRST_AT = 0.51
+const RING_EVERY = 0.165
+const PELLET_EVERY = 0.0345
+const COLORS = [Color3.fromRGB(255, 255, 255), Color3.fromRGB(255, 140, 0), Color3.fromRGB(0, 255, 255)]
+
+-- Each comes out this far from where she aims, level with it, a ring going round from FIRST_ANGLE by the
+-- world's axes, whichever way she faces, and sets off along the circle
+const RADIUS = 20
+const FIRST_ANGLE = 30
+const ANGLE_EVERY = 30
+
+export type Pellet = {
+    OutAt: number,
+    -- From where she aims, facing the way it sets off
+    From: CFrame,
+    -- Which of COLORS
+    Color: number,
+}
+
+export const PELLETS: Pellet[] = []
+for(Ring = 0, RINGS - 1) {
+    for(Step = 0, PER_RING - 1) {
+        const Angle = math.rad(FIRST_ANGLE + ANGLE_EVERY * Step)
+        const Spot = Vector3.new(math.cos(Angle), 0, math.sin(Angle)) * RADIUS
+        const Way = Vector3.new(-math.sin(Angle), 0, math.cos(Angle))
+        PELLETS:push({
+            OutAt: FIRST_AT + RING_EVERY * Ring + PELLET_EVERY * Step,
+            From: CFrame.lookAt(Spot, Spot + Way),
+            Color: Ring % COLORS.length + 1,
+        })
+    }
+}
+table.sort(PELLETS, (A, B) => A.OutAt < B.OutAt)
+
+export function PelletColor(Color: number): Color3 {
+    return COLORS[Color] ?? COLORS[1]
+}
+
+export const PELLET_LIFETIME = 1.5
+const PELLET_SPEED = 60
+-- The original's "fire" step says 15 and 0.57 (FireballPath), which passes 2.6 studs off the middle and misses
+-- most who stand there. These fit the paths seen, which pass within 1.3 and hit from every side
+const PELLET_SPIN = 16.75
+const PELLET_SPIN_UNTIL = 0.55
+
+-- Where a pellet that set off from Start is, Time seconds on
+export function PelletAt(Start: CFrame, Time: number): CFrame {
+    return FireballAt(Start, Time, PELLET_SPEED, PELLET_SPIN, PELLET_SPIN_UNTIL)
+}
+
+-- The original's 11300501173, 2.52 s long
+export const SOULS3_FRIEND: FriendTimeline = { AnimAt: 0.03, AnimSpeed: 1, FadeAt: 1.95, Life: 2.95 }

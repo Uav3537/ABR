@@ -52,13 +52,10 @@ const TOUCH_STUN = 1.5
 const KNIFE_SIZE = Vector3.new(0.47, 0.65, 5.2)
 -- 0.096 against Defense 150, where a swing deals 1.6. All 88 together, 5.28
 const KNIFE: DamageInfo = { Damage: 0.06, KR: false, BreakBlock: false }
--- Blocked by one, only one knife in so many costs it Mana: each would break any block at once
-const KNIVES_A_BLOCK = 11
-const FREE_KNIFE: DamageInfo = { Damage: 0.06, KR: false, BreakBlock: false, FreeBlock: true }
 -- Dodging or not (the user)
 const KNIFE_STUN = 0.75
 
--- A thrown knife. Blocked: how many of its volley each has blocked, shared by the volley
+-- A thrown knife
 type Flight = {
     Attacker: Model,
     -- His, for its sound
@@ -68,18 +65,13 @@ type Flight = {
     Size: number,
     Flown: number,
     Hit: { [Model]: boolean },
-    Blocked: { [Model]: number },
 }
 const Flights: Flight[] = []
 
 function Strike(Flight: Flight, Victim: Model) {
     if(IsInvulnerable(Victim) or InCutscene(Victim)) return
-    const Blocked = Flight.Blocked[Victim] ?? 0
-    const Result = Damage(Flight.Attacker, Victim, Blocked % KNIVES_A_BLOCK == 0 ? KNIFE : FREE_KNIFE)
-    if(Result.Blocked) {
-        Flight.Blocked[Victim] = Blocked + 1
-        return
-    }
+    const Result = Damage(Flight.Attacker, Victim, KNIFE)
+    if(Result.Blocked) return
     if(Result.Dodged) {
         PlayDodge(Victim, false)
         Stun(Victim, KNIFE_STUN)
@@ -190,7 +182,6 @@ export function KnifeRun(Context: SkillContext) {
     -- No one past a wall is touched
     const Open = BeamLength(At, Way, (BALLS * BALL_STEP + BALL_RADIUS) * Size)
     const Touched: { [Model]: boolean } = {}
-    const Blocked: { [Model]: number } = {}
     const Thrown: { [number]: boolean } = {}
     let Balls = 0
     let Left = Spots.length
@@ -238,7 +229,6 @@ export function KnifeRun(Context: SkillContext) {
                     Size: Size,
                     Flown: 0,
                     Hit: {},
-                    Blocked: Blocked,
                 })
             }
         }

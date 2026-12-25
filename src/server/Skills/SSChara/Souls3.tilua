@@ -1,0 +1,123 @@
+import type { SkillContext } from "../Skills"
+import type { DamageInfo } from "../../../shared/Classes/Stats"
+import { PELLETS, PELLET_LIFETIME, PelletAt } from "../../../shared/SkillEffects/SSChara/Souls3Timeline"
+import { Damage } from "../../Combat/Damage"
+import { PlayDodge, PlayHurtSound } from "../../Combat/Knockback"
+import { IsHitStunned, WatchInterrupt } from "../../Combat/Stun"
+import { FireAll } from "../../Core/ClientSend"
+import { IsDead } from "../../Core/Entity"
+import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
+import { CallFriend } from "./Friend"
+import { KnifeTargets, SweepKnife } from "./KnifeSweep"
+
+-- SSChara's Souls3 (Memories page's third skill, phase 2's alone), as the original's, seen live 2026-12-25
+-- (observed/SSChara/Souls3, Souls3_Friend): her friend stand-in comes in to her left (Friend) and pellets come
+-- out one after another in a circle round the locked target, else the cursor, wherever that is by then (the
+-- Config's AimTime). Each sets off along the circle, curving in past its middle, through the map, and is gone in
+-- the first one it meets. She walks about freely meanwhile. A hit only damages, with no stun, one in a knockback
+-- the same; one with Dodge left only loses that, dodging where they stand. A block takes it.
+-- The user's word on it: every colour hits everyone (Souls3Timeline), and she aims no further than RANGE. She
+-- stunned or knocked back before the last is out, no more come and the friend is gone at once, but those out fly
+-- on, one that reaches someone while she is still stunned going through them and doing nothing
+
+const RunService = game:GetService("RunService")
+
+const RANGE = 300
+-- Each 0.3286 on Defense 150 at her Attack 90
+const HIT: DamageInfo = { Damage: 0.3286 * 150 / 90, KR: false, BreakBlock: false }
+-- The original's susy, along the way it flies: bigger than the pellet looks
+const PELLET_SIZE = Vector3.new(1.286, 1.286, 2.75)
+
+type Flying = {
+    Id: number,
+    Start: CFrame,
+    OutAt: number,
+    Color: number,
+    -- Where it was at the last step
+    At: Vector3,
+    -- Who it went through, she stunned
+    Passed: { [Model]: boolean },
+}
+
+function RootOf(Model: Model | nil): BasePart | nil {
+    const Root = Model?:FindFirstChild("HumanoidRootPart")
+    return Root and Root:IsA("BasePart") ? Root : nil
+}
+
+export function Souls3(Context: SkillContext) {
+    const Character = Context.Character
+    const Root = RootOf(Character)
+    if(not Root) return
+    const StartedAt = workspace:GetServerTimeNow()
+    const SendFriendAway = CallFriend(Context, "Souls3", StartedAt, Root.CFrame)
+
+    let Live: Flying[] = []
+    let Out = 0
+    let Interrupted = false
+    const Watch = WatchInterrupt(Character)
+    Watch.OnInterrupt(() => {
+        Interrupted = true
+        SendFriendAway()
+    })
+
+    const AimNow = (): Vector3 => {
+        const Target = Context.GetTarget()
+        const Locked = Target and Target.Parent ~= nil and not IsDead(Target) ? RootOf(Target) : nil
+        const Way = (Locked?.Position ?? Context.GetAim()) - Root.Position
+        return Root.Position + (Way.Magnitude > RANGE ? Way.Unit * RANGE : Way)
+    }
+
+    const BringOut = () => {
+        Out += 1
+        const { OutAt, From, Color } = PELLETS[Out]
+        const Start = From + AimNow()
+        const Made: Flying = { Id: NewEffectId(), Start: Start, OutAt: OutAt, Color: Color, At: Start.Position, Passed: {} }
+        Live:push(Made)
+        FireAll("Souls3Pellet", Made.Id, StartedAt + OutAt, Start, Color)
+    }
+
+    -- Whether it ends in Victim
+    const Strike = (Pellet: Flying, Victim: Model): boolean => {
+        if(IsHitStunned(Character)) {
+            Pellet.Passed[Victim] = true
+            return false
+        }
+        CancelEffect(Pellet.Id)
+        const Result = Damage(Character, Victim, HIT)
+        if(Result.Blocked) return true
+        if(Result.Dodged) {
+            PlayDodge(Victim, false)
+        } else {
+            PlayHurtSound(Victim)
+            FireAll("Souls3Hit", Victim, Pellet.Color)
+        }
+        return true
+    }
+
+    while(Live.length > 0 or (not Interrupted and Out < PELLETS.length)) {
+        RunService.Heartbeat:Wait()
+        -- Dead or gone, nothing of hers is left out
+        if(Character.Parent == nil or IsDead(Character)) {
+            for(const Each of Live) CancelEffect(Each.Id)
+            SendFriendAway()
+            break
+        }
+        const Time = workspace:GetServerTimeNow() - StartedAt
+        while(not Interrupted and Out < PELLETS.length and Time >= PELLETS[Out + 1].OutAt) BringOut()
+        -- Hit after the last pellet, the friend fades out as ever
+        if(Out == PELLETS.length) Watch.Stop()
+        if(Live.length == 0) continue
+
+        const Params = KnifeTargets(Character)
+        Live = Live:filter((Each) => {
+            const Flown = Time - Each.OutAt
+            const From = Each.At
+            Each.At = PelletAt(Each.Start, math.min(Flown, PELLET_LIFETIME)).Position
+            const Path = Each.At - From
+            if(Path.Magnitude < 1e-3) return Flown < PELLET_LIFETIME
+            const Ended = SweepKnife(From, Path.Unit, Path.Magnitude, PELLET_SIZE, Params, (Victim) => Each.Passed[Victim] == true, (Victim) => Strike(Each, Victim))
+            return not Ended and Flown < PELLET_LIFETIME
+        })
+    }
+    Watch.Stop()
+}

@@ -1,4 +1,4 @@
-import { BigCircleParticles, BigParticles, CircleParticles, CurveParticles, Disc, Overlay, ShakeNear, SlashParticle, SmallParticles } from "./EffectParts"
+import { BigCircleParticles, BigParticles, CircleParticles, CurveParticles, Disc, FireParticles, Overlay, ShakeNear, SlashParticle, SmallParticles } from "./EffectParts"
 import { PlaySound } from "./Effects"
 import { CommonFolder } from "../Common/AssetFolders"
 
@@ -84,6 +84,15 @@ export function KnifeSSC(Character: Model) {
     CurveParticles(Character, 5, RED)
     BigCircleParticles(Character, 1, RED)
     SlashParticle(Character, RED)
+    Shake(Character)
+}
+
+-- HitEffectLibrary.Fire, each hit of SSChara's Souls1: an orange ball and two fiery bursts swelling off, dark
+-- balls shot out, and a shake
+export function FireHit(Character: Model) {
+    BigCircleParticles(Character, 1, Color3.fromRGB(255, 187, 14))
+    CircleParticles(Character, 10, Color3.fromRGB(59, 59, 59))
+    FireParticles(Character)
     Shake(Character)
 }
 

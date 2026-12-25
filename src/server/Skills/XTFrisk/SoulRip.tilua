@@ -6,7 +6,7 @@ import { IsBlocking } from "../../Combat/Block"
 import { HoldInvulnerable, IsInvulnerable } from "../../Combat/Invulnerable"
 import { CancelKnockback, IsKnockedBack, Knockback, PlayHurtSound } from "../../Combat/Knockback"
 import { AddTag } from "../../Combat/PvP"
-import { HoldStun } from "../../Combat/Stun"
+import { HoldStun, IsHitStunned } from "../../Combat/Stun"
 import { Warn } from "../../Combat/Warn"
 import { Weaken } from "../../Combat/Weaken"
 import { OpenTeleportGoal } from "../../Movement/Movement"
@@ -153,7 +153,7 @@ export function SoulRip(Context: SkillContext) {
         task.wait(WARN_TIME)
         Lower()
         if(Context.Player.Parent == nil or Character.Parent == nil or IsDead(Character)) return
-        if(Target.Parent == nil or IsDead(Target)) return
+        if(Target.Parent == nil or IsDead(Target) or IsHitStunned(Character)) return
         -- Judged only as the warning ends (and one already in a cutscene is never taken)
         if(IsBlocking(Target) or IsInvulnerable(Target) or InCutscene(Target)) return
         PlayScene(Context.Player, Character, Target, Context.Phase)

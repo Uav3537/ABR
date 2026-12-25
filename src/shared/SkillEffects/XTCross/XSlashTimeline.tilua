@@ -21,7 +21,9 @@ import type { Key, PoseSpec, RewriteFrame, RewriteJoints } from "../XTFrisk/Rewr
 --   LegShot, ArmShot: a still each of a sword left in them, black between;
 --   Guard to RushEnd: arms up in a storm of cuts;
 --   Draw: silence, he is there behind the camera, sword drawn back; Cut1, Cut2: through them and back;
---   After: he has his back to them, the X on them; Burst: it bursts, they fall; Black to End: the black
+--   After: he has his back to them, the X on them; Burst: it bursts, they are thrown up and hang there;
+--   Chase: he has turned on them, low, the blade behind him; Lunge: in under them; Strike: swung up into
+--   them, held; Swing: gone through, all white by End, and the server sends them flying for real
 
 export const WARN_TIME = 2
 
@@ -51,8 +53,11 @@ export const XSlashTimes = {
     Cut2: 10.62,
     After: 10.76,
     Burst: 11.5,
-    Black: 12.8,
-    End: 13.1,
+    Chase: 12.1,
+    Lunge: 12.5,
+    Strike: 12.64,
+    Swing: 12.82,
+    End: 12.94,
 }
 const Times = XSlashTimes
 
@@ -62,6 +67,7 @@ export function RushAt(Index: number): number {
 }
 
 -- The user's: 135 in all, before the victim's Defense, not true damage. Only the last one can kill
+-- (2026-12-25: the last cut's 40 is the strike's now, the first one's 25 the two cuts')
 export type XSlashHit = { At: number, Deals: number, Last: boolean }
 function MakeHits(): XSlashHit[] {
     const Made: XSlashHit[] = [
@@ -71,8 +77,9 @@ function MakeHits(): XSlashHit[] {
         { At: Times.Volley, Deals: 10, Last: false },
     ]
     for(i = 1, RUSH_COUNT) Made:push({ At: RushAt(i), Deals: 3, Last: false })
-    Made:push({ At: Times.Cut1, Deals: 25, Last: false })
-    Made:push({ At: Times.Cut2, Deals: 40, Last: true })
+    Made:push({ At: Times.Cut1, Deals: 12, Last: false })
+    Made:push({ At: Times.Cut2, Deals: 13, Last: false })
+    Made:push({ At: Times.Strike, Deals: 40, Last: true })
     return Made
 }
 export const XSLASH_HITS = MakeHits()
@@ -94,6 +101,9 @@ const AWAY = Vector3.new(0, 400, 0)
 const DRAW_SPOT = Vector3.new(1.8, 0, 12)
 const PAST_SPOT = Vector3.new(-0.8, 0, -9)
 const END_SPOT = Vector3.new(3.8, 0, 7)
+-- Where he goes at them from last, and where he is as it lands: they are over him, before him
+const COIL_SPOT = Vector3.new(1.2, -0.9, 8.5)
+const STRIKE_SPOT = Vector3.new(0.5, 0.4, 3)
 
 -- Poses ----------------------------------------------------------------------------------------
 
@@ -115,6 +125,11 @@ const HANG = Pose({ RA: V(-8, 0, 16), LA: V(-4, 0, -8), RL: V(-4, 0, 5), LL: V(6
 const DRAWN = Pose({ RA: V(-58, 0, 34), LA: V(58, 0, -14), RL: V(-24, 0, 12), LL: V(48, 0, -10), H: V(20, 0, 0), K: 88, Hips: V(0, 0.55, 0) })
 const SWUNG = Pose({ RA: V(78, 0, 70), LA: V(-50, 0, -40), RL: V(-52, 0, 10), LL: V(66, 0, -8), H: V(10, 0, 0), K: 90, Hips: V(0, 0.6, 0) })
 const STOPPED = Pose({ RA: V(-30, 0, 22), LA: V(-34, 0, -34), RL: V(-46, 0, 14), LL: V(60, 0, -12), H: V(-16, 0, 0), K: 90, Hips: V(0, 0.7, 0) })
+-- Low, the blade trailed behind him; under them, swinging up; into them; and right through, over his head
+const COILED = Pose({ RA: V(-48, 0, 26), LA: V(62, 0, -20), RL: V(-34, 0, 14), LL: V(58, 0, -12), H: V(30, 0, 0), K: 90, Hips: V(0, 0.75, 0) })
+const SCOOP = Pose({ RA: V(-10, 0, 16), LA: V(30, 0, -40), RL: V(-48, 0, 10), LL: V(62, 0, -8), H: V(30, 0, 0), K: 90, Hips: V(0, 0.6, 0) })
+const RISING = Pose({ RA: V(98, 0, 2), LA: V(-40, 0, -46), RL: V(-34, 0, 10), LL: V(28, 0, -8), H: V(26, 0, 0), K: 80 })
+const RISEN = Pose({ RA: V(176, 0, -14), LA: V(-54, 0, -56), RL: V(-30, 0, 10), LL: V(12, 0, -8), H: V(32, 0, 0), K: 90 })
 
 -- Theirs
 const FLAIL = Pose({ RA: V(150, 0, 34), LA: V(130, 0, -40), RL: V(-24, 0, 14), LL: V(30, 0, -10), H: V(24, 0, 0) })
@@ -134,13 +149,15 @@ const ARM_HURT = Pose({ RA: V(58, 0, -38), LA: V(18, 0, -22), RL: V(-14, 0, 10),
 const COVER = Pose({ RA: V(118, 0, -34), LA: V(112, 0, 34), RL: V(-20, 0, 18), LL: V(24, 0, -18), H: V(-26, 0, 0), Hips: V(0, 0.35, 0) })
 const COVER_A = Pose({ RA: V(108, 0, -20), LA: V(122, 0, 30), RL: V(-24, 0, 20), LL: V(28, 0, -16), H: V(-20, 0, 12), Hips: V(0, 0.4, 0) })
 const COVER_B = Pose({ RA: V(124, 0, -30), LA: V(100, 0, 18), RL: V(-16, 0, 16), LL: V(20, 0, -20), H: V(-20, 0, -12), Hips: V(0, 0.4, 0) })
--- Arms fallen, hardly standing; the two cuts; blown open; and face down
+-- Arms fallen, hardly standing; the two cuts; blown open; hanging limp in
+-- the air; and folded over the blade from under, then thrown back off it
 const SPENT = Pose({ RA: V(12, 0, 10), LA: V(8, 0, -12), RL: V(-16, 0, 10), LL: V(20, 0, -10), H: V(-34, 0, 8), Hips: V(0, 0.2, 0) })
 const X_ONE = Pose({ RA: V(-40, 0, 96), LA: V(10, 0, -70), RL: V(4, 0, 16), LL: V(-20, 0, -12), H: V(30, 0, 16) })
 const X_TWO = Pose({ RA: V(-46, 0, 88), LA: V(-46, 0, -88), RL: V(12, 0, 14), LL: V(-12, 0, -14), H: V(46, 0, 0) })
 const BLOWN = Pose({ RA: V(-30, 0, 128), LA: V(-30, 0, -128), RL: V(-34, 0, 18), LL: V(-48, 0, -18), H: V(56, 0, 0) })
-const DROP = Pose({ RA: V(24, 0, 20), LA: V(10, 0, -24), RL: V(-84, 0, 6), LL: V(-80, 0, -6), H: V(-24, 0, 0) })
-const DOWN = Pose({ RA: V(150, 0, 30), LA: V(20, 0, -26), RL: V(-4, 0, 8), LL: V(4, 0, -12), H: V(6, 0, 30) })
+const LIMP = Pose({ RA: V(-22, 0, 58), LA: V(-30, 0, -50), RL: V(-12, 0, 12), LL: V(-34, 0, -10), H: V(34, 0, 14) })
+const FOLDED = Pose({ RA: V(52, 0, 34), LA: V(46, 0, -38), RL: V(46, 0, 12), LL: V(30, 0, -14), H: V(-34, 0, 0) })
+const LAUNCHED = Pose({ RA: V(30, 0, 70), LA: V(22, 0, -76), RL: V(24, 0, 16), LL: V(6, 0, -16), H: V(54, 0, 0) })
 
 -- Moves ----------------------------------------------------------------------------------------
 
@@ -168,7 +185,16 @@ const CASTER: Key[] = [
     -- His slide dying out, held low; then up, the blade let down, as it bursts behind him
     { T: Times.Burst - 0.35, At: END_SPOT + V(0, -0.8, 0), Turn: V(-20, 200, 0), Pose: STOPPED, Ease: "Out" },
     { T: Times.Burst - 0.02, At: END_SPOT, Turn: V(-2, 188, 0), Pose: HANG, Ease: "Smooth" },
-    { T: Times.End, At: END_SPOT, Turn: V(0, 186, 0), Pose: HANG, Ease: "Linear" },
+    { T: Times.Chase - 0.01, At: END_SPOT, Turn: V(0, 186, 0), Pose: HANG, Ease: "Linear" },
+    -- Turned round and down into it, held, gone in under them, up into them, held there, through
+    { T: Times.Chase, At: COIL_SPOT + V(0, 0.4, -0.6), Turn: V(-8, 330, 0), Pose: HANG, Ease: "Linear" },
+    { T: Times.Chase + 0.2, At: COIL_SPOT, Turn: V(-24, 334, 0), Pose: COILED, Ease: "Out" },
+    { T: Times.Lunge, At: COIL_SPOT + V(0, -0.1, 0.4), Turn: V(-28, 330, 0), Pose: COILED, Ease: "Linear" },
+    { T: Times.Strike - 0.05, At: STRIKE_SPOT + V(0, -1.3, 1), Turn: V(-24, 350, 0), Pose: SCOOP, Ease: "In" },
+    { T: Times.Strike, At: STRIKE_SPOT, Turn: V(-4, 362, 0), Pose: RISING, Ease: "Linear" },
+    { T: Times.Swing, At: STRIKE_SPOT + V(0, 0.15, -0.1), Turn: V(-2, 363, 0), Pose: RISING, Ease: "Linear" },
+    { T: Times.Swing + 0.08, At: STRIKE_SPOT + V(0, 1.6, -0.6), Turn: V(14, 372, 0), Pose: RISEN, Ease: "Out" },
+    { T: Times.End, At: STRIKE_SPOT + V(0, 1.8, -0.7), Turn: V(16, 374, 0), Pose: RISEN, Ease: "Linear" },
 ]
 
 const FACE = 180
@@ -221,13 +247,13 @@ function MakeTarget(): Key[] {
     Keys:push({ T: Times.Cut2 - 0.005, At: V(-0.1, 0, -0.2), Turn: V(6, FACE + 4, 5), Pose: X_ONE, Ease: "Linear" })
     Keys:push({ T: Times.Cut2 + 0.04, At: V(0, 0.1, 0.1), Turn: V(12, FACE, 0), Pose: X_TWO, Ease: "Out" })
     Keys:push({ T: Times.Burst, At: V(0, 0.1, 0.1), Turn: V(15, FACE, 0), Pose: X_TWO, Ease: "Linear" })
-    -- Blown up off their feet, hanging there, down on their knees, then on their face
-    Keys:push({ T: Times.Burst + 0.12, At: V(0, 1.5, -0.6), Turn: V(26, FACE, 0), Pose: BLOWN, Ease: "Out" })
-    Keys:push({ T: Times.Burst + 0.28, At: V(0, 1.6, -0.7), Turn: V(20, FACE, 0), Pose: BLOWN, Ease: "Linear" })
-    Keys:push({ T: Times.Burst + 0.5, At: V(0, -1.6, -0.6), Turn: V(-8, FACE, 0), Pose: DROP, Ease: "In" })
-    Keys:push({ T: Times.Burst + 0.62, At: V(0, -1.65, -0.6), Turn: V(-14, FACE, 2), Pose: DROP, Ease: "Linear" })
-    Keys:push({ T: Times.Burst + 0.84, At: V(0, -2.45, 0.6), Turn: V(-88, FACE, 6), Pose: DOWN, Ease: "In" })
-    Keys:push({ T: Times.End, At: V(0, -2.45, 0.6), Turn: V(-88, FACE, 6), Pose: DOWN, Ease: "Linear" })
+    -- Blown up off their feet, hanging there, coming down onto what comes up at them; folded over it, and off
+    Keys:push({ T: Times.Burst + 0.14, At: V(0, 2.4, -0.5), Turn: V(26, FACE, 0), Pose: BLOWN, Ease: "Out" })
+    Keys:push({ T: Times.Chase, At: V(0, 3, -0.6), Turn: V(30, FACE - 6, 4), Pose: LIMP, Ease: "Out" })
+    Keys:push({ T: Times.Strike - 0.005, At: V(0, 2.3, -0.6), Turn: V(22, FACE - 10, 6), Pose: LIMP, Ease: "Smooth" })
+    Keys:push({ T: Times.Strike + 0.03, At: V(0, 2.7, -0.9), Turn: V(-22, FACE, 0), Pose: FOLDED, Ease: "Out" })
+    Keys:push({ T: Times.Swing, At: V(0, 2.9, -1), Turn: V(-26, FACE, 0), Pose: FOLDED, Ease: "Linear" })
+    Keys:push({ T: Times.End, At: V(0, 7.5, -10), Turn: V(48, FACE, 8), Pose: LAUNCHED, Ease: "Linear" })
     return Keys
 }
 const TARGET = MakeTarget()

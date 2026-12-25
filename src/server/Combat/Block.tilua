@@ -13,7 +13,7 @@ import { DismissHands } from "../Skills/GTGaster/Hands"
 import { Flat } from "../../shared/Common/Math"
 
 -- Who is blocking, on the server alone: a player's character while its block key is down
--- (server/Handler's Input), never a dummy. Every hit asks here first (server/Combat/Damage): a
+-- (server/Handler's Input), or a dummy that always does (server/BlockingDummy). Every hit asks here first (server/Combat/Damage): a
 -- blocking victim takes none of it. A BreakBlock hit, or one blocked with nothing left to pay
 -- for it, breaks the block instead, which still takes none of the hit. The first swing's hit
 -- (Melee) within PERFECT_WINDOW of the block going up is perfectly blocked, a finisher's too:
@@ -26,17 +26,20 @@ const Players = game:GetService("Players")
 -- character as the original does (its Block animation brings it up), its root jointed to the
 -- character's. The push, stun and perfect window are shared/Knockback/Guard's
 
--- What the blocker's owner (server/Handler) does when a hit is blocked: what it costs is
--- paid, and false when that leaves nothing, which breaks the block. OnBreak, once the block is
+-- What the blocker's owner (server/Handler) does when a hit is blocked: Cost, the Mana it takes
+-- (NextBlockCost), is paid, and false when that leaves nothing, which breaks the block. OnBreak, once the block is
 -- broken: the block is already over by then.
 -- Unbreakable (a skill's block, Asgore's SpearBlock): every hit is blocked as a plain one, a
 -- BreakBlock hit and one that goes past other blocks too (BlockUnbreakable), and its owner pays
 -- nothing for it (server/Handler). It has no perfect window, no
 -- flash going up and no shield: the skill shows its own
+-- Perfect (a dummy's block, always up): in place of the perfect window, every Melee hit is perfectly
+-- blocked, or none is. No flash going up nor shield either
 export type Guard = {
-    OnBlock: () => boolean,
+    OnBlock: (Cost: number) => boolean,
     OnBreak: () => void,
     Unbreakable?: boolean,
+    Perfect?: "Always" | "Never",
 }
 
 -- A block up: who to tell, when it went up (os.clock()), and whether a hit has been perfectly
@@ -49,6 +52,26 @@ type Raised = {
 
 -- Each goes once its character is destroyed (InstanceMap)
 const Blocking: { [Model]: Raised } = InstanceMap()
+
+-- Mana a blocked hit takes: BLOCK_MANA, but one within BLOCK_CHAIN_TIME of the last paid one takes
+-- (that one's cost - BLOCK_MANA_STEP) / 2, never under MIN_BLOCK_MANA: 5, 2.25, 0.875, 0.3, 0.3...
+const BLOCK_MANA = 5
+const BLOCK_CHAIN_TIME = 0.5
+const BLOCK_MANA_STEP = 0.5
+const MIN_BLOCK_MANA = 0.3
+
+-- By character, not by Raised: letting go and blocking again does not start the cost over
+const LastPaid: { [Model]: { At: number, Cost: number } } = InstanceMap()
+
+function NextBlockCost(Victim: Model): number {
+    const Now = os.clock()
+    const Last = LastPaid[Victim]
+    const Cost = Last and Now - Last.At <= BLOCK_CHAIN_TIME
+        ? math.max(MIN_BLOCK_MANA, (Last.Cost - BLOCK_MANA_STEP) / 2)
+        : BLOCK_MANA
+    LastPaid[Victim] = { At: Now, Cost: Cost }
+    return Cost
+}
 
 -- The class's shield template, if it has one
 function GetShieldTemplate(Character: Model): Model | nil {
@@ -117,7 +140,7 @@ export function SetBlocking(Character: Model, Active: Guard | nil) {
         return
     }
     Blocking[Character] = { Guard: Active, StartedAt: os.clock(), PerfectUsed: false }
-    if(Active.Unbreakable) return
+    if(Active.Unbreakable or Active.Perfect ~= nil) return
     FireAll("BlockStart", Character.Name)
     ShowShield(Character)
 }
@@ -190,10 +213,18 @@ export type GuardResult = "Open" | "Blocked" | "Broken" | "Perfect"
 export function BlockUnbreakable(Victim: Model): boolean {
     const Raised = Blocking[Victim]
     if(not Raised or not Raised.Guard.Unbreakable) return false
-    Raised.Guard.OnBlock()
+    Raised.Guard.OnBlock(0)
     PlayGuardEffect(Victim, "Block")
     FireAll("DamageNumber", Victim.Name, 0, "Blocked")
     return true
+}
+
+-- Whether a swing's hit on this block now is perfectly blocked
+function IsPerfect(Raised: Raised): boolean {
+    const Active = Raised.Guard
+    if(Active.Unbreakable) return false
+    if(Active.Perfect ~= nil) return Active.Perfect == "Always"
+    return not Raised.PerfectUsed and os.clock() - Raised.StartedAt <= PERFECT_WINDOW
 }
 
 -- A hit with Info from Attacker meets Victim's block, if it has one. Perfect, see above.
@@ -205,7 +236,7 @@ export function CheckGuard(Attacker: Model, Victim: Model, Info: DamageInfo): Gu
     const Active = Raised.Guard
     -- Perfect: costs nothing, and the attacker is the one pushed back and stunned. The block
     -- stays up. As the original, the blocker shows the BlockBreak effect, heard as PerfectBlock
-    if(Info.Melee and not Active.Unbreakable and not Raised.PerfectUsed and os.clock() - Raised.StartedAt <= PERFECT_WINDOW) {
+    if(Info.Melee and IsPerfect(Raised)) {
         Raised.PerfectUsed = true
         PlayGuardEffect(Victim, "Perfect")
         PushBack(Victim, Attacker, PERFECT_PUSH, PERFECT_PUSH_TIME)
@@ -215,11 +246,11 @@ export function CheckGuard(Attacker: Model, Victim: Model, Info: DamageInfo): Gu
         return "Perfect"
     }
     if(Active.Unbreakable) {
-        Active.OnBlock()
+        Active.OnBlock(0)
         PlayGuardEffect(Victim, "Block")
         return "Blocked"
     }
-    if(not Info.BreakBlock and (Info.FreeBlock or Active.OnBlock())) {
+    if(not Info.BreakBlock and (Info.FreeBlock or Active.OnBlock(NextBlockCost(Victim)))) {
         PlayGuardEffect(Victim, "Block")
         return "Blocked"
     }

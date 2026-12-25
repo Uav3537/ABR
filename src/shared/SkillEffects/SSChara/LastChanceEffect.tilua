@@ -1,0 +1,348 @@
+import { LastChanceTimes as Times } from "./LastChanceTimeline"
+import { Ring, Sparks, Sphere } from "../XTFrisk/RewriteEffect"
+import { CloseScreen, FlashScreen, OpenScreen, SetCutsceneMusic, TakeCamera } from "../../Effects/Cutscene"
+import type { CutsceneScreen } from "../../Effects/Cutscene"
+import { ShakeNear, Tween } from "../../Effects/EffectParts"
+import { SayOver } from "../../Effects/Speech"
+import { AssetModels, FindClassAsset } from "../../Common/AssetFolders"
+import { EffectsFolder, MapParams } from "../../Common/Folders"
+import { Clamp01, EaseOut, Lerp, Smooth } from "../../Common/Math"
+import { PlaySound } from "../../Common/Sound"
+
+-- SSChara's change into phase 3 as her health runs out, as each client sees it. Her animation (played by
+-- the server: server/Skills/SSChara/LastChance), her words and how they are typed, her soul, her eyes, the sounds
+-- and all the times are the original's, seen live (observed/SSChara/Phase3), which has no camera of its own.
+-- The camera, the colours of the world and what bursts at the knife are ABR's.
+--   Everyone: the soul out before her and back in, her eyes lighting up.
+--   Her own player alone: the bars with her words, the camera, and phase 3's theme from where it starts in the
+--   original, going on into the phase. Everyone else gets her words over her head.
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const SoundService = game:GetService("SoundService")
+const TweenService = game:GetService("TweenService")
+const Lighting = game:GetService("Lighting")
+const Debris = game:GetService("Debris")
+
+const V = Vector3.new
+const CAMERA_BIND = "SSCharaLastChanceCamera"
+const PHASE = 3
+const RED = Color3.fromRGB(255, 0, 0)
+const WHITE = Color3.new(1, 1, 1)
+-- The lengths here are those of her at this scale (her own Size)
+const OWN_SCALE = 0.85
+-- A moment this late (a client that came in late) is not played
+const LATE = 0.5
+
+-- Her words. A character each TYPE_TIME, stopping STOP_TIME more after a full stop
+const TYPE_TIME = 0.05
+const STOP_TIME = 0.36
+const LINES: { Text: string, At: number, Until: number }[] = [
+    { Text: "Huff.. Puff", At: 1.2, Until: 2.85 },
+    { Text: "I can't let you get away.", At: 2.9, Until: 4.88 },
+    { Text: "This isn't over.", At: 4.93, Until: 7.2 },
+    { Text: "Last.. CHANCE.", At: 7.57, Until: Times.End },
+]
+
+-- How many characters of Text are typed Since seconds in
+function TypedOf(Text: string, Since: number): number {
+    let Due = 0
+    for(i = 1, Text.length) {
+        if(Since < Due) return i - 1
+        Due += TYPE_TIME + (Text:sub(i, i) == "." ? STOP_TIME : 0)
+    }
+    return Text.length
+}
+
+-- The soul's middle from her root, out and as it goes back in
+const SOUL_OUT = CFrame.new(-0.12, -0.04, -2.07)
+const SOUL_IN = CFrame.new(0, -0.29, -0.14)
+
+function MakeSoul(At: CFrame, Size: number): { Soul: Model, Middle: BasePart } | nil {
+    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild("Soul")
+    if(not Template or not Template:IsA("Model")) return nil
+    const Soul = Template:Clone()
+    const Middle = Soul:FindFirstChild("Union")
+    if(not Middle or not Middle:IsA("BasePart")) return nil
+    Soul:ScaleTo(Soul:GetScale() * Size)
+    -- Moved by its middle alone, whose welds bring the rest
+    for(const [_, Item] of ipairs(Soul:GetDescendants())) {
+        if(not Item:IsA("BasePart")) continue
+        Item.Anchored = Item == Middle
+        Item.CanCollide = false
+        Item.CanQuery = false
+        Item.CanTouch = false
+        Item.Massless = true
+    }
+    Middle.CFrame = At
+    Soul.Parent = EffectsFolder
+    return { Soul: Soul, Middle: Middle }
+}
+
+const WARM_SIZE = 0.05
+
+function WarmSoul(Character: Model): Model | nil {
+    const Torso = Character:FindFirstChild("Torso")
+    if(not Torso or not Torso:IsA("BasePart")) return nil
+    const Made = MakeSoul(Torso.CFrame, WARM_SIZE)
+    if(not Made) return nil
+    for(const [_, Item] of ipairs(Made.Soul:GetDescendants())) {
+        if(Item:IsA("ParticleEmitter")) Item.Enabled = false
+    }
+    const Weld = Instance.new("WeldConstraint")
+    Weld.Part0 = Torso
+    Weld.Part1 = Made.Middle
+    Weld.Parent = Made.Middle
+    Made.Middle.Anchored = false
+    return Made.Soul
+}
+
+-- The camera -------------------------------------------------------------------------------------
+
+-- One shot: from At on, where it stands (From) and what it looks at (Look), eased to the second of each over the
+-- shot, both from her root as the change started (she faces -Z). On: Look is from the middle of that part of her
+-- instead, wherever her animation has it, and with Beside so is From. Hard: comes in fast, then hangs
+type Shot = { At: number, From: Vector3, To: Vector3, Look: Vector3, LookTo: Vector3, On?: string, Beside?: boolean, Hard?: boolean, Fov: number, FovTo: number }
+const SHOTS: Shot[] = [
+    -- The new wound, and her reeling back from it
+    { At: 0, From: V(1.5, 0.1, -3), To: V(2.6, -0.5, -5.6), Look: V(0, 0, 0), LookTo: V(0, 0.1, 0), On: "Torso", Hard: true, Fov: 42, FovTo: 52 },
+    -- Her face, out of breath, until she doubles over
+    { At: 1.12, From: V(-1.5, 0.7, -2.5), To: V(-1.2, 0.5, -2.3), Look: V(0, -0.15, 0), LookTo: V(0, -0.1, 0), On: "Head", Fov: 46, FovTo: 40 },
+    -- Bent double, up at her from the ground
+    { At: 2.8, From: V(1, -2.1, -4), To: V(0.7, -1.9, -3), Look: V(0, -0.2, 0), LookTo: V(0, 0, 0), On: "Head", Fov: 50, FovTo: 40 },
+    -- From her knife's side: she straightens up
+    { At: 4.85, From: V(-6, -1.4, -2.6), To: V(-4.8, -0.5, -3.4), Look: V(0, -0.8, 0), LookTo: V(0, 0.1, 0), Fov: 50, FovTo: 44 },
+    -- Her face again, level now
+    { At: 6.45, From: V(0.5, 0.1, -3.2), To: V(0.35, 0.05, -2.5), Look: V(0, 0, 0), LookTo: V(0, 0, 0), On: "Head", Beside: true, Fov: 44, FovTo: 36 },
+    -- Her soul, she behind it
+    { At: Times.Heart - 0.04, From: V(1.9, 0.5, -5.6), To: V(1.3, 0.2, -4.7), Look: V(-0.1, 0.1, -1.6), LookTo: V(-0.1, 0, -1.9), Fov: 50, FovTo: 38 },
+    -- The knife brought up, her feet set
+    { At: Times.Now, From: V(2.8, -1.1, -4.8), To: V(3.6, -1.5, -7), Look: V(-0.2, 0, -1.2), LookTo: V(-0.1, -0.1, -0.8), Hard: true, Fov: 74, FovTo: 56 },
+    -- Her eyes
+    { At: Times.Eyes - 0.3, From: V(0.35, 0.15, -2.3), To: V(0.1, 0.2, -1.7), Look: V(0, 0.15, 0), LookTo: V(0, 0.18, 0), On: "Head", Beside: true, Hard: true, Fov: 44, FovTo: 32 },
+]
+-- The knife jolts the field of view this much, settling over this
+const PUNCH = 9
+const PUNCH_TIME = 0.35
+
+function ShotAt(Time: number): { Shot: Shot, Share: number } {
+    let Index = 1
+    for(const [i, Each] of SHOTS:entries()) {
+        if(Time >= Each.At) Index = i
+    }
+    const Now = SHOTS[Index]
+    const Until = Index < SHOTS.length ? SHOTS[Index + 1].At : Times.End
+    const Raw = Clamp01((Time - Now.At) / (Until - Now.At))
+    return { Shot: Now, Share: Now.Hard ? EaseOut(Raw) : Smooth(Raw) }
+}
+
+-- The theme ---------------------------------------------------------------------------------------
+
+-- How long the phase's own theme is waited for once the change is over
+const HAND_OVER_WAIT = 5
+
+-- The change over, the phase starts the same theme from its beginning (client/Controller): it is put where
+-- Music has got to, and Music goes
+function HandOver(Music: Sound) {
+    const PlayerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    const Until = os.clock() + HAND_OVER_WAIT
+    while(PlayerGui and os.clock() < Until) {
+        for(const [_, Item] of ipairs(PlayerGui:GetDescendants())) {
+            if(not Item:IsA("Sound") or not Item.IsPlaying or Item.SoundId ~= Music.SoundId) continue
+            Item.TimePosition = Music.TimePosition
+            Music:Destroy()
+            return
+        }
+        RunService.Heartbeat:Wait()
+    }
+    Music:Destroy()
+}
+
+-- The change --------------------------------------------------------------------------------------
+
+-- What ends each one playing, by its character
+const Playing: { [Model]: () => void } = {}
+
+-- Plays it on Character from StartedAt (the server's time)
+export function PlayLastChance(Character: Model, StartedAt: number, Color: Color3, ChatSound: Sound, Theme: Sound) {
+    Playing[Character]?.()
+    const Found = Character:FindFirstChild("HumanoidRootPart")
+    if(not Found or not Found:IsA("BasePart")) return
+    const Root = Found
+    const Start = Root.CFrame
+    const Size = Character:GetScale() / OWN_SCALE
+    const Viewer = Character == Players.LocalPlayer.Character
+    const Now = () => workspace:GetServerTimeNow() - StartedAt
+    const Place = (Offset: CFrame) => Start * CFrame.new(Offset.Position * Size) * Offset.Rotation
+
+    let Ended = false
+    let Screen: CutsceneScreen | nil = nil
+    let ReleaseCamera: (() => void) | nil = nil
+    let Step: RBXScriptConnection | nil = nil
+    let Soul: Model | nil = nil
+    let Middle: BasePart | nil = nil
+    let Warm: Model | nil = nil
+    let Music: Sound | nil = nil
+    let Grade: ColorCorrectionEffect | nil = nil
+    -- Every name tag and the like, hers and the others' behind her, over the camera's close shots
+    const Hidden: BillboardGui[] = []
+
+    const Finish = () => {
+        if(Ended) return
+        Ended = true
+        if(Playing[Character] == Finish) Playing[Character] = nil
+        -- The camera back first, so nothing failing after can keep it
+        ReleaseCamera?.()
+        for(const Gui of Hidden) Gui.Enabled = true
+        Step?:Disconnect()
+        CloseScreen(Screen)
+        Soul?:Destroy()
+        Warm?:Destroy()
+        Grade?:Destroy()
+        if(Music) task.spawn(HandOver, Music)
+    }
+    Playing[Character] = Finish
+    task.delay(math.max(Times.End - Now(), 0), Finish)
+
+    const At = (Time: number, Do: () => void) => {
+        if(Now() > Time + LATE) return
+        task.delay(math.max(Time - Now(), 0), () => {
+            if(not Ended and Character.Parent ~= nil) Do()
+        })
+    }
+    const Hear = (Name: string) => {
+        const Sound = FindClassAsset("Sounds", "SSChara", PHASE, Name)
+        if(Sound and Sound:IsA("Sound")) PlaySound(Sound, Root)
+    }
+
+    -- A union drawn for the first time shows some 0.4 s late, most of the time the soul has to itself, and
+    -- PreloadAsync does not help: a tiny one is in her chest from the start
+    Warm = WarmSoul(Character)
+    At(Times.Heart, () => {
+        const Made = MakeSoul(Place(SOUL_IN), Size)
+        if(not Made) return
+        Soul = Made.Soul
+        Middle = Made.Middle
+        const Light = Instance.new("PointLight")
+        Light.Color = RED
+        Light.Brightness = 2
+        Light.Range = 8
+        Light.Parent = Made.Middle
+        TweenService:Create(Made.Middle, TweenInfo.new(Times.HeartOut, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { CFrame: Place(SOUL_OUT) }):Play()
+    })
+    At(Times.Now, () => {
+        const Spot = Place(SOUL_OUT).Position
+        Ring(Spot, Start.LookVector, 0.6, 7 * Size, 0.15, 0.35, RED, 0.4)
+        Sparks(Spot, Start.LookVector, 14, RED, 0.45)
+        Sphere(Spot, 0.4, 2.2 * Size, 0.2, WHITE, 0.6)
+        ShakeNear(Spot, 40, 4, 14, 0.02, 0.35, V(0.12, 0.15, 0.12), V(0.4, 0.4, 0.8))
+    })
+    At(Times.Eyes, () => {
+        Hear("LastChanceBling")
+        const Head = Character:FindFirstChild("Head")
+        for(const Name of ["EyeGlow1", "EyeGlow2"]) {
+            const Glow = Head?:FindFirstChild(Name)?:FindFirstChild("Glow")
+            if(Glow and Glow:IsA("ParticleEmitter")) Glow.Enabled = true
+        }
+    })
+    At(Times.Snap, () => Hear("LastChanceSnap"))
+    At(Times.HeartBack, () => {
+        if(Middle) TweenService:Create(Middle, TweenInfo.new(Times.HeartIn, Enum.EasingStyle.Back, Enum.EasingDirection.In), { CFrame: Place(SOUL_IN), Transparency: 1 }):Play()
+    })
+
+    if(not Viewer) {
+        for(const Line of LINES) At(Line.At, () => SayOver(Character, Line.Text, Color, ChatSound))
+        return
+    }
+
+    for(const [_, Gui] of ipairs((workspace:FindFirstChild("Entities") ?? Character):GetDescendants())) {
+        if(not Gui:IsA("BillboardGui") or not Gui.Enabled) continue
+        Gui.Enabled = false
+        Hidden:push(Gui)
+    }
+
+    const Camera = workspace.CurrentCamera
+    const Params = MapParams()
+    ReleaseCamera = TakeCamera(CAMERA_BIND, () => {
+        const Time = Now()
+        const { Shot, Share } = ShotAt(Time)
+        const Part = Shot.On ? Character:FindFirstChild(Shot.On) : nil
+        const Focus = Part and Part:IsA("BasePart") ? Part.Position : Start.Position
+        const Look = Focus + Start:VectorToWorldSpace(Shot.Look:Lerp(Shot.LookTo, Share) * Size)
+        let Eye = (Shot.Beside ? Focus : Start.Position) + Start:VectorToWorldSpace(Shot.From:Lerp(Shot.To, Share) * Size)
+        -- Never through a wall or the floor
+        const Way = Eye - Look
+        const Hit = workspace:Raycast(Look, Way, Params)
+        if(Hit) Eye = Look + Way.Unit * math.max(Hit.Distance - 0.3, 1)
+        let Fov = Lerp(Shot.Fov, Shot.FovTo, Share)
+        const Since = (Time - Times.Now) / PUNCH_TIME
+        if(Since >= 0 and Since < 1) Fov -= PUNCH * (1 - EaseOut(Since))
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = CFrame.lookAt(Eye, Look)
+        Camera.FieldOfView = Fov
+    })
+
+    const Colors = Instance.new("ColorCorrectionEffect")
+    Colors.Name = "SSCharaLastChance"
+    Colors.Parent = Lighting
+    Grade = Colors
+    -- The world drains as she gives out, and comes back with the knife. Not further at her soul, whose red goes too
+    Tween(Colors, 2.4, { Saturation: -0.35, Contrast: 0.08 })
+    At(Times.Heart, () => Tween(Colors, 0.3, { Saturation: -0.3, Contrast: 0.25, Brightness: 0 }))
+    At(Times.Now, () => {
+        Colors.TintColor = Color3.fromRGB(255, 150, 150)
+        Tween(Colors, 0.9, { Saturation: 0, Contrast: 0.12, Brightness: 0, TintColor: Color3.fromRGB(255, 225, 225) })
+        FlashScreen(Screen, RED, 0.45, 0.35)
+    })
+    At(Times.Eyes, () => FlashScreen(Screen, RED, 0.7, 0.35))
+    At(Times.Theme, () => {
+        const Made = Theme:Clone()
+        Made.Parent = SoundService
+        Made:Play()
+        Made.TimePosition = math.max(Now() - Times.Theme, 0)
+        SetCutsceneMusic(Made)
+        Music = Made
+    })
+
+    Screen = OpenScreen(false)
+    -- OpenScreen can yield: skipped meanwhile
+    if(Ended) {
+        CloseScreen(Screen)
+        return
+    }
+    FlashScreen(Screen, RED, 0.25, 0.5)
+    const Subtitle = Screen?.Subtitle
+    if(not Subtitle) return
+    Subtitle.TextColor3 = Color
+    Subtitle.MaxVisibleGraphemes = 0
+    let Saying = 0
+    let Shown = 0
+    Step = RunService.RenderStepped:Connect(() => {
+        const Time = Now()
+        for(const [i, Line] of LINES:entries()) {
+            if(Time < Line.At or Time >= Line.Until) continue
+            if(Saying ~= i) {
+                Saying = i
+                Shown = 0
+                Subtitle.MaxVisibleGraphemes = 0
+                Subtitle.Text = Line.Text
+            }
+            const Typed = TypedOf(Line.Text, Time - Line.At)
+            if(Typed <= Shown) return
+            Shown = Typed
+            Subtitle.MaxVisibleGraphemes = Typed
+            if(Line.Text:sub(Typed, Typed) == " ") return
+            const Blip = ChatSound:Clone()
+            Blip.Parent = SoundService
+            Blip:Play()
+            Debris:AddItem(Blip, 1)
+            return
+        }
+        if(Subtitle.Text ~= "") Subtitle.Text = ""
+    })
+}
+
+-- Skipped (server/Core/Cutscene): it ends at once
+export function StopLastChance(Character: Model) {
+    Playing[Character]?.()
+}

@@ -5,8 +5,8 @@ import type { Key, PoseSpec, RewriteFrame, RewriteJoints } from "../XTFrisk/Rewr
 -- X-Event's Ult (Normal page's third skill, ABR's own, the user's, 2026-12-23, after reference/
 -- Cross_Phase1_Ult.mp4), shared by the server (server/Skills/XTCross/Ult), which moves, holds and hits,
 -- and every client (UltEffect), which shows it. Two clocks:
---   the cast (XTCrossUltCast), from the press: he brings the greatsword out, then dashes, posed on his
---   own character;
+--   the cast (XTCrossUltCast), from the press: he brings the greatsword out and waits, it held back at his
+--   side as before a drawing cut, for a swing to catch, posed on his own character;
 --   the cutscene (XTCrossUltTimes), from catching one: shown with R6 copies of the two (server/Core/
 --   StandIn's SnapshotStandIn), posed joint by joint as XTFrisk's Rewrite's.
 -- Places are in studs at scale 1 from the ground under him as he caught them (Origin), facing them:
@@ -15,20 +15,25 @@ import type { Key, PoseSpec, RewriteFrame, RewriteJoints } from "../XTFrisk/Rewr
 export const XTCrossUltCast = {
     -- The red knives come out round his hand one by one from Knives to Ring, glitch, go dark at Dark, close
     -- in from Close, and the greatsword is in his hand at Sword, red until Real
-    Knives: 0.06,
-    Ring: 0.4,
-    Dark: 0.52,
-    Close: 0.6,
-    Sword: 0.7,
-    Real: 0.8,
-    -- He dashes
-    Dash: 0.9,
+    Knives: 0.02,
+    Ring: 0.14,
+    Dark: 0.19,
+    Close: 0.23,
+    Sword: 0.3,
+    Real: 0.4,
+    -- A swing is caught from the press until Window; caught none, he lets the stance go, stunned until End.
+    -- Both the user's
+    Window: 2,
+    End: 2.5,
 }
 
 export const XTCrossUltTimes = {
-    -- His face, close, his eyes lighting at Glint; then the one he comes for, alone, from Facing
-    Glint: 0.22,
-    Facing: 0.75,
+    -- Their swing stops dead at Stopped, just short of him; his face, close, from Close, his eyes lighting at
+    -- Glint; then the two of them, still so, from Facing
+    Stopped: 0.14,
+    Close: 0.45,
+    Glint: 0.58,
+    Facing: 1,
     -- Straight through them in one dash from Dash to Passed, in their body at Through. Nothing, for a moment; then the cut opens on them at Slash
     Dash: 1.2,
     Through: 1.29,
@@ -75,6 +80,8 @@ const Times = XTCrossUltTimes
 export const ROOM = 13
 -- Where they stand, where they come down once cut, and where he sits
 const TARGET_Z = -4.6
+-- Where their swing is stopped, their fist just short of him
+const STOPPED_Z = -3.2
 export const FALLEN = Vector3.new(0, 0, -5.6)
 export const SEAT = Vector3.new(0, 0, -9.6)
 -- Where their copy lies meanwhile: aside of FALLEN, or it is seen behind the greatsword he sits on
@@ -100,13 +107,24 @@ function Pose(Spec: PoseSpec): RewriteJoints {
     return Made
 }
 
+-- A joint's turn, about its axes in the order Drive takes them (a root's is TurnOf's, another order)
+function JointTurn(Turn: Vector3): CFrame {
+    return CFrame.Angles(math.rad(Turn.X), math.rad(Turn.Y), math.rad(Turn.Z))
+}
+
+-- The greatsword's turn that has it point along Way, its back up, both as his body has them, with his arm
+-- turned Arm
+function BladeTurn(Arm: Vector3, Way: Vector3): Vector3 {
+    const [X, Y, Z] = (JointTurn(Arm):Inverse() * CFrame.lookAt(Vector3.zero, Way)):ToEulerAnglesXYZ()
+    return V(math.deg(X), math.deg(Y), math.deg(Z))
+}
+
 const STAND = Pose({ RA: V(-6, 0, 8), LA: V(-6, 0, -8), RL: V(0, 0, 4), LL: V(0, 0, -4), H: V(-6, 0, 0), K: 40 })
-const SUMMON = Pose({ RA: V(22, 0, 78), LA: V(-8, 0, -12), RL: V(4, 0, 8), LL: V(-4, 0, -8), H: V(-12, 0, 0) })
--- Its flat to the front as it comes
-SUMMON.Main = { Turn: V(-90, 0, 90), Move: Vector3.zero }
-const DRAWN = Pose({ RA: V(-62, 0, 22), LA: V(62, 0, -12), RL: V(-34, 0, 8), LL: V(62, 0, -6), H: V(26, 0, 0), K: 80 })
--- Stretched out flat behind the blade
-const LUNGE = Pose({ RA: V(158, 0, -6), LA: V(-22, 0, -22), RL: V(-22, 0, 6), LL: V(18, 0, -4), H: V(52, 0, 0), K: 92 })
+-- Before a drawing cut: low, turned to his left, his right arm across him to the grip at his left hip, the
+-- blade back past it, his face still to them
+const SHEATHED_ARM = V(42, 0, -58)
+const SHEATHED = Pose({ RA: SHEATHED_ARM, LA: V(24, 0, 10), RL: V(40, 0, 6), LL: V(-38, 0, -8), H: V(10, -28, 0), Hips: V(0, 0.3, 0) })
+SHEATHED.Main = { Turn: BladeTurn(SHEATHED_ARM, V(-0.6, -0.12, 0.78)), Move: Vector3.zero }
 -- Past them, slid to a stop down low, the blade held out from the cut
 const PASSED = Pose({ RA: V(30, 0, 98), LA: V(-70, 0, -46), RL: V(-52, 0, 14), LL: V(88, 0, -12), H: V(-12, 0, 0), K: 90, Hips: V(0, 0.3, 0) })
 const RISEN = Pose({ RA: V(-12, 0, 40), LA: V(-14, 0, -18), RL: V(-8, 0, 7), LL: V(12, 0, -7), H: V(4, 0, 0), K: 70 })
@@ -124,9 +142,10 @@ const PLANTED = Pose({ RA: V(-27, 0, 6), LA: V(34, 0, -40), RL: V(-18, 0, 14), L
 const SITTING = Pose({ RA: V(-14, 0, 5), LA: V(38, 0, -24), RL: V(20, 0, 12), LL: V(56, 0, -6), H: V(-4, 0, 0) })
 const SEATED = Pose({ RA: V(-3, 0, 5), LA: V(56, 0, -6), RL: V(41, 0, 8), LL: V(72, 0, -3), H: V(2, 0, -8) })
 
--- Theirs: on guard; frozen as he goes by; opened by the cut; staggering; flat on the ground; thrown up;
--- bent back round the cut
-const GUARD = Pose({ RA: V(52, 0, 26), LA: V(64, 0, -22), RL: V(-14, 0, 12), LL: V(20, 0, -12), H: V(-6, 0, 0) })
+-- Theirs: a punch drawn back, and thrown; frozen as he goes by; opened by the cut; staggering; flat on the
+-- ground; thrown up; bent back round the cut
+const COCKED = Pose({ RA: V(-50, 0, 32), LA: V(48, 0, -20), RL: V(-22, 0, 10), LL: V(28, 0, -8), H: V(4, 0, 0) })
+const PUNCHING = Pose({ RA: V(102, 0, -8), LA: V(-52, 0, -24), RL: V(-36, 0, 8), LL: V(44, 0, -8), H: V(12, 0, 0) })
 const FROZEN = Pose({ RA: V(30, 0, 48), LA: V(22, 0, -50), RL: V(-20, 0, 14), LL: V(16, 0, -14), H: V(10, 0, 0) })
 const OPENED = Pose({ RA: V(-46, 0, 74), LA: V(-34, 0, -82), RL: V(34, 0, 16), LL: V(-22, 0, -16), H: V(46, 0, 0) })
 const CLUTCH = Pose({ RA: V(58, 0, -34), LA: V(48, 0, 30), RL: V(-20, 0, 10), LL: V(30, 0, -10), H: V(-34, 0, 0) })
@@ -139,12 +158,14 @@ const CUT_OPEN = Pose({ RA: V(-30, 0, 118), LA: V(-24, 0, -104), RL: V(-12, 0, 2
 
 -- Moves ----------------------------------------------------------------------------------------
 
+-- How he stands as he waits: the cutscene starts from it too
+const WAITING = V(0, -0.5, 0)
+const WAITING_TURN = V(-14, 28, 0)
 const CAST: Key[] = [
     { T: 0, At: V(0, 0, 0), Turn: V(0, 0, 0), Pose: STAND, Ease: "Linear" },
-    { T: 0.14, At: V(0, 0, 0), Turn: V(0, 0, 0), Pose: SUMMON, Ease: "Out" },
-    { T: Cast.Real - 0.02, At: V(0, 0, 0), Turn: V(0, 0, 0), Pose: SUMMON, Ease: "Linear" },
-    { T: Cast.Dash - 0.02, At: V(0, -0.55, 0.3), Turn: V(-26, 0, 0), Pose: DRAWN, Ease: "Out" },
-    { T: Cast.Dash + 0.05, At: V(0, -0.35, 0), Turn: V(-66, 0, 0), Pose: LUNGE, Ease: "Out" },
+    { T: 0.16, At: WAITING, Turn: WAITING_TURN, Pose: SHEATHED, Ease: "Out" },
+    { T: Cast.Window, At: WAITING, Turn: WAITING_TURN, Pose: SHEATHED, Ease: "Linear" },
+    { T: Cast.Window + 0.3, At: V(0, 0, 0), Turn: V(0, 0, 0), Pose: STAND, Ease: "Smooth" },
 ]
 
 -- Where he comes out behind them, on the one straight line through them
@@ -152,12 +173,11 @@ export const PAST = V(0, -0.95, -12.2)
 -- His root as he sits: his bottom, 1 under it, on the greatsword's back
 const SAT = SEAT + V(-0.1, SEAT_HEIGHT - 2, 0)
 const CASTER: Key[] = [
-    { T: 0, At: V(0, -0.5, 1.2), Turn: V(-22, 0, 0), Pose: DRAWN, Ease: "Linear" },
-    { T: Times.Facing, At: V(0, -0.65, 1), Turn: V(-26, 0, 0), Pose: DRAWN, Ease: "Out" },
-    -- In from outside the picture, and through the middle of them
-    { T: Times.Facing + 0.01, At: V(0, -0.3, 8), Turn: V(-62, 0, 0), Pose: LUNGE, Ease: "Linear" },
-    { T: Times.Dash, At: V(0, -0.3, 8), Turn: V(-62, 0, 0), Pose: LUNGE, Ease: "Linear" },
-    { T: Times.Through, At: V(0, -0.4, TARGET_Z), Turn: V(-62, 0, 0), Pose: LUNGE, Ease: "Linear" },
+    { T: 0, At: WAITING, Turn: WAITING_TURN, Pose: SHEATHED, Ease: "Linear" },
+    { T: Times.Facing, At: WAITING, Turn: WAITING_TURN, Pose: SHEATHED, Ease: "Linear" },
+    -- Lower, then from there through the middle of them, the blade only drawn once in them
+    { T: Times.Dash, At: WAITING + V(0, -0.25, 0.5), Turn: V(-24, 34, 0), Pose: SHEATHED, Ease: "Out" },
+    { T: Times.Through, At: V(0, -0.6, STOPPED_Z), Turn: V(-36, 22, 0), Pose: SHEATHED, Ease: "In" },
     { T: Times.Passed, At: PAST, Turn: V(-20, -8, 0), Pose: PASSED, Ease: "Out" },
     { T: Times.Slash - 0.1, At: PAST + V(0, -0.05, -0.5), Turn: V(-22, -10, 0), Pose: PASSED, Ease: "Out" },
     { T: Times.Vanish - 0.08, At: PAST + V(0, 0.95, -0.5), Turn: V(0, -8, 0), Pose: RISEN, Ease: "Smooth" },
@@ -191,10 +211,10 @@ const CASTER: Key[] = [
 const FACE = 180
 const DOWN = -2.45
 const TARGET: Key[] = [
-    { T: 0, At: V(0, 0, TARGET_Z), Turn: V(0, FACE, 0), Pose: GUARD, Ease: "Linear" },
-    { T: Times.Dash, At: V(0, -0.1, TARGET_Z), Turn: V(-4, FACE, 0), Pose: GUARD, Ease: "Smooth" },
-    -- Shaken as he goes through, then not a thing moves
-    { T: Times.Through - 0.02, At: V(0, -0.1, TARGET_Z), Turn: V(-4, FACE, 0), Pose: GUARD, Ease: "Linear" },
+    { T: 0, At: V(0, 0, STOPPED_Z - 0.9), Turn: V(2, FACE - 18, 0), Pose: COCKED, Ease: "Linear" },
+    { T: Times.Stopped, At: V(0, -0.15, STOPPED_Z), Turn: V(-12, FACE + 10, 0), Pose: PUNCHING, Ease: "In" },
+    -- Carried back as he goes through, then not a thing moves
+    { T: Times.Through - 0.02, At: V(0, -0.15, STOPPED_Z), Turn: V(-12, FACE + 10, 0), Pose: PUNCHING, Ease: "Linear" },
     { T: Times.Passed + 0.05, At: V(-0.2, 0, TARGET_Z - 0.4), Turn: V(6, FACE + 10, 0), Pose: FROZEN, Ease: "Out" },
     { T: Times.Slash, At: V(-0.2, 0, TARGET_Z - 0.4), Turn: V(7, FACE + 10, 0), Pose: FROZEN, Ease: "Linear" },
     { T: Times.Slash + 0.03, At: V(-0.2, 0.35, TARGET_Z - 0.2), Turn: V(20, FACE + 14, -4), Pose: OPENED, Ease: "Out" },
@@ -221,7 +241,7 @@ function FrameOf(Keys: Key[], Time: number): RewriteFrame {
     const Now = SampleKeys(Keys, Time)
     const Joints = table.clone(Now.Pose)
     const Blade = Joints.Main
-    if(Blade) Joints.Main = { Turn: Blade.Turn, Move: GRIP - TurnOf(Blade.Turn):VectorToWorldSpace(GRIP) }
+    if(Blade) Joints.Main = { Turn: Blade.Turn, Move: GRIP - JointTurn(Blade.Turn):VectorToWorldSpace(GRIP) }
     return { At: Now.At, Turn: TurnOf(Now.Turn), Joints: Joints }
 }
 

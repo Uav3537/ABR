@@ -1,0 +1,55 @@
+import { InstanceMap } from "../../shared/Common/InstanceMap"
+import { IsDead, MarkChanged } from "../Core/Entity"
+import { WeakenedBy } from "./Weaken"
+import type { BaseStats } from "../../shared/Classes/Stats"
+import type { StatDecay, StatScale } from "../../shared/Classes/ClassConfig"
+
+-- A phase whose stats wear away through it (ClassConfig's Decay, SSChara's third). Every so often each
+-- stat above its own To goes down by its own By, and that is all: Health lost to hits brings its To nearer and
+-- makes it wear no faster, Health under it is left alone, and Health healed back wears again. Never kills
+
+const Decaying: { [Model]: () => void } = InstanceMap()
+
+export function StopStatDecay(Model: Model) {
+    Decaying[Model]?.()
+}
+
+-- What comes off Value this time
+function Step(Value: number, { By, To }: { By: number, To: number }): number {
+    return math.clamp(Value - To, 0, By)
+}
+
+-- Character's Stats, from now until its next phase, its death or its end. Decay is in shown stats, as the config's;
+-- the real ones go down by it times Scale
+export function StartStatDecay(Character: Model, Stats: BaseStats, Decay: StatDecay, Scale: StatScale) {
+    StopStatDecay(Character)
+    let Stopped = false
+    const Stop = () => {
+        Stopped = true
+        if(Decaying[Character] == Stop) Decaying[Character] = nil
+    }
+    Decaying[Character] = Stop
+    task.spawn(() => {
+        -- By the clock, as each wait overshoots a little: over hundreds of them it would add up
+        let Next = os.clock() + Decay.Every
+        while(true) {
+            task.wait(math.max(Next - os.clock(), 0))
+            if(Stopped) return
+            if(Character.Parent == nil or IsDead(Character)) break
+            Next += Decay.Every
+            -- A weakening on it is not its wearing: it goes by what it has under that
+            const Weakened = WeakenedBy(Character)
+            const Attack = Step(Stats.ShownAttack + Weakened.Attack, Decay.Attack)
+            const Defense = Step(Stats.ShownDefense + Weakened.Defense, Decay.Defense)
+            const Health = Step(Stats.Health, Decay.Health)
+            if(Attack <= 0 and Defense <= 0 and Health <= 0) continue
+            Stats.ShownAttack -= Attack
+            Stats.Attack -= Attack * Scale.Attack
+            Stats.ShownDefense -= Defense
+            Stats.Defense -= Defense * Scale.Defense
+            Stats.Health -= Health
+            MarkChanged(Character)
+        }
+        Stop()
+    })
+}

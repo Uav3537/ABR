@@ -143,6 +143,9 @@ export const XTCrossInfo = {
         { Attack: 65, Defense: 200, Health: 100, Mana: 150, Stamina: 150, Dodge: 0 },
         { Attack: 80, Defense: 190, Health: 180, Mana: 150, Stamina: 150, Dodge: 0 },
     ],
+    -- Balanced (2026-12-25, tools/balance/roster.py) to the others' 4 to 5 combos a match, with XSlash taken as 70:
+    -- its damage, as Ult's and Takedown's, is the user's own number and does not go by this
+    Scale: { Attack: 0.55, Defense: 0.45 },
 } as const satisfies ClassInfo
 
 const Anims: ClassConfig["Anims"] = {
@@ -220,8 +223,8 @@ const Phase1 = {
                 -- Blast1: a Blaster over him, following his aim until it fires, its beam sending whoever it
                 -- last hit flying (server/Skills/XTCross/Blast1). 40 s and 18 Mana seen live
                 { Cooldown: 40, Ult: 0, Holdable: false, Mana: 18, AimTime: 2.4 },
-                -- Ult: ABR's own, in place of the original's Blast2. A dash ahead of up to 50 studs into one,
-                -- and a cutscene on them (server/Skills/XTCross/Ult). All of it the user's
+                -- Ult: ABR's own, in place of the original's Blast2. A counter: the first swing to hit him in
+                -- 2 s is caught, and a cutscene played on the swinger (server/Skills/XTCross/Ult). All of it the user's
                 { Cooldown: 200, Ult: 100, Holdable: false, Mana: 20, NoAim: true },
             ],
             OnChange: () => {},

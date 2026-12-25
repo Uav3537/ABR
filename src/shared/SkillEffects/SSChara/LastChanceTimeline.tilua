@@ -1,0 +1,22 @@
+-- When each thing of SSChara's change into phase 3 happens, in seconds from its start: what the server
+-- (server/Skills/SSChara/LastChance) and every client (LastChanceEffect) go by. All seen live (ABL,
+-- 2026-12-25, observed/SSChara/Phase3)
+export const LastChanceTimes = {
+    -- Phase 3's theme starts
+    Theme: 2.82,
+    -- Her soul comes out before her
+    Heart: 7.36,
+    HeartOut: 0.4,
+    -- Her knife brought up to it (the animation's own "NOW")
+    Now: 8.02,
+    -- Her eyes light up, and stay so in phase 3
+    Eyes: 9.49,
+    Snap: 9.53,
+    -- Her soul goes back in
+    HeartBack: 9.74,
+    HeartIn: 0.15,
+    End: 9.89,
+} as const
+
+-- Her IF once it is over
+export const LAST_CHANCE_INVULNERABLE = 2.21

@@ -1,13 +1,14 @@
 import type { ClassConfig, ClassInfo } from "../ClassConfig"
 import { ClassFolder, Assets } from "../../Common/AssetFolders"
 import { PlayWounded, StopWounded, WOUNDED_INVULNERABLE, WOUNDED_TIME } from "../../SkillEffects/SSChara/WoundedEffect"
+import { PlayLastChance, StopLastChance } from "../../SkillEffects/SSChara/LastChanceEffect"
+import { LAST_CHANCE_INVULNERABLE, LastChanceTimes } from "../../SkillEffects/SSChara/LastChanceTimeline"
 
--- Storyshift Chara: three phases in the original, being made one at a time. The first two are. Her Dodge
--- out, she goes into the second (its Cutscene), which has none: its health out, she dies, until the third is
--- made.
+-- Storyshift Chara: three phases, as in the original. Her Dodge out, she goes into the second (its Cutscene),
+-- which has none; its health out, into the third (its own), whose health out she dies.
 --
 -- Values come from the original's Module and Controller (decompiled/ABL_dump/SSCharaControllerModule,
--- SSCharaController) and the live game (observed/SSChara/Lmb, Phase2, 2026-12-25). Nothing is filled in from
+-- SSCharaController) and the live game (observed/SSChara/Lmb, Phase2, Phase3, 2026-12-25). Nothing is filled in from
 -- another class (the user's word): what was not seen is left out, and named at Phase1
 
 const Hitboxes = Assets:WaitForChild("Hitbox"):WaitForChild("SSChara")
@@ -36,6 +37,7 @@ function PhaseAnims(Phase: number): ClassConfig["Anims"] {
 
 const Sounds1 = ClassFolder("Sounds", "SSChara", 1)
 const Sounds2 = ClassFolder("Sounds", "SSChara", 2)
+const Sounds3 = ClassFolder("Sounds", "SSChara", 3)
 
 -- Each swing is one of two, sound and hit alike: a cut of her knife, or the fourth and the fifth, blunt
 function PhaseSounds(Sounds: Instance): ClassConfig["Sounds"] {
@@ -193,39 +195,63 @@ const Phase1 = {
 
 const Anims2 = PhaseAnims(2)
 const ChatSound2 = Sounds2:WaitForChild<Sound>("Chat")
+const ChatSound3 = Sounds3:WaitForChild<Sound>("Chat")
+const Theme3 = Sounds3:WaitForChild<Sound>("Theme")
+
+-- Phase 2: she stands and walks wounded, to another theme; the rest of her body is as before
+-- (observed/SSChara/Phase2). Its page Memories has the first three of the original's
+-- four, and a Souls4 of the user's own
+const Phase2 = {
+    ...Phase1,
+    Anims: Anims2,
+    Music: Sounds2:WaitForChild<Sound>("Theme"),
+    Chat: { Color: RED, Sound: ChatSound2 },
+    Sounds: PhaseSounds(Sounds2),
+    Pages: [
+        { Name: "Knives", Skills: [Slashes, Fourway, Mirror, Throw, Waterfall, Circle], OnChange: () => {} },
+        { Name: "Blasters", Skills: [Blasters1, Blasters2, Blasters3, Blasters4], OnChange: () => {} },
+        { Name: "Memories", Skills: [Souls1, Souls2, Souls3, Souls4], OnChange: () => {} }
+    ],
+    Cutscene: {
+        Time: WOUNDED_TIME,
+        Play: (Character: Model, StartedAt: number) => PlayWounded(Character, StartedAt, Anims2.Idle, RED, ChatSound2),
+        Stop: StopWounded,
+        OnDodgeOut: true,
+        -- The reset button, as the original's
+        OnLethal: true,
+        Then: { Invulnerable: WOUNDED_INVULNERABLE }
+    }
+} as const satisfies ClassConfig
 
 export const SSCharaConfig = [
     Phase1,
-    -- Phase 2: she stands and walks wounded, to another theme; the rest of her body is as before
-    -- (observed/SSChara/Phase2). Its page Memories has the first three of the original's
-    -- four, and a Souls4 of the user's own
+    Phase2,
+    -- Phase 3: as phase 2 in everything, the original's Module too, but for its theme, how fast she runs and
+    -- her stats, which are the user's own: 300, 300 and 140, worn down to 100, 100 and 40 in 3 minutes unhit
+    -- (200 times 0.9 s). The original's wears her Health alone, some 0.65 a second
     {
-        ...Phase1,
-        Anims: Anims2,
-        Music: Sounds2:WaitForChild<Sound>("Theme"),
-        Chat: { Color: RED, Sound: ChatSound2 },
-        Sounds: PhaseSounds(Sounds2),
-        Pages: [
-            { Name: "Knives", Skills: [Slashes, Fourway, Mirror, Throw, Waterfall, Circle], OnChange: () => {} },
-            { Name: "Blasters", Skills: [Blasters1, Blasters2, Blasters3, Blasters4], OnChange: () => {} },
-            { Name: "Memories", Skills: [Souls1, Souls2, Souls3, Souls4], OnChange: () => {} }
-        ],
+        ...Phase2,
+        Anims: PhaseAnims(3),
+        Music: Theme3,
+        Chat: { Color: RED, Sound: ChatSound3 },
+        Sounds: PhaseSounds(Sounds3),
+        Speed: { ...Phase1.Speed, Run: 60 },
+        Decay: { Every: 0.9, Attack: { By: 1, To: 100 }, Defense: { By: 1, To: 100 }, Health: { By: 0.5, To: 40 } },
         Cutscene: {
-            Time: WOUNDED_TIME,
-            Play: (Character: Model, StartedAt: number) => PlayWounded(Character, StartedAt, Anims2.Idle, RED, ChatSound2),
-            Stop: StopWounded,
-            OnDodgeOut: true,
-            -- The reset button, as the original's
+            Time: LastChanceTimes.End,
+            Play: (Character: Model, StartedAt: number) => PlayLastChance(Character, StartedAt, RED, ChatSound3, Theme3),
+            Stop: StopLastChance,
             OnLethal: true,
-            Then: { Invulnerable: WOUNDED_INVULNERABLE }
+            Grounded: true,
+            Then: { Invulnerable: LAST_CHANCE_INVULNERABLE }
         }
     }
 ] as const satisfies readonly ClassConfig[]
 
 -- What the menu says of her (shared/Classes/ClassConfig's ClassInfos), from the original game's
 -- ReplicatedStorage.CharacterInfo. A stat per phase made (ClassConfig's Configs checks it). The second's were
--- seen live, where she starts it with 120 of the 140 Health; here a phase starts full. The third's are not
--- known yet
+-- seen live, where she starts it with 120 of the 140 Health; here a phase starts full. The third's are the
+-- user's own (the original's: 190, 200, 120), as it starts: they wear away (its Decay)
 export const SSCharaInfo = {
     Name: "Chara",
     Image: 18756328975,
@@ -235,5 +261,14 @@ export const SSCharaInfo = {
     Shown: [
         { Attack: 125, Defense: 170, Health: 140, Mana: 125, Stamina: 175, Dodge: 50 },
         { Attack: 90, Defense: 220, Health: 140, Mana: 125, Stamina: 175, Dodge: 0 },
+        { Attack: 300, Defense: 300, Health: 140, Mana: 125, Stamina: 175, Dodge: 0 },
+    ],
+    -- Balanced (2026-12-25, tools/balance/roster.py) to the others' 4 to 5 combos a match
+    Scale: { Attack: 0.65, Defense: 0.45 },
+    -- The third starts at 1.67 times the second's real Attack, and wears down to 0.56 times it
+    PhaseScale: [
+        { Attack: 1, Defense: 1 },
+        { Attack: 1, Defense: 1 },
+        { Attack: 0.5, Defense: 1 },
     ],
 } as const satisfies ClassInfo

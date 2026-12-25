@@ -1,5 +1,4 @@
-import { DummyClassOf, GetEntity, MarkChanged } from "../Core/Entity"
-import { ClassInfos } from "../../shared/Classes/ClassConfig"
+import { GetEntity, MarkChanged } from "../Core/Entity"
 import { InstanceMap } from "../../shared/Common/InstanceMap"
 
 -- A weakening of Attack and Defense for a while (XTFrisk's SoulRip), on the server alone. Amount is
@@ -44,15 +43,15 @@ function Refresh(Model: Model) {
     Applied[Model] = nil
 
     if(Amount > 0) {
-        -- A plain dummy's class has no info: its real stats are its shown ones
-        const Class = (DummyClassOf(Model) ?? Data.Class) as string
-        const Scale = (ClassInfos as { [string]: { Scale: { Attack: number, Defense: number } } | nil })[Class]?.Scale ?? { Attack: 1, Defense: 1 }
+        -- As its real stats stand to its shown ones now: a phase's own PhaseScale is in it too
+        const AttackScale = Stats.ShownAttack > 0 ? Stats.Attack / Stats.ShownAttack : 1
+        const DefenseScale = Stats.ShownDefense > 0 ? Stats.Defense / Stats.ShownDefense : 1
         const ShownAttack = math.clamp(Stats.ShownAttack - FLOOR, 0, Amount)
         const ShownDefense = math.clamp(Stats.ShownDefense - FLOOR, 0, Amount)
         const Taken: Taken = {
             Stats: Stats,
-            Attack: ShownAttack * Scale.Attack,
-            Defense: ShownDefense * Scale.Defense,
+            Attack: ShownAttack * AttackScale,
+            Defense: ShownDefense * DefenseScale,
             ShownAttack: ShownAttack,
             ShownDefense: ShownDefense,
         }
@@ -73,6 +72,13 @@ export function Weaken(Model: Model, Amount: number, Duration: number) {
     Spells[Model] = List
     Refresh(Model)
     task.delay(Duration, Refresh, Model)
+}
+
+-- How much of Model's shown Attack and Defense a weakening is holding off right now
+export function WeakenedBy(Model: Model): { Attack: number, Defense: number } {
+    const Taken = Applied[Model]
+    if(not Taken or Taken.Stats ~= GetEntity(Model)?.Stats) return { Attack: 0, Defense: 0 }
+    return { Attack: Taken.ShownAttack, Defense: Taken.ShownDefense }
 }
 
 -- Model's stats have just been made anew in place (another phase's): what was taken off the old

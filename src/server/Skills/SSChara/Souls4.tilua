@@ -1,3 +1,5 @@
+import { RealStat } from "../../../shared/Classes/ClassConfig"
+import { SSCharaInfo } from "../../../shared/Classes/Configs/SSChara"
 import type { SkillContext } from "../Skills"
 import type { BlasterSettings } from "../Sans/Blaster"
 import { Knockback } from "../../Combat/Knockback"
@@ -16,10 +18,10 @@ const CASTER_STUN = 0.6
 -- From her root, at her usual size
 const FRIEND_OFFSET = Vector3.new(-6, 0.45, 2)
 const BLASTER_OFFSETS = [Vector3.new(-10, 0, -4), Vector3.new(10, 0, -4)]
--- Sans's hits are dealt at an Attack of 100, hers at 90. No knockback of their own: see below
+-- Sans's hits are dealt at an Attack of 100, hers at her second phase's. No knockback of their own: see below
 const BLASTER: BlasterSettings = {
     ...BLASTER1,
-    Damage: { Damage: BLASTER1.Damage.Damage * 100 / 90, KR: true, TrueDamage: true, BreakBlock: false },
+    Damage: { Damage: BLASTER1.Damage.Damage * 100 / RealStat(SSCharaInfo, 2).Attack, KR: true, TrueDamage: true, BreakBlock: false },
     Knockback: nil,
 }
 

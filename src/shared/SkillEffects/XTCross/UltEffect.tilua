@@ -141,16 +141,6 @@ export function PlayXTCrossUltCast(Id: number, StartedAt: number, Character: Mod
         }
     })
 
-    let Burst = false
-    const Watching = RunService.RenderStepped:Connect(() => {
-        if(Burst or Now() < Cast.Dash) return
-        Burst = true
-        if(Now() - Cast.Dash > LATE) return
-        const Way = Root.CFrame.LookVector
-        Ring(Root.Position, Way, 2, 15, 1, 0.3, WHITE, 0.3)
-        Ring(Root.Position - Vector3.new(0, 2.6, 0), Vector3.yAxis, 2, 16, 0.6, 0.35, DUST, 0.4)
-    })
-
     let Ended = false
     const Finish = () => {
         if(Ended) return
@@ -158,13 +148,12 @@ export function PlayXTCrossUltCast(Id: number, StartedAt: number, Character: Mod
         ClearCancel(Id)
         Posing:Disconnect()
         Drawing:Disconnect()
-        Watching:Disconnect()
         for(const Knife of Knives) Knife.Model:Destroy()
         for(const [Motor] of pairs(Driven)) Motor.Transform = CFrame.identity
     }
     OnCancel(Id, Finish)
     -- Should the server's word never come
-    task.delay(Cast.Dash + 2, Finish)
+    task.delay(Cast.End + 1, Finish)
 }
 
 -- The flat pictures ------------------------------------------------------------------------------
@@ -653,6 +642,13 @@ export function PlayXTCrossUlt(Id: number, StartedAt: number, CasterName: string
     }
 
     const Moments: Moment[] = [
+        { At: Times.Stopped, Do: () => {
+            Play("Knives/KnifeSlashSnap", 1.3)
+            -- Off their fist, stopped short of him
+            const At = Origin * (V(0, 3, -1.2) * Scale)
+            Ring(At, Forward, 0.5 * Scale, 8 * Scale, 0.4 * Scale, 0.3, RED, 0.2)
+            Sparks(At, -Forward, 12, RED, Scale)
+        } },
         { At: Times.Glint, Do: () => Play("Teleport", 0.8) },
         { At: Times.Dash, Do: () => {
             Play("Knives/KnifeSlashSnap", 0.9)
@@ -863,16 +859,25 @@ function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, TargetHeig
         return [Look(At + V(0, 0.2, 10.5), At, -5), WideFov(39)]
     }
     const Shot = (Cut: number): [CFrame, number] => {
+        if(Cut < Times.Close) {
+            -- Side on and near, both of them: the fist stopped, the greatsword back behind him
+            const Hit = Punch(Cut - Times.Stopped, 0.1)
+            const In = Clamp01(Cut / Times.Close)
+            return [Look(V(8.2 - 0.6 * In, 1.6, -2.6), V(0, 2.6, -1.4), -3), WideFov(50 - 6 * Hit)]
+        }
         if(Cut < Times.Facing) {
-            const Alpha = EaseOut(Cut / Times.Facing)
-            const Made = FaceShot(-1.1, -0.35, 3.5 - 0.5 * Alpha, V(-0.15, 0.05, 0), 40 - 5 * Alpha, -6)
+            const Alpha = EaseOut((Cut - Times.Close) / (Times.Facing - Times.Close))
+            -- From his right, past them: straight before him they are in the way, their fist on his left
+            const Made = FaceShot(2.7 - 0.3 * Alpha, -0.3, 2.3 - 0.3 * Alpha, V(0, 0.05, 0), 40 - 5 * Alpha, 6)
             if(Made) return Made
         }
         if(Cut < Times.Vanish + 0.15) {
-            -- From beside the line he takes: in at the left, through them, out on the right
+            -- From beside the line he takes: the two of them, then along with him, through them and out on
+            -- the right
+            const Pan = Smooth((Cut - Times.Dash) / (Times.Passed + 0.06 - Times.Dash))
             const Drift = Clamp01((Cut - Times.Facing) / (Times.Vanish - Times.Facing))
             const Hit = Punch(Cut - Times.Slash, 0.2)
-            return [Look(V(9.6 - 0.5 * Drift, 1.7, 1.6 - 0.4 * Drift), V(0, 2.6 + 0.4 * Hit, -6.8 + 0.8 * Hit), 3 + 4 * Hit), WideFov(50 - 5 * Hit)]
+            return [Look(V(9.6 - 0.5 * Drift, 1.7, Lerp(-0.6, 1.6, Pan) - 0.4 * Drift), V(0, 2.6 + 0.4 * Hit, Lerp(-1.8, -6.8, Pan) + 0.8 * Hit), 3 + 4 * Hit), WideFov(50 - 5 * Hit)]
         }
         if(Cut < Times.Slam) {
             -- From the ground beyond them: their face as they look round, then up over them at him
@@ -905,7 +910,10 @@ function PlayViewer(Now: () => number, Origin: CFrame, Scale: number, TargetHeig
         EyeGlint(Head, 1, Size, Life)
     }
     const Moments: Moment[] = [
-        { At: 0, Do: () => Glitch(Screen, RED, 0.12) },
+        { At: Times.Stopped, Do: () => {
+            Glitch(Screen, RED, 0.2)
+            Jolt(5, 0.12)
+        } },
         { At: Times.Glint, Do: () => {
             Glints(0.5, Times.Facing - Times.Glint)
             Jolt(2, 0.1)

@@ -888,7 +888,7 @@ export const ClientHandler = {
         PlayXTFriskRewrite(Id, StartedAt, Caster, Target, FindCharacter(Caster), FindCharacter(Target), CasterStandIn, CasterHeight, Scale, TargetStandIn, TargetHeight, TargetScale, Origin, Roll, Phase)
     }),
     -- X-Event's Ult (Normal page's third skill, server/Skills/XTCross/Ult), for everyone: its id, the server's
-    -- time he used it, and him, bringing his greatsword out and dashing. Ended by SkillCancel
+    -- time he used it, and him, bringing his greatsword out and waiting for a swing to catch. Ended by SkillCancel
     XTCrossUltCast: defineClient([z.number(), z.number(), ModelSchema], (Id, StartedAt, Character) => {
         PlayXTCrossUltCast(Id, StartedAt, Character)
     }),

@@ -1,14 +1,35 @@
 import { AssetModels } from "../../../shared/Common/AssetFolders"
 
--- The wound across SSChara's chest from her second phase on, as the original's (Assets.Models.SSChara.Wound,
--- animations/SSCharaPhase2Setup): on her as the change into it starts, and by the command bar's phase too
+-- What each phase of SSChara leaves on her, as the original's (Assets.Models.SSChara, animations/
+-- SSCharaPhase2Setup and SSCharaPhase3Setup): the wound across her chest from the second on, another in the
+-- third, and that one's glow in her eyes. On her as the change into the phase starts, and by the command bar's
+-- phase too
 
-const WOUND = "Wound"
+const WOUNDS = [{ Name: "Wound", From: 2 }, { Name: "Wound2", From: 3 }]
+const EYES = ["EyeGlow1", "EyeGlow2"]
+const EYES_FROM = 3
+-- The original's EyeGlows are placed on a head of this scale
+const OWN_SCALE = 0.85
 
-export function PhaseWound(Character: Model, Phase: number) {
-    if(Phase < 2) return
-    const Torso = Character:FindFirstChild("Torso")
-    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild(WOUND)
-    if(not Torso or not Template or Torso:FindFirstChild(WOUND)) return
-    Template:Clone().Parent = Torso
+function PutOn(Part: Instance | nil, Name: string): Instance | nil {
+    const Template = AssetModels:FindFirstChild("SSChara")?:FindFirstChild(Name)
+    if(not Part or not Template) return nil
+    const Found = Part:FindFirstChild(Name)
+    if(Found) return Found
+    const Made = Template:Clone()
+    if(Made:IsA("Attachment")) Made.Position *= (Part.Parent as Model):GetScale() / OWN_SCALE
+    Made.Parent = Part
+    return Made
+}
+
+-- Changing: the change into Phase has only started, and her eyes are still dark
+export function PhaseWound(Character: Model, Phase: number, Changing: boolean = false) {
+    for(const { Name, From } of WOUNDS) {
+        if(Phase >= From) PutOn(Character:FindFirstChild("Torso"), Name)
+    }
+    if(Phase < EYES_FROM) return
+    for(const Name of EYES) {
+        const Glow = PutOn(Character:FindFirstChild("Head"), Name)?:FindFirstChild("Glow")
+        if(Glow and Glow:IsA("ParticleEmitter")) Glow.Enabled = not Changing
+    }
 }

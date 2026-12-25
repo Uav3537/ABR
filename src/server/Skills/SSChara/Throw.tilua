@@ -1,3 +1,5 @@
+import { RealStat } from "../../../shared/Classes/ClassConfig"
+import { SSCharaInfo } from "../../../shared/Classes/Configs/SSChara"
 import type { SkillContext } from "../Skills"
 import type { DamageInfo } from "../../../shared/Classes/Stats"
 import { FindClassAsset } from "../../../shared/Common/AssetFolders"
@@ -27,8 +29,8 @@ const RunService = game:GetService("RunService")
 -- How long before one knife can hit the same one again: only one with Dodge left is hit twice
 const HIT_EVERY = 0.5
 const STUN = 0.7
--- 0.5 before Defense, at her Attack 90: phase 2's, the only one with it
-const HIT: DamageInfo = { Damage: 0.5 * 100 / 90, KR: false, BreakBlock: false }
+-- 0.5 before Defense, at her second phase's Attack
+const HIT: DamageInfo = { Damage: 0.5 * 100 / RealStat(SSCharaInfo, 2).Attack, KR: false, BreakBlock: false }
 
 type Knife = {
     Id: number,

@@ -50,6 +50,14 @@ export type StatScale = {
     Defense: number,
 }
 
+-- Every Every seconds, By off each of these shown stats while it is above To
+export type StatDecay = {
+    Every: number,
+    Attack: { By: number, To: number },
+    Defense: { By: number, To: number },
+    Health: { By: number, To: number },
+}
+
 -- What the menu and the HUD say of a class: each class's own is in its Configs file
 export type ClassInfo = {
     -- What the menu calls it
@@ -319,6 +327,8 @@ export type ClassConfig = {
     -- the bar runs out over Time seconds (from full), no hit filling it, and at none the class
     -- goes back to its Back-th phase (server/Combat/UltDrain)
     Drain?: { Time: number, Back: number },
+    -- Its stats wear away through this phase (server/Combat/StatDecay)
+    Decay?: StatDecay,
     -- Swing is the swing's number in its combo, nil for another player's (relayed as it goes in or out)
     OnMelee: (Character: Model, Active: boolean, Swing?: number) => void,
     -- What a swing's hit looks like on who it is landed on, for everyone (client/Handler's
@@ -365,13 +375,15 @@ export type ClassConfig = {
     -- skill's cooldown are filled as it starts, and go on coming back through it, where any other
     -- cutscene holds them where they are (server/Handler). OnDodgeOut: the class goes into this phase as its
     -- Dodge runs out in the phase before (SSChara's), out of any knockback or stun and stood on the ground;
-    -- none of that phase's Health is ever taken (server/Core/Ingame's DodgeOutIntoPhase)
+    -- none of that phase's Health is ever taken (server/Core/Ingame's DodgeOutIntoPhase). Grounded: stood on the
+    -- ground as it starts, as an OnDodgeOut one is
     Cutscene?: {
         Time: number,
         Play: (Character: Model, StartedAt: number, Detail: string | nil) => void,
         Stop?: (Character: Model) => void,
         OnLethal?: boolean,
         OnDodgeOut?: boolean,
+        Grounded?: boolean,
         HealthFill?: { At: number, Step: number, Every: number },
         Then?: { Invulnerable: number },
         SkipHold?: number,

@@ -12,6 +12,7 @@ import { SetOverwritePage as SetXTCrossOverwritePage } from "../Skills/XTCross/O
 import { StartPhaseTransition } from "../Skills/XTCross/PhaseTransition"
 import { AttachSSCharaKnife } from "../Skills/SSChara/Weapons"
 import { PhaseWound } from "../Skills/SSChara/Wound"
+import { StartLastChance } from "../Skills/SSChara/LastChance"
 import type { ClassConfig } from "../../shared/Classes/ClassConfig"
 import { SetBlocking } from "../Combat/Block"
 import { InstanceMap } from "../../shared/Common/InstanceMap"
@@ -31,9 +32,10 @@ import { StartUltDrain, StopUltDrain } from "../Combat/UltDrain"
 import { EndInvites } from "../Combat/Duel"
 import { TopTagged } from "../Combat/PvP"
 import { Reweaken } from "../Combat/Weaken"
+import { StartStatDecay, StopStatDecay } from "../Combat/StatDecay"
 import { MovementState, NewMovement, Spawned, StopDash } from "../Movement/Movement"
 import { FireClient } from "./ClientSend"
-import { ClassInfos, GetConfig, RealStat } from "../../shared/Classes/ClassConfig"
+import { ClassInfos, GetConfig, RealStat, StatScaleOf } from "../../shared/Classes/ClassConfig"
 
 -- Each player's state on the server (in the menu or in game, as which class and phase), and
 -- what moves them between them: spawning, going back to the menu, changing phase (a player's and
@@ -328,6 +330,13 @@ export function SpawnCharacter(Player: Player, Class: ConfiguredClass): Model | 
     return Character
 }
 
+-- Stats, just made Class's Phase-th phase's, wearing away if that phase's do (ClassConfig's Decay)
+function StartDecay(Character: Model, Class: ConfiguredClass, Phase: number, Stats: BaseStats) {
+    StopStatDecay(Character)
+    const Decay = GetConfig(Class, Phase)?.Decay
+    if(Decay) StartStatDecay(Character, Stats, Decay, StatScaleOf(ClassInfos[Class], Phase))
+}
+
 -- Puts State's class in its Phase-th phase at once: its stats, cooldowns and scale are that
 -- phase's, each full, Ult and what is held on it (stuns, burns) kept. Whatever the last phase's
 -- skills held goes, and the client gets a new Pro, which starts its controls over with the new
@@ -381,6 +390,7 @@ function ApplyPhase(Player: Player, State: IngameState, Character: Model, Phase:
     }
     -- A weakening still on goes on over the new phase's stats
     Reweaken(Character)
+    StartDecay(Character, State.Class, Phase, Stats)
     if(Config.Size ~= Old.Size) ScaleCharacter(Character, Config.Size, Old.Size)
     -- Data itself, not the proxy: sent at the next Heartbeat, Phase with it, before the new Pro
     -- waits on it
@@ -422,8 +432,8 @@ function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: numb
     const ReleaseCutscene = HoldCutscene(Character)
     const ReleaseInvulnerable = HoldInvulnerable(Character)
     const Root = Character:FindFirstChild("HumanoidRootPart")
-    if(Cutscene.OnDodgeOut and Root and Root:IsA("BasePart")) PutOnGround(Character, Root)
-    if(Class == "SSChara") PhaseWound(Character, Phase)
+    if((Cutscene.OnDodgeOut or Cutscene.Grounded) and Root and Root:IsA("BasePart")) PutOnGround(Character, Root)
+    if(Class == "SSChara") PhaseWound(Character, Phase, true)
     for(const [_, Other] of ipairs(Players:GetPlayers())) {
         FireClient(Other, "PhaseCutscene", Character, Class, Phase, workspace:GetServerTimeNow(), Detail)
     }
@@ -433,8 +443,9 @@ function PlayPhaseCutscene(Character: Model, Class: ConfiguredClass, Phase: numb
     const Down = (Cutscene.SetDown ?? 0) * Config.Size
     const Held = Down > 0 and Root and Root:IsA("BasePart") ? HoldBody(Character, Root) : nil
     if(Held) Held.Root.CFrame = Held.Root.CFrame - Vector3.new(0, Down, 0)
-    -- X-Event's wave and purple greatsword (server/Skills/XTCross/PhaseTransition)
-    const EndTransition = Class == "XTCross" ? StartPhaseTransition(Character, Phase) : nil
+    -- X-Event's wave and purple greatsword (server/Skills/XTCross/PhaseTransition), and SSChara's animation
+    -- into her third (server/Skills/SSChara/LastChance)
+    const EndTransition = Class == "XTCross" ? StartPhaseTransition(Character, Phase) : Class == "SSChara" ? StartLastChance(Character, Phase) : nil
     const Started = os.clock()
     const Until = Started + Cutscene.Time
     const Fill = Cutscene.HealthFill
@@ -611,6 +622,7 @@ function ApplyDummyPhase(Dummy: Model, Class: ConfiguredClass, Phase: number) {
     Stats.ShownDefense = Shown.Defense
     MarkChanged(Dummy)
     Reweaken(Dummy)
+    StartDecay(Dummy, Class, Phase, Stats)
     DummyPhases[Dummy] = Phase
     if(Class == "GTFrisk") {
         PhaseWeapons(Dummy, Phase)

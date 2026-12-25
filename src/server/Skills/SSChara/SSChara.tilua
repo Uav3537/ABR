@@ -17,8 +17,11 @@ import { Souls4 } from "./Souls4"
 
 -- SSChara's skills on the server, one per phase of SSCharaConfig: each page by its name, holding one handler
 -- per skill in the order the page lists them. The second phase has all of the first's, and Throw, Waterfall,
--- Circle and the page Memories
+-- Circle and the page Memories; the third has the second's
+const Phase2 = { Knives: [Slashes, Fourway, Mirror, Throw, Waterfall, Circle], Blasters: [Blasters1, Blasters2, Blasters3, Blasters4], Memories: [Souls1, Souls2, Souls3, Souls4] } as const
+
 export const SSCharaSkills = [
     { Knives: [Slashes, Fourway, Mirror], Blasters: [Blasters1, Blasters2, Blasters3, Blasters4] },
-    { Knives: [Slashes, Fourway, Mirror, Throw, Waterfall, Circle], Blasters: [Blasters1, Blasters2, Blasters3, Blasters4], Memories: [Souls1, Souls2, Souls3, Souls4] },
+    Phase2,
+    Phase2,
 ] as const satisfies ClassSkillHandlers<typeof SSCharaConfig>

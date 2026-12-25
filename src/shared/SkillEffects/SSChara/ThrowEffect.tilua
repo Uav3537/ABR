@@ -74,7 +74,7 @@ function Follow(CastId: number, Cast: Cast) {
     })
 }
 
--- One of the cast's two throws, the Throw-th: its knives' ids in STARTS' order, the server's time they left
+-- One of the cast's throws, the Throw-th: its knives' ids in STARTS' order, the server's time they left
 -- Stand (her root's), her scale, and what they fly at
 export function PlayThrow(CastId: number, Throw: number, Ids: number[], ThrownAt: number, Stand: CFrame, Size: number, Aim: Vector3, Target: Model | nil) {
     let Cast = Casts[CastId]

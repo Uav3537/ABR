@@ -108,9 +108,9 @@ const Fourway = { Cooldown: 25, Ult: 0, Holdable: false, Mana: 5, Uses: 3 } as c
 -- Mirror: one before her driven into the ground, then two blasters fired through them (server/Skills/SSChara/
 -- Mirror). Seen live, a miss costing the same
 const Mirror = { Cooldown: 40, Ult: 0, Holdable: false, Mana: 26, NoAim: true } as const
--- Throw, phase 2's alone (the user's word): six knives that follow her aim (server/Skills/SSChara/Throw), the
+-- Throw, phase 2's alone (the user's word): nine knives that follow her aim (server/Skills/SSChara/Throw), the
 -- user's own. AimTime: until the last of them is gone
-const Throw = { Cooldown: 35, Ult: 0, Holdable: false, Mana: 5, AimTime: 3 } as const
+const Throw = { Cooldown: 35, Ult: 0, Holdable: false, Mana: 5, AimTime: 4 } as const
 -- Waterfall, phase 2's alone too: ten knives from above where she aims (server/Skills/SSChara/Waterfall). Seen
 -- live, a miss costing the same. AimTime: until the last of them is thrown, 2.21 s in
 const Waterfall = { Cooldown: 85, Ult: 0, Holdable: false, Mana: 10, AimTime: 2.3 } as const

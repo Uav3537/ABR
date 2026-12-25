@@ -15,7 +15,7 @@ import { CancelEffect, NewEffectId } from "../../Core/SkillEffects"
 import { KnifeTargets, SweepKnife } from "./KnifeSweep"
 
 -- SSChara's Throw (Knives page's fourth skill), the user's own (2026-12-25) with the original's animation:
--- three knives thrown at each of its two swings, which fly at the locked target, else the cursor, wherever
+-- three knives thrown at each of its three swings, which fly at the locked target, else the cursor, wherever
 -- it goes (her Config's AimTime), through the map. She stands still and is invulnerable, flashing, until the
 -- animation ends, then is free while they fly on.
 -- A knife ends in the one it hits, or in their block, but stays on one with Dodge left, hitting them again
